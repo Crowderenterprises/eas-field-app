@@ -1,3 +1,32 @@
-# New repo
+# Express Air Tech
 
-This repo was created by a Cursor cloud agent.
+Field app demo for Express Air Solutions (Crowder Air Solutions LLC). Sample Atlanta jobs only. Nothing here charges a card, sends a text, or emails a customer.
+
+## Run
+
+```bash
+npm ci
+npm test
+npm run build
+npm start
+```
+
+Open http://localhost:3000. Pick Office or a technician on the welcome screen. The sample week stays centered on today (America/New_York).
+
+`npm run dev` runs the API and Vite together. Vite is on port 5173 and proxies `/api`.
+
+## What is real
+
+- Jobs, payments, estimates, clock punches, and notes are stored in `data/store.json` on the server.
+- Pay-link QR codes are real codes for this app's `/pay/:token` page.
+- Directions open Google Maps, Apple Maps, or Waze in the person's own browser.
+
+## What is a placeholder
+
+- Tap to Pay, card, Apple Pay, and Google Pay are test flows. A card starting with `4242` succeeds. One starting with `4000` declines. No card number is sent to the server.
+- Text and email only show a preview, then the app records that a demo message was "sent."
+- The Zelle graphic says TEST. It is not a payment code. Money stays pending until the office confirms it.
+- The route map is a sketch of the day's stops, not live traffic.
+- HighLevel, Google Calendar, and Stripe adapters are in the server and return "not configured."
+
+Business contact shown to customers: (470) 470-4078 and support@expressairsolutions.com.

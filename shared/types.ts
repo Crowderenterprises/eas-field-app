@@ -1,0 +1,201 @@
+export type Role = 'owner' | 'technician'
+
+export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
+
+export type JobSource = 'direct' | 'mister_brush'
+
+export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle'
+
+export type PayStatus = 'pending' | 'succeeded' | 'failed'
+
+export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid'
+
+export type Tech = {
+  id: string
+  name: string
+  phone: string
+  commissionRate: number
+  color: string
+  active: boolean
+}
+
+export type Customer = {
+  id: string
+  name: string
+  phone: string
+  email: string
+  line1: string
+  city: string
+  state: string
+  zip: string
+  neighborhood: string
+  lat: number
+  lng: number
+  notes: string
+}
+
+export type CatalogItem = {
+  id: string
+  name: string
+  category: string
+  description: string
+  price: number
+  checklist: string[]
+  active: boolean
+}
+
+export type ChecklistItem = { id: string; label: string; done: boolean }
+
+export type JobLine = {
+  id: string
+  catalogId: string | null
+  name: string
+  price: number
+  checklist: ChecklistItem[]
+}
+
+export type Job = {
+  id: string
+  customerId: string
+  techId: string | null
+  date: string
+  start: string
+  end: string
+  status: JobStatus
+  source: JobSource
+  lines: JobLine[]
+  customerNotes: string
+  officeNotes: string
+  createdAt: string
+}
+
+export type Payment = {
+  id: string
+  jobId: string
+  method: PayMethod
+  status: PayStatus
+  amount: number
+  tip: number
+  reference: string
+  brand: string
+  last4: string
+  createdAt: string
+  confirmedAt: string | null
+}
+
+export type PayLink = {
+  token: string
+  jobId: string
+  amount: number
+  createdAt: string
+  sentVia: 'sms' | 'email' | null
+  sentAt: string | null
+}
+
+export type Message = {
+  id: string
+  jobId: string
+  authorName: string
+  authorRole: Role
+  body: string
+  createdAt: string
+}
+
+export type EstimateLine = { id: string; name: string; price: number }
+
+export type Estimate = {
+  id: string
+  customerId: string
+  techId: string | null
+  status: 'draft' | 'signed'
+  lines: EstimateLine[]
+  note: string
+  signatureName: string
+  signatureDataUrl: string
+  signedAt: string | null
+  createdAt: string
+  jobId: string | null
+}
+
+export type TimeEntry = {
+  id: string
+  techId: string
+  inAt: string
+  outAt: string | null
+}
+
+export type ReviewRequest = {
+  id: string
+  jobId: string
+  channel: 'sms' | 'email'
+  preview: string
+  createdAt: string
+}
+
+export type Payout = {
+  id: string
+  techId: string
+  amount: number
+  note: string
+  createdAt: string
+}
+
+export type Settlement = {
+  id: string
+  start: string
+  end: string
+  note: string
+  createdAt: string
+}
+
+export type Activity = {
+  id: string
+  jobId: string | null
+  text: string
+  createdAt: string
+}
+
+export type Photo = {
+  id: string
+  jobId: string
+  kind: 'before' | 'after'
+  label: string
+  dataUrl: string
+  createdAt: string
+}
+
+export type Settings = {
+  collectOnSite: boolean
+  zelleName: string
+  zelleContact: string
+  zelleMemo: string
+  reviewUrl: string
+  misterBrushSplit: number
+}
+
+export type StoreData = {
+  anchorDate: string
+  settings: Settings
+  techs: Tech[]
+  customers: Customer[]
+  catalog: CatalogItem[]
+  jobs: Job[]
+  payments: Payment[]
+  links: PayLink[]
+  messages: Message[]
+  estimates: Estimate[]
+  timeEntries: TimeEntry[]
+  reviews: ReviewRequest[]
+  payouts: Payout[]
+  settlements: Settlement[]
+  activity: Activity[]
+  photos: Photo[]
+}
+
+export type JobMoney = {
+  price: number
+  paidAmount: number
+  tipAmount: number
+  balance: number
+  state: JobPayState
+}

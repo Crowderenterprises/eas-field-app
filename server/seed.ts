@@ -1,0 +1,408 @@
+import { BRAND } from '../shared/brand.ts'
+import { addDays, timestampNY, weekRange } from '../shared/format.ts'
+import { reviewPreview } from '../shared/preview.ts'
+import { previousWeek } from '../shared/selectors.ts'
+import type {
+  CatalogItem,
+  Customer,
+  Estimate,
+  Job,
+  JobLine,
+  JobSource,
+  JobStatus,
+  Payment,
+  StoreData,
+} from '../shared/types.ts'
+
+const SIGNATURE =
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="80" viewBox="0 0 320 80"><path d="M12 52 C 36 18, 58 74, 92 42 S 150 16, 186 46 S 246 72, 308 28" fill="none" stroke="#1B354B" stroke-width="2.6" stroke-linecap="round"/></svg>`,
+  )
+
+function customer(
+  id: string,
+  name: string,
+  phone: string,
+  line1: string,
+  city: string,
+  zip: string,
+  neighborhood: string,
+  lat: number,
+  lng: number,
+  extra = '',
+): Customer {
+  const slug = name.toLowerCase().replace(/[^a-z]+/g, '.').replace(/^\.|\.$/g, '')
+  return {
+    id,
+    name,
+    phone,
+    email: `${slug}.sample@example.com`,
+    line1,
+    city,
+    state: 'GA',
+    zip,
+    neighborhood,
+    lat,
+    lng,
+    notes: extra ? `Sample customer. Not a real account. ${extra}` : 'Sample customer. Not a real account.',
+  }
+}
+
+const catalog: CatalogItem[] = [
+  {
+    id: 'cat_duct',
+    name: 'Air duct cleaning',
+    category: 'Air',
+    description: 'Whole-home supply and return cleaning. Sample price.',
+    price: 349,
+    active: true,
+    checklist: [
+      'Walk the system with the customer',
+      'Cover registers and protect floors',
+      'Negative air machine running',
+      'Supply and return lines cleaned',
+      'Vents wiped and reset',
+      'Before and after photos',
+      'Customer walkthrough',
+    ],
+  },
+  {
+    id: 'cat_dryer',
+    name: 'Dryer vent cleaning',
+    category: 'Dryer',
+    description: 'Lint removal from the dryer run to the exterior hood. Sample price.',
+    price: 129,
+    active: true,
+    checklist: [
+      'Locate the exterior hood',
+      'Note the lint level',
+      'Clean the vent run',
+      'Confirm airflow at the hood',
+      'Before and after photos',
+    ],
+  },
+  {
+    id: 'cat_ac',
+    name: 'AC disinfection',
+    category: 'Air',
+    description: 'Coil and drain treatment. Sample price.',
+    price: 179,
+    active: true,
+    checklist: [
+      'Filter condition noted',
+      'Coil access opened',
+      'Treatment applied',
+      'Drain pan checked',
+      'System restarted',
+    ],
+  },
+  {
+    id: 'cat_sweep',
+    name: 'Chimney sweep',
+    category: 'Chimney',
+    description: 'Sweep and visual check of the flue. Sample price.',
+    price: 219,
+    active: true,
+    checklist: [
+      'Visual inspection',
+      'Sweep the flue',
+      'Check cap and crown',
+      'Haul soot away',
+      'Before and after photos',
+    ],
+  },
+  {
+    id: 'cat_inspect',
+    name: 'Chimney inspection',
+    category: 'Chimney',
+    description: 'Look over the firebox, flue, and cap. Sample price.',
+    price: 149,
+    active: true,
+    checklist: ['Firebox look-over', 'Flue look-over', 'Cap and crown noted', 'Findings explained'],
+  },
+  {
+    id: 'cat_repair',
+    name: 'Chimney repair',
+    category: 'Chimney',
+    description: 'Minor chimney repair after a look-over. Sample price.',
+    price: 289,
+    active: true,
+    checklist: ['Diagnose the issue', 'Explain the repair', 'Complete the repair', 'Photos', 'Customer walkthrough'],
+  },
+  {
+    id: 'cat_cap',
+    name: 'Chimney cap',
+    category: 'Chimney',
+    description: 'Cap supply and fit. Sample price.',
+    price: 189,
+    active: true,
+    checklist: ['Confirm the flue size', 'Remove the old cap', 'Fit the new cap', 'Photos'],
+  },
+]
+
+function linesFor(jobId: string, catalogIds: string[], doneCount = 0): JobLine[] {
+  return catalogIds.map((catalogId) => {
+    const item = catalog.find((entry) => entry.id === catalogId)
+    if (!item) throw new Error(`Missing catalog item ${catalogId}`)
+    return {
+      id: `${jobId}_${catalogId}`,
+      catalogId,
+      name: item.name,
+      price: item.price,
+      checklist: item.checklist.map((label, index) => ({
+        id: `chk_${index}`,
+        label,
+        done: index < doneCount,
+      })),
+    }
+  })
+}
+
+type JobInput = {
+  id: string
+  customerId: string
+  techId: string | null
+  date: string
+  start: string
+  end: string
+  status: JobStatus
+  source?: JobSource
+  catalogIds: string[]
+  customerNotes?: string
+  officeNotes?: string
+  doneCount?: number
+}
+
+function makeJob(input: JobInput): Job {
+  return {
+    id: input.id,
+    customerId: input.customerId,
+    techId: input.techId,
+    date: input.date,
+    start: input.start,
+    end: input.end,
+    status: input.status,
+    source: input.source ?? 'direct',
+    lines: linesFor(input.id, input.catalogIds, input.doneCount ?? 0),
+    customerNotes: input.customerNotes ?? '',
+    officeNotes: input.officeNotes ?? '',
+    createdAt: timestampNY(input.date, 6, 30),
+  }
+}
+
+function paid(
+  id: string,
+  jobId: string,
+  method: Payment['method'],
+  amount: number,
+  tip: number,
+  when: string,
+  extra: Partial<Payment> = {},
+): Payment {
+  return {
+    id,
+    jobId,
+    method,
+    status: 'succeeded',
+    amount,
+    tip,
+    reference: `TEST-${id.replace('pay_', '').toUpperCase()}`,
+    brand: method === 'tap_to_pay' ? 'Visa' : method === 'zelle' ? 'Zelle' : 'Card',
+    last4: method === 'tap_to_pay' || method === 'card' ? '4242' : '',
+    createdAt: when,
+    confirmedAt: method === 'zelle' ? when : null,
+    ...extra,
+  }
+}
+
+export function createSeed(today: string): StoreData {
+  const week = weekRange(today)
+  const prev = previousWeek(today)
+  const yesterday = addDays(today, -1)
+  const monday = week.start
+
+  const customers: Customer[] = [
+    customer('cust_jordan', 'Jordan Ellis', '(404) 555-0101', '1200 West Paces Ferry Rd NW', 'Atlanta', '30327', 'Buckhead', 33.849, -84.429, 'Two-story house. Dog in the backyard.'),
+    customer('cust_priya', 'Priya Shah', '(404) 555-0102', '550 North Highland Ave NE', 'Atlanta', '30306', 'Virginia-Highland', 33.77, -84.353),
+    customer('cust_andre', 'Andre Mitchell', '(404) 555-0103', '415 East Lake Dr', 'Decatur', '30030', 'Decatur', 33.775, -84.296, 'Filter door sticks.'),
+    customer('cust_camila', 'Camila Ortiz', '(404) 555-0104', '850 Oak St SW', 'Atlanta', '30310', 'West End', 33.737, -84.422),
+    customer('cust_helen', 'Helen Cho', '(404) 555-0105', '200 Johnson Ferry Rd NE', 'Sandy Springs', '30328', 'Sandy Springs', 33.93, -84.38),
+    customer('cust_malik', 'Malik Turner', '(404) 555-0106', '3800 Main St', 'College Park', '30337', 'College Park', 33.653, -84.449),
+    customer('cust_ruth', 'Ruth Bennett', '(404) 555-0107', '450 Cherokee Ave SE', 'Atlanta', '30312', 'Grant Park', 33.737, -84.368),
+    customer('cust_chris', 'Chris Dalton', '(404) 555-0108', '1500 Hosea L Williams Dr NE', 'Atlanta', '30317', 'Kirkwood', 33.754, -84.326),
+    customer('cust_nina', 'Nina Patel', '(404) 555-0109', '1400 Dresden Dr', 'Brookhaven', '30319', 'Brookhaven', 33.865, -84.34),
+    customer('cust_samira', 'Samira Lewis', '(404) 555-0110', '2800 Atlanta Rd', 'Smyrna', '30080', 'Smyrna', 33.863, -84.515),
+    customer('cust_owen', 'Owen Grant', '(404) 555-0111', '1080 Peachtree St NE', 'Atlanta', '30309', 'Midtown', 33.782, -84.383),
+    customer('cust_paul', 'Paul Okonkwo', '(404) 555-0112', '600 Ralph McGill Blvd NE', 'Atlanta', '30312', 'Old Fourth Ward', 33.768, -84.37),
+    customer('cust_lina', 'Lina Alvarez', '(404) 555-0113', '500 Flat Shoals Ave SE', 'Atlanta', '30316', 'East Atlanta', 33.74, -84.345),
+    customer('cust_blake', 'Blake Romero', '(404) 555-0114', '900 Memorial Dr SE', 'Atlanta', '30316', 'Reynoldstown', 33.746, -84.36),
+    customer('cust_ivy', 'Ivy Chen', '(404) 555-0115', '2100 Henderson Mill Rd', 'Atlanta', '30345', 'North Druid Hills', 33.819, -84.28),
+    customer('cust_elena', 'Elena Ibarra', '(404) 555-0116', '700 Ponce de Leon Ave NE', 'Atlanta', '30306', 'Poncey-Highland', 33.772, -84.365),
+    customer('cust_greg', 'Greg Foley', '(404) 555-0117', '3000 Piedmont Rd NE', 'Atlanta', '30305', 'Buckhead', 33.832, -84.37),
+    customer('cust_tasha', 'Tasha Bloom', '(404) 555-0118', '1200 Virginia Ave', 'College Park', '30337', 'College Park', 33.656, -84.44),
+    customer('cust_hope', 'Hope Keller', '(404) 555-0119', '800 Peachtree St NE', 'Atlanta', '30308', 'Midtown', 33.777, -84.385),
+  ]
+
+  const jobs: Job[] = [
+    makeJob({ id: 'job_jordan', customerId: 'cust_jordan', techId: 'tech_marcus', date: today, start: '08:00', end: '10:00', status: 'scheduled', catalogIds: ['cat_duct'], customerNotes: 'Park in the driveway. Sample visit.' }),
+    makeJob({ id: 'job_priya', customerId: 'cust_priya', techId: 'tech_marcus', date: today, start: '11:00', end: '12:30', status: 'on_my_way', catalogIds: ['cat_dryer'], customerNotes: 'Hood is on the alley side.' }),
+    makeJob({ id: 'job_andre', customerId: 'cust_andre', techId: 'tech_alicia', date: today, start: '08:30', end: '10:30', status: 'started', catalogIds: ['cat_ac'], doneCount: 3, customerNotes: 'Filter door sticks.', officeNotes: 'Office already flagged the filter door.' }),
+    makeJob({ id: 'job_camila', customerId: 'cust_camila', techId: 'tech_alicia', date: today, start: '13:00', end: '15:00', status: 'scheduled', source: 'mister_brush', catalogIds: ['cat_sweep'], officeNotes: 'Mister Brush referral. Do not text the customer.' }),
+    makeJob({ id: 'job_helen', customerId: 'cust_helen', techId: 'tech_devin', date: today, start: '09:00', end: '11:30', status: 'completed', catalogIds: ['cat_duct', 'cat_dryer'], doneCount: 5, officeNotes: 'Balance is due on site. Practice Tap to Pay, the pay link, and Zelle here.' }),
+    makeJob({ id: 'job_malik', customerId: 'cust_malik', techId: null, date: today, start: '14:00', end: '16:00', status: 'scheduled', catalogIds: ['cat_duct'], officeNotes: 'Unassigned. Drop this on a tech from the board.' }),
+    makeJob({ id: 'job_ruth', customerId: 'cust_ruth', techId: 'tech_marcus', date: addDays(today, 1), start: '09:00', end: '11:00', status: 'scheduled', catalogIds: ['cat_repair'] }),
+    makeJob({ id: 'job_chris', customerId: 'cust_chris', techId: 'tech_alicia', date: addDays(today, 1), start: '13:00', end: '14:30', status: 'scheduled', source: 'mister_brush', catalogIds: ['cat_dryer'], officeNotes: 'Mister Brush. Do not text.' }),
+    makeJob({ id: 'job_nina', customerId: 'cust_nina', techId: 'tech_devin', date: addDays(today, 2), start: '10:00', end: '12:00', status: 'scheduled', catalogIds: ['cat_ac'] }),
+    makeJob({ id: 'job_samira', customerId: 'cust_samira', techId: 'tech_marcus', date: addDays(today, 3), start: '08:00', end: '10:00', status: 'scheduled', catalogIds: ['cat_duct'] }),
+    makeJob({ id: 'job_owen', customerId: 'cust_owen', techId: 'tech_marcus', date: yesterday, start: '08:00', end: '10:00', status: 'completed', catalogIds: ['cat_duct'], doneCount: 7 }),
+    makeJob({ id: 'job_paul', customerId: 'cust_paul', techId: 'tech_marcus', date: addDays(today, -2), start: '13:00', end: '15:00', status: 'completed', catalogIds: ['cat_ac'], doneCount: 5 }),
+    makeJob({ id: 'job_lina', customerId: 'cust_lina', techId: 'tech_alicia', date: monday === today ? today : monday, start: '11:00', end: '13:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5, officeNotes: 'Mister Brush. Paid on the test pay page.' }),
+    makeJob({ id: 'job_blake', customerId: 'cust_blake', techId: 'tech_devin', date: yesterday, start: '09:00', end: '10:30', status: 'completed', catalogIds: ['cat_dryer'], doneCount: 5, officeNotes: 'Customer said they sent Zelle. Office has not checked the bank.' }),
+    makeJob({ id: 'job_ivy', customerId: 'cust_ivy', techId: 'tech_alicia', date: yesterday, start: '15:00', end: '16:30', status: 'completed', catalogIds: ['cat_ac'], doneCount: 5, officeNotes: 'Test pay link was recorded as sent. The customer has not paid.' }),
+    makeJob({ id: 'job_elena', customerId: 'cust_elena', techId: 'tech_alicia', date: prev.end, start: '09:00', end: '11:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5 }),
+    makeJob({ id: 'job_greg', customerId: 'cust_greg', techId: 'tech_marcus', date: addDays(prev.start, 4), start: '10:00', end: '12:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_duct'], doneCount: 7 }),
+    makeJob({ id: 'job_tasha', customerId: 'cust_tasha', techId: 'tech_devin', date: prev.start, start: '08:00', end: '09:30', status: 'completed', source: 'mister_brush', catalogIds: ['cat_dryer'], doneCount: 5 }),
+  ]
+
+  const payments: Payment[] = [
+    paid('pay_owen', 'job_owen', 'tap_to_pay', 349, 20, timestampNY(yesterday, 10, 5)),
+    paid('pay_paul', 'job_paul', 'tap_to_pay', 179, 15, timestampNY(addDays(today, -2), 15, 10)),
+    paid('pay_greg', 'job_greg', 'card', 349, 0, timestampNY(addDays(prev.start, 4), 12, 15)),
+    paid('pay_lina', 'job_lina', 'apple_pay', 219, 0, timestampNY(monday === today ? today : monday, 13, 20)),
+    paid('pay_elena', 'job_elena', 'card', 219, 0, timestampNY(prev.end, 11, 10)),
+    paid('pay_tasha', 'job_tasha', 'zelle', 129, 0, timestampNY(prev.start, 10, 0)),
+    {
+      id: 'pay_blake',
+      jobId: 'job_blake',
+      method: 'zelle',
+      status: 'pending',
+      amount: 129,
+      tip: 0,
+      reference: 'TEST-ZELLE-BLAKE',
+      brand: 'Zelle',
+      last4: '',
+      createdAt: timestampNY(yesterday, 10, 40),
+      confirmedAt: null,
+    },
+  ]
+
+  const estimates: Estimate[] = [
+    {
+      id: 'est_ruth',
+      customerId: 'cust_ruth',
+      techId: 'tech_marcus',
+      status: 'draft',
+      lines: [
+        { id: 'est_ruth_1', name: 'Chimney repair', price: 289 },
+        { id: 'est_ruth_2', name: 'Chimney cap', price: 189 },
+      ],
+      note: 'Sample quote. Cap only if the old one is loose.',
+      signatureName: '',
+      signatureDataUrl: '',
+      signedAt: null,
+      createdAt: timestampNY(today, 7, 15),
+      jobId: null,
+    },
+    {
+      id: 'est_hope',
+      customerId: 'cust_hope',
+      techId: 'tech_alicia',
+      status: 'signed',
+      lines: [
+        { id: 'est_hope_1', name: 'Air duct cleaning', price: 349 },
+        { id: 'est_hope_2', name: 'Dryer vent cleaning', price: 129 },
+      ],
+      note: 'Sample signed quote. Not a legal contract.',
+      signatureName: 'Hope Keller',
+      signatureDataUrl: SIGNATURE,
+      signedAt: timestampNY(yesterday, 17, 5),
+      createdAt: timestampNY(yesterday, 16, 40),
+      jobId: null,
+    },
+  ]
+
+  return {
+    anchorDate: today,
+    settings: {
+      collectOnSite: true,
+      zelleName: BRAND.legalName,
+      zelleContact: BRAND.phone,
+      zelleMemo: 'Placeholder. Confirm this is the Zelle ID on the bank account before real use. Office marks paid only after the deposit shows.',
+      reviewUrl: 'https://example.com/express-air-review-test',
+      misterBrushSplit: 0.5,
+    },
+    techs: [
+      { id: 'tech_marcus', name: 'Marcus Hale', phone: '(404) 555-0191', commissionRate: 0.3, color: '#2F6DB5', active: true },
+      { id: 'tech_alicia', name: 'Alicia Nguyen', phone: '(404) 555-0192', commissionRate: 0.28, color: '#247C7B', active: true },
+      { id: 'tech_devin', name: 'Devin Brooks', phone: '(404) 555-0193', commissionRate: 0.25, color: '#1B354B', active: true },
+    ],
+    customers,
+    catalog,
+    jobs,
+    payments,
+    links: [
+      {
+        token: 'demo-ivy',
+        jobId: 'job_ivy',
+        amount: 179,
+        createdAt: timestampNY(yesterday, 16, 45),
+        sentVia: 'sms',
+        sentAt: timestampNY(yesterday, 16, 46),
+      },
+    ],
+    messages: [
+      {
+        id: 'msg_andre_office',
+        jobId: 'job_andre',
+        authorName: BRAND.owner,
+        authorRole: 'owner',
+        body: 'Filter door sticks. Sample note from the office. The customer does not see this thread.',
+        createdAt: timestampNY(today, 8, 5),
+      },
+      {
+        id: 'msg_andre_tech',
+        jobId: 'job_andre',
+        authorName: 'Alicia Nguyen',
+        authorRole: 'technician',
+        body: 'Noted. I will photograph it before I close the panel.',
+        createdAt: timestampNY(today, 8, 22),
+      },
+    ],
+    estimates,
+    timeEntries: [
+      { id: 'time_marcus_today', techId: 'tech_marcus', inAt: timestampNY(today, 7, 42), outAt: null },
+      { id: 'time_alicia_today', techId: 'tech_alicia', inAt: timestampNY(today, 7, 55), outAt: null },
+      { id: 'time_marcus_yest', techId: 'tech_marcus', inAt: timestampNY(yesterday, 7, 40), outAt: timestampNY(yesterday, 16, 5) },
+      { id: 'time_devin_yest', techId: 'tech_devin', inAt: timestampNY(yesterday, 8, 2), outAt: timestampNY(yesterday, 15, 30) },
+    ],
+    reviews: [
+      {
+        id: 'rev_owen',
+        jobId: 'job_owen',
+        channel: 'sms',
+        preview: reviewPreview('sms', 'Owen Grant', 'https://example.com/express-air-review-test'),
+        createdAt: timestampNY(yesterday, 10, 20),
+      },
+    ],
+    payouts: [
+      { id: 'payout_marcus', techId: 'tech_marcus', amount: 80, note: 'Sample payout recorded by the office. Not a real transfer.', createdAt: timestampNY(addDays(prev.end, -1), 16, 0) },
+      { id: 'payout_alicia', techId: 'tech_alicia', amount: 40, note: 'Sample payout recorded by the office. Not a real transfer.', createdAt: timestampNY(addDays(prev.end, -1), 16, 5) },
+    ],
+    settlements: [
+      {
+        id: 'settle_prev',
+        start: prev.start,
+        end: prev.end,
+        note: 'Sample Sunday settlement. Not a real transfer to Mister Brush.',
+        createdAt: timestampNY(prev.end, 18, 0),
+      },
+    ],
+    activity: [
+      { id: 'act_priya', jobId: 'job_priya', text: 'Status set to On my way. No text was sent.', createdAt: timestampNY(today, 10, 40) },
+      { id: 'act_blake', jobId: 'job_blake', text: 'Zelle marked pending. The office still needs to check the bank.', createdAt: timestampNY(yesterday, 10, 40) },
+      { id: 'act_ivy', jobId: 'job_ivy', text: 'Test pay link recorded as a text. Nothing was actually sent.', createdAt: timestampNY(yesterday, 16, 46) },
+    ],
+    photos: [],
+  }
+}

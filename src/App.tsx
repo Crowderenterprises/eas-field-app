@@ -1,0 +1,99 @@
+import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
+import { useDataState } from './data.tsx'
+import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
+import { LinkFlow, PayHub, PayPage, TapFlow, ZelleFlow } from './flows.tsx'
+import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
+import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance } from './office.tsx'
+import { useSession } from './session.tsx'
+import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
+
+function Home() {
+  const { ready, session } = useSession()
+  if (!ready) return <Loading />
+  if (!session) return <Navigate to="/welcome" replace />
+  return <Navigate to={session.role === 'owner' ? '/office' : '/today'} replace />
+}
+
+function RequireSession() {
+  const { ready, session } = useSession()
+  if (!ready) return <Loading />
+  if (!session) return <Navigate to="/welcome" replace />
+  return <Outlet />
+}
+
+function DataGate() {
+  const { data, loading, error, reload } = useDataState()
+  if (loading && !data) return <Loading />
+  if (!data) return <LoadError message={error ?? 'Could not load the demo.'} onRetry={() => void reload()} />
+  return <Outlet />
+}
+
+function TechLayout() {
+  return (
+    <PageState>
+      <TechChrome>
+        <Outlet />
+      </TechChrome>
+    </PageState>
+  )
+}
+
+function OfficeLayout() {
+  return (
+    <PageState>
+      <OfficeChrome>
+        <Outlet />
+      </OfficeChrome>
+    </PageState>
+  )
+}
+
+export function App() {
+  return (
+    <Routes>
+      <Route path="/pay/:token" element={<PayPage />} />
+      <Route path="/welcome" element={<Welcome />} />
+      <Route path="/" element={<Home />} />
+      <Route element={<RequireSession />}>
+        <Route element={<DataGate />}>
+          <Route element={<TechLayout />}>
+            <Route path="/today" element={<JobsHome mode="today" />} />
+            <Route path="/upcoming" element={<JobsHome mode="upcoming" />} />
+            <Route path="/past" element={<JobsHome mode="past" />} />
+            <Route path="/jobs/:id" element={<JobDetail />} />
+            <Route path="/jobs/:id/pay" element={<PayHub />} />
+            <Route path="/jobs/:id/tap" element={<TapFlow />} />
+            <Route path="/jobs/:id/link" element={<LinkFlow />} />
+            <Route path="/jobs/:id/zelle" element={<ZelleFlow />} />
+            <Route path="/jobs/:id/photos" element={<PhotosPage />} />
+            <Route path="/jobs/:id/notes" element={<NotesPage />} />
+            <Route path="/jobs/:id/chat" element={<ChatPage />} />
+            <Route path="/jobs/:id/review" element={<ReviewPage />} />
+            <Route path="/jobs/:id/estimate" element={<EstimatePage />} />
+            <Route path="/estimates/new" element={<EstimatePage />} />
+            <Route path="/estimates/:id" element={<EstimatePage />} />
+            <Route path="/customers/:id" element={<CustomerPage />} />
+            <Route path="/route" element={<RoutePage />} />
+            <Route path="/clock" element={<ClockPage />} />
+            <Route path="/money" element={<MoneyPage />} />
+            <Route path="/more" element={<MorePage />} />
+            <Route path="/prices" element={<div className="pad"><PriceList editing={false} /></div>} />
+          </Route>
+          <Route element={<OfficeLayout />}>
+            <Route path="/office" element={<Dashboard />} />
+            <Route path="/office/dispatch" element={<Dispatch />} />
+            <Route path="/office/jobs/new" element={<JobForm />} />
+            <Route path="/office/jobs/:id" element={<JobForm />} />
+            <Route path="/office/team" element={<TeamPage />} />
+            <Route path="/office/money" element={<OfficeMoney />} />
+            <Route path="/office/settlement" element={<SettlementPage />} />
+            <Route path="/office/catalog" element={<CatalogScreen />} />
+            <Route path="/office/settings" element={<SettingsPage />} />
+            <Route path="/office/techs/:id" element={<TechBalance />} />
+          </Route>
+        </Route>
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}

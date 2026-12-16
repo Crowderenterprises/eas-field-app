@@ -1,0 +1,6 @@
+{
+  "install": "npm ci && npm run build",
+  "terminals": [
+    { "name": "Express Air", "command": "npm start" }
+  ]
+}

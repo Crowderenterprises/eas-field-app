@@ -1,0 +1,171 @@
+import { existsSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import express, { type NextFunction, type Request, type Response } from 'express'
+import { INTEGRATIONS } from './adapters.ts'
+import { HttpError, Store } from './store.ts'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+function asyncRoute(fn: (req: Request, res: Response) => Promise<void>) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    fn(req, res).catch(next)
+  }
+}
+
+export function createApp(dataFile: string) {
+  const store = new Store(dataFile)
+  const app = express()
+  app.disable('x-powered-by')
+  app.use(express.json({ limit: '8mb' }))
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true })
+  })
+
+  app.get('/api/integrations', (_req, res) => {
+    res.json({ integrations: INTEGRATIONS })
+  })
+
+  app.get('/api/bootstrap', asyncRoute(async (_req, res) => {
+    res.json(await store.bootstrap())
+  }))
+
+  app.post('/api/demo/reset', asyncRoute(async (_req, res) => {
+    res.json(await store.reset())
+  }))
+
+  app.patch('/api/settings', asyncRoute(async (req, res) => {
+    res.json(await store.saveSettings(req.body ?? {}))
+  }))
+
+  app.post('/api/customers', asyncRoute(async (req, res) => {
+    res.json(await store.createCustomer(req.body ?? {}))
+  }))
+
+  app.post('/api/catalog', asyncRoute(async (req, res) => {
+    res.json(await store.saveCatalog(req.body ?? {}))
+  }))
+
+  app.patch('/api/catalog/:id', asyncRoute(async (req, res) => {
+    res.json(await store.saveCatalog({ ...req.body, id: req.params.id }))
+  }))
+
+  app.patch('/api/techs/:id', asyncRoute(async (req, res) => {
+    res.json(await store.saveTech(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/jobs', asyncRoute(async (req, res) => {
+    res.json(await store.createJob(req.body ?? {}))
+  }))
+
+  app.patch('/api/jobs/:id', asyncRoute(async (req, res) => {
+    res.json(await store.updateJob(req.params.id, req.body ?? {}))
+  }))
+
+  app.delete('/api/jobs/:id', asyncRoute(async (req, res) => {
+    res.json(await store.deleteJob(req.params.id))
+  }))
+
+  app.post('/api/jobs/:id/status', asyncRoute(async (req, res) => {
+    res.json(await store.setStatus(req.params.id, req.body?.status))
+  }))
+
+  app.post('/api/jobs/:id/checklist', asyncRoute(async (req, res) => {
+    res.json(await store.setCheck(req.params.id, String(req.body?.lineId ?? ''), String(req.body?.itemId ?? ''), Boolean(req.body?.done)))
+  }))
+
+  app.post('/api/jobs/:id/photos', asyncRoute(async (req, res) => {
+    res.json(await store.addPhoto(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/jobs/:id/payments/tap', asyncRoute(async (req, res) => {
+    res.json(await store.recordTap(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/jobs/:id/payments/zelle', asyncRoute(async (req, res) => {
+    res.json(await store.recordZelle(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/payments/:id/resolve', asyncRoute(async (req, res) => {
+    const action = req.body?.action === 'clear' ? 'clear' : 'confirm'
+    res.json(await store.resolvePayment(req.params.id, action))
+  }))
+
+  app.post('/api/jobs/:id/links', asyncRoute(async (req, res) => {
+    res.json(await store.ensureLink(req.params.id))
+  }))
+
+  app.post('/api/links/:token/sent', asyncRoute(async (req, res) => {
+    res.json(await store.markLinkSent(req.params.token, req.body?.via))
+  }))
+
+  app.get('/api/pay/:token', asyncRoute(async (req, res) => {
+    res.json(await store.payView(req.params.token))
+  }))
+
+  app.post('/api/pay/:token', asyncRoute(async (req, res) => {
+    res.json(await store.payToken(req.params.token, req.body ?? {}))
+  }))
+
+  app.post('/api/clock', asyncRoute(async (req, res) => {
+    res.json(await store.clock(String(req.body?.techId ?? ''), req.body?.action === 'out' ? 'out' : 'in'))
+  }))
+
+  app.post('/api/messages', asyncRoute(async (req, res) => {
+    res.json(await store.addMessage(req.body ?? {}))
+  }))
+
+  app.post('/api/reviews', asyncRoute(async (req, res) => {
+    res.json(await store.addReview(String(req.body?.jobId ?? ''), req.body?.channel, String(req.body?.preview ?? '')))
+  }))
+
+  app.post('/api/estimates', asyncRoute(async (req, res) => {
+    res.json(await store.saveEstimate(req.body ?? {}))
+  }))
+
+  app.patch('/api/estimates/:id', asyncRoute(async (req, res) => {
+    res.json(await store.saveEstimate({ ...req.body, id: req.params.id }))
+  }))
+
+  app.post('/api/estimates/:id/sign', asyncRoute(async (req, res) => {
+    res.json(await store.signEstimate(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/estimates/:id/convert', asyncRoute(async (req, res) => {
+    res.json(await store.convertEstimate(req.params.id))
+  }))
+
+  app.post('/api/payouts', asyncRoute(async (req, res) => {
+    res.json(await store.addPayout(req.body ?? {}))
+  }))
+
+  app.post('/api/settlements', asyncRoute(async (req, res) => {
+    res.json(await store.markSettlement(String(req.body?.start ?? ''), String(req.body?.end ?? '')))
+  }))
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not found.' })
+  })
+
+  const dist = path.join(root, 'dist')
+  const indexHtml = path.join(dist, 'index.html')
+  if (existsSync(indexHtml)) {
+    app.use(express.static(dist))
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api')) return next()
+      res.sendFile(indexHtml)
+    })
+  }
+
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (error instanceof HttpError) {
+      res.status(error.status).json({ error: error.message })
+      return
+    }
+    const message = error instanceof Error ? error.message : 'Something went wrong.'
+    res.status(500).json({ error: message })
+  })
+
+  return { app, store }
+}

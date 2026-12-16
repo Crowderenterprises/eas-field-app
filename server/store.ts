@@ -1,0 +1,773 @@
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { BRAND } from '../shared/brand.ts'
+import { nyDateISO, round2 } from '../shared/format.ts'
+import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { shiftStore } from '../shared/shift.ts'
+import type {
+  CatalogItem,
+  ChecklistItem,
+  Customer,
+  Estimate,
+  Job,
+  JobLine,
+  JobSource,
+  JobStatus,
+  PayMethod,
+  Role,
+  Settings,
+  StoreData,
+} from '../shared/types.ts'
+import { googleCalendar, highlevel } from './adapters.ts'
+import { createSeed } from './seed.ts'
+
+export class HttpError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+const STATUSES: JobStatus[] = ['scheduled', 'on_my_way', 'started', 'completed']
+const SOURCES: JobSource[] = ['direct', 'mister_brush']
+
+export function uid(prefix: string): string {
+  return `${prefix}_${randomBytes(4).toString('hex')}`
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value)
+}
+
+function must<T>(value: T | undefined, message: string): T {
+  if (!value) throw new HttpError(404, message)
+  return value
+}
+
+function amountOf(value: unknown, label = 'Amount'): number {
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n) || n <= 0 || n > 20000) {
+    throw new HttpError(400, `${label} needs to be between $0.01 and $20,000.`)
+  }
+  return round2(n)
+}
+
+function tipOf(value: unknown): number {
+  if (value == null || value === '') return 0
+  const n = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(n) || n < 0 || n > 5000) throw new HttpError(400, 'Tip looks off.')
+  return round2(n)
+}
+
+function text(value: unknown, max: number): string {
+  return String(value ?? '').trim().slice(0, max)
+}
+
+function checklistFrom(labels: string[]): ChecklistItem[] {
+  return labels.map((label, index) => ({ id: `chk_${index}_${randomBytes(2).toString('hex')}`, label, done: false }))
+}
+
+function assertBalance(data: StoreData, job: Job, amount: number) {
+  const money = jobMoney(data, job)
+  if (amount - money.balance > 0.001) {
+    throw new HttpError(400, 'That amount is higher than the balance. Put extra in the tip field.')
+  }
+}
+
+function assertNoCardFields(body: Record<string, unknown>) {
+  for (const key of ['number', 'pan', 'cvc', 'cvv', 'cardNumber']) {
+    if (key in body && body[key]) throw new HttpError(400, 'Do not send a full card number. This demo only stores a test result.')
+  }
+}
+
+export class Store {
+  private data: StoreData
+  private queue: Promise<unknown> = Promise.resolve()
+
+  constructor(private file: string) {
+    this.data = this.load()
+  }
+
+  private load(): StoreData {
+    if (!existsSync(this.file)) {
+      const seeded = createSeed(nyDateISO())
+      this.persist(seeded)
+      return seeded
+    }
+    const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as StoreData
+    if (shiftStore(parsed, nyDateISO())) this.persist(parsed)
+    return parsed
+  }
+
+  private persist(data: StoreData) {
+    mkdirSync(dirname(this.file), { recursive: true })
+    const tmp = `${this.file}.tmp`
+    writeFileSync(tmp, JSON.stringify(data))
+    renameSync(tmp, this.file)
+  }
+
+  private async update<T>(fn: (data: StoreData) => T | Promise<T>): Promise<T> {
+    const task = this.queue.then(async () => {
+      shiftStore(this.data, nyDateISO())
+      const result = await fn(this.data)
+      this.persist(this.data)
+      return result
+    })
+    this.queue = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
+  private async read<T>(fn: (data: StoreData) => T): Promise<T> {
+    const task = this.queue.then(() => {
+      if (shiftStore(this.data, nyDateISO())) this.persist(this.data)
+      return fn(this.data)
+    })
+    this.queue = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
+  bootstrap() {
+    return this.read((data) => ({
+      ...clone(data),
+      today: nyDateISO(),
+      now: new Date().toISOString(),
+    }))
+  }
+
+  reset() {
+    return this.update(() => {
+      this.data = createSeed(nyDateISO())
+      return { ok: true as const }
+    })
+  }
+
+  async createCustomer(input: Partial<Customer>) {
+    const name = text(input.name, 80)
+    if (!name) throw new HttpError(400, 'Customer name is required.')
+    const email = text(input.email, 120)
+    if (email && !email.endsWith('@example.com')) {
+      throw new HttpError(400, 'Use a sample email ending in @example.com. This demo does not store real customer emails.')
+    }
+    return this.update((data) => {
+      const customer: Customer = {
+        id: uid('cust'),
+        name,
+        phone: text(input.phone, 30) || '(404) 555-0100',
+        email,
+        line1: text(input.line1, 120) || 'Sample address',
+        city: text(input.city, 60) || 'Atlanta',
+        state: 'GA',
+        zip: text(input.zip, 10) || '30303',
+        neighborhood: text(input.neighborhood, 60) || 'Atlanta',
+        lat: Number.isFinite(Number(input.lat)) ? Number(input.lat) : 33.755,
+        lng: Number.isFinite(Number(input.lng)) ? Number(input.lng) : -84.39,
+        notes: 'Sample customer. Not a real account.',
+      }
+      data.customers.push(customer)
+      return clone(customer)
+    })
+  }
+
+  async saveCatalog(input: Partial<CatalogItem> & { id?: string }) {
+    const name = text(input.name, 80)
+    if (!name) throw new HttpError(400, 'Service name is required.')
+    const price = amountOf(input.price ?? 0, 'Price')
+    const checklist = Array.isArray(input.checklist)
+      ? input.checklist.map((line) => text(line, 80)).filter(Boolean).slice(0, 12)
+      : ['Walk the job', 'Before and after photos', 'Customer walkthrough']
+    return this.update((data) => {
+      if (input.id) {
+        const item = must(data.catalog.find((entry) => entry.id === input.id), 'Service not found.')
+        item.name = name
+        item.category = text(input.category, 40) || item.category
+        item.description = text(input.description, 180)
+        item.price = price
+        item.checklist = checklist
+        if (typeof input.active === 'boolean') item.active = input.active
+        return clone(item)
+      }
+      const item: CatalogItem = {
+        id: uid('cat'),
+        name,
+        category: text(input.category, 40) || 'General',
+        description: text(input.description, 180) || 'Sample price.',
+        price,
+        checklist,
+        active: true,
+      }
+      data.catalog.push(item)
+      return clone(item)
+    })
+  }
+
+  async saveTech(id: string, input: { commissionPercent?: number }) {
+    const percent = Number(input.commissionPercent)
+    if (!Number.isFinite(percent) || percent < 0 || percent > 80) {
+      throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+    }
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
+      tech.commissionRate = round2(percent / 100)
+      return clone(tech)
+    })
+  }
+
+  async saveSettings(input: Partial<Settings>) {
+    const reviewUrl = input.reviewUrl == null ? undefined : text(input.reviewUrl, 200)
+    if (reviewUrl && !/^https:\/\//.test(reviewUrl)) throw new HttpError(400, 'Review link needs to start with https://')
+    let split: number | undefined
+    if (input.misterBrushSplit != null) {
+      split = Number(input.misterBrushSplit)
+      if (!Number.isFinite(split) || split < 0 || split > 1) throw new HttpError(400, 'Split needs to be between 0 and 1.')
+      split = round2(split)
+    }
+    return this.update((data) => {
+      if (typeof input.collectOnSite === 'boolean') data.settings.collectOnSite = input.collectOnSite
+      if (input.zelleName != null) data.settings.zelleName = text(input.zelleName, 80) || BRAND.legalName
+      if (input.zelleContact != null) data.settings.zelleContact = text(input.zelleContact, 80) || BRAND.phone
+      if (input.zelleMemo != null) data.settings.zelleMemo = text(input.zelleMemo, 240)
+      if (reviewUrl !== undefined) data.settings.reviewUrl = reviewUrl
+      if (split !== undefined) data.settings.misterBrushSplit = split
+      return clone(data.settings)
+    })
+  }
+
+  private jobFrom(data: StoreData, input: Record<string, unknown>, existing?: Job): Job {
+    const customerId = text(input.customerId ?? existing?.customerId, 40)
+    must(data.customers.find((c) => c.id === customerId), 'Pick a customer.')
+    const techIdRaw = input.techId === undefined ? existing?.techId ?? null : input.techId
+    const techId = techIdRaw ? text(techIdRaw, 40) : null
+    if (techId) must(data.techs.find((t) => t.id === techId), 'Pick a technician.')
+    const date = text(input.date ?? existing?.date, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, 'Pick a date.')
+    const start = text(input.start ?? existing?.start, 5)
+    const end = text(input.end ?? existing?.end, 5)
+    if (!/^\d{2}:\d{2}$/.test(start) || !/^\d{2}:\d{2}$/.test(end)) throw new HttpError(400, 'Pick a start and end time.')
+    const status = text(input.status ?? existing?.status ?? 'scheduled', 20) as JobStatus
+    if (!STATUSES.includes(status)) throw new HttpError(400, 'That status is not used.')
+    const source = text(input.source ?? existing?.source ?? 'direct', 20) as JobSource
+    if (!SOURCES.includes(source)) throw new HttpError(400, 'Job source needs to be Express Air or Mister Brush.')
+    const catalogIds = Array.isArray(input.catalogIds) ? input.catalogIds.map((id) => String(id)) : null
+    let lines = existing?.lines ?? []
+    if (catalogIds) {
+      if (catalogIds.length === 0) throw new HttpError(400, 'Pick at least one service.')
+      lines = catalogIds.map((catalogId) => {
+        const kept = existing?.lines.find((line) => line.catalogId === catalogId)
+        if (kept) return kept
+        const item = must(data.catalog.find((entry) => entry.id === catalogId), 'That service is not in the catalog.')
+        const line: JobLine = {
+          id: uid('line'),
+          catalogId,
+          name: item.name,
+          price: item.price,
+          checklist: checklistFrom(item.checklist),
+        }
+        return line
+      })
+    }
+    if (Array.isArray(input.lines)) {
+      lines = (input.lines as { id?: string; name?: string; price?: number; catalogId?: string | null }[]).map((line) => {
+        const previous = existing?.lines.find((item) => item.id === line.id)
+        const price = amountOf(line.price, 'Line price')
+        return {
+          id: previous?.id ?? uid('line'),
+          catalogId: previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null),
+          name: text(line.name, 80) || previous?.name || 'Service',
+          price,
+          checklist: previous?.checklist ?? checklistFrom(['Walk the job', 'Before and after photos', 'Customer walkthrough']),
+        }
+      })
+      if (lines.length === 0) throw new HttpError(400, 'Pick at least one service.')
+    }
+    if (lines.length === 0) throw new HttpError(400, 'Pick at least one service.')
+    return {
+      id: existing?.id ?? uid('job'),
+      customerId,
+      techId,
+      date,
+      start,
+      end,
+      status,
+      source,
+      lines,
+      customerNotes: input.customerNotes === undefined ? existing?.customerNotes ?? '' : text(input.customerNotes, 500),
+      officeNotes: input.officeNotes === undefined ? existing?.officeNotes ?? '' : text(input.officeNotes, 500),
+      createdAt: existing?.createdAt ?? new Date().toISOString(),
+    }
+  }
+
+  async createJob(input: Record<string, unknown>) {
+    return this.update(async (data) => {
+      const job = this.jobFrom(data, input)
+      data.jobs.push(job)
+      const customer = data.customers.find((c) => c.id === job.customerId)
+      await highlevel.pushContact({ name: customer?.name ?? '', phone: customer?.phone ?? '' })
+      await googleCalendar.upsertJobEvent({ jobId: job.id, title: customer?.name ?? 'Job', date: job.date })
+      data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created in the demo. Calendar is not connected.', createdAt: new Date().toISOString() })
+      return clone(job)
+    })
+  }
+
+  async updateJob(id: string, input: Record<string, unknown>) {
+    return this.update(async (data) => {
+      const index = data.jobs.findIndex((job) => job.id === id)
+      if (index < 0) throw new HttpError(404, 'Job not found.')
+      const job = this.jobFrom(data, input, data.jobs[index])
+      data.jobs[index] = job
+      await googleCalendar.upsertJobEvent({ jobId: job.id, title: job.id, date: job.date })
+      return clone(job)
+    })
+  }
+
+  async deleteJob(id: string) {
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      data.jobs = data.jobs.filter((entry) => entry.id !== id)
+      data.payments = data.payments.filter((entry) => entry.jobId !== id)
+      data.links = data.links.filter((entry) => entry.jobId !== id)
+      data.messages = data.messages.filter((entry) => entry.jobId !== id)
+      data.photos = data.photos.filter((entry) => entry.jobId !== id)
+      data.reviews = data.reviews.filter((entry) => entry.jobId !== id)
+      for (const estimate of data.estimates) if (estimate.jobId === id) estimate.jobId = null
+      data.activity.push({ id: uid('act'), jobId: null, text: `Removed sample job ${job.id}.`, createdAt: new Date().toISOString() })
+      return { ok: true as const }
+    })
+  }
+
+  async setStatus(id: string, status: JobStatus) {
+    if (!STATUSES.includes(status)) throw new HttpError(400, 'That status is not used.')
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      job.status = status
+      const note = status === 'on_my_way' ? 'Status set to On my way. No text was sent.' : `Status set to ${status.replaceAll('_', ' ')}.`
+      data.activity.push({ id: uid('act'), jobId: id, text: note, createdAt: new Date().toISOString() })
+      return clone(job)
+    })
+  }
+
+  async setCheck(id: string, lineId: string, itemId: string, done: boolean) {
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      const line = must(job.lines.find((entry) => entry.id === lineId), 'Service line not found.')
+      const item = must(line.checklist.find((entry) => entry.id === itemId), 'Checklist item not found.')
+      item.done = done
+      return clone(job)
+    })
+  }
+
+  async addPhoto(id: string, input: { kind?: string; label?: string; dataUrl?: string }) {
+    const kind: 'before' | 'after' = input.kind === 'after' ? 'after' : input.kind === 'before' ? 'before' : (() => { throw new HttpError(400, 'Photo needs a before or after label.') })()
+    const dataUrl = String(input.dataUrl ?? '')
+    if (!/^data:image\/(jpeg|png|webp);base64,/.test(dataUrl) || dataUrl.length > 1_800_000) {
+      throw new HttpError(400, 'Photo needs to be a small JPEG.')
+    }
+    return this.update((data) => {
+      must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      const photo = {
+        id: uid('photo'),
+        jobId: id,
+        kind,
+        label: text(input.label, 40) || (kind === 'before' ? 'Before' : 'After'),
+        dataUrl,
+        createdAt: new Date().toISOString(),
+      }
+      data.photos.push(photo)
+      return clone(photo)
+    })
+  }
+
+  async recordTap(id: string, input: { amount?: number; tip?: number; outcome?: string }) {
+    const outcome = input.outcome === 'declined' ? 'declined' : 'succeeded'
+    const tip = tipOf(input.tip)
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      const amount = input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount)
+      if (outcome === 'succeeded') assertBalance(data, job, amount)
+      const reference = `TEST-${outcome === 'succeeded' ? 'TAP' : 'DECLINE'}-${uid('x').slice(-4).toUpperCase()}`
+      const payment = {
+        id: uid('pay'),
+        jobId: id,
+        method: 'tap_to_pay' as const,
+        status: outcome === 'succeeded' ? 'succeeded' as const : 'failed' as const,
+        amount: outcome === 'succeeded' ? amount : 0,
+        tip: outcome === 'succeeded' ? tip : 0,
+        reference,
+        brand: outcome === 'succeeded' ? 'Visa' : '',
+        last4: outcome === 'succeeded' ? '4242' : '',
+        createdAt: new Date().toISOString(),
+        confirmedAt: null,
+      }
+      data.payments.push(payment)
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: outcome === 'succeeded' ? `Tap to Pay practice success ${reference}. No card was charged.` : `Tap to Pay practice decline ${reference}. No card was charged.`,
+        createdAt: new Date().toISOString(),
+      })
+      return { payment: clone(payment), money: jobMoney(data, job) }
+    })
+  }
+
+  async recordZelle(id: string, input: { amount?: number; tip?: number }) {
+    const tip = tipOf(input.tip)
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      if (data.payments.some((p) => p.jobId === id && p.status === 'pending')) {
+        throw new HttpError(400, 'A Zelle payment is already waiting on the office.')
+      }
+      const amount = input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount)
+      assertBalance(data, job, amount)
+      const payment = {
+        id: uid('pay'),
+        jobId: id,
+        method: 'zelle' as const,
+        status: 'pending' as const,
+        amount,
+        tip,
+        reference: `TEST-ZELLE-${uid('x').slice(-4).toUpperCase()}`,
+        brand: 'Zelle',
+        last4: '',
+        createdAt: new Date().toISOString(),
+        confirmedAt: null,
+      }
+      data.payments.push(payment)
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: 'Zelle marked pending. The office still needs to check the bank.',
+        createdAt: new Date().toISOString(),
+      })
+      return { payment: clone(payment), money: jobMoney(data, job) }
+    })
+  }
+
+  async resolvePayment(paymentId: string, action: 'confirm' | 'clear') {
+    return this.update((data) => {
+      const payment = must(data.payments.find((entry) => entry.id === paymentId), 'Payment not found.')
+      if (payment.status !== 'pending') throw new HttpError(400, 'That payment is not waiting on the bank.')
+      if (action === 'confirm') {
+        payment.status = 'succeeded'
+        payment.confirmedAt = new Date().toISOString()
+        data.activity.push({
+          id: uid('act'),
+          jobId: payment.jobId,
+          text: 'Office confirmed the Zelle deposit against the bank. Sample only.',
+          createdAt: new Date().toISOString(),
+        })
+      } else {
+        payment.status = 'failed'
+        data.activity.push({
+          id: uid('act'),
+          jobId: payment.jobId,
+          text: 'Zelle hold cleared. It was not marked paid.',
+          createdAt: new Date().toISOString(),
+        })
+      }
+      const job = must(data.jobs.find((entry) => entry.id === payment.jobId), 'Job not found.')
+      return { payment: clone(payment), money: jobMoney(data, job) }
+    })
+  }
+
+  async ensureLink(id: string) {
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      const balance = jobMoney(data, job).balance
+      if (balance <= 0) throw new HttpError(400, 'This job is already paid.')
+      let link = data.links.find((entry) => entry.jobId === id)
+      if (!link) {
+        link = { token: uid('pay'), jobId: id, amount: balance, createdAt: new Date().toISOString(), sentVia: null, sentAt: null }
+        data.links.push(link)
+      } else {
+        link.amount = balance
+      }
+      await highlevel.createPaymentLink({ jobId: id, amount: balance })
+      return clone(link)
+    })
+  }
+
+  async markLinkSent(token: string, via: 'sms' | 'email') {
+    if (via !== 'sms' && via !== 'email') throw new HttpError(400, 'Choose text or email.')
+    return this.update(async (data) => {
+      const link = must(data.links.find((entry) => entry.token === token), 'Pay link not found.')
+      const job = must(data.jobs.find((entry) => entry.id === link.jobId), 'Job not found.')
+      if (isDnd(job)) {
+        throw new HttpError(400, 'Mister Brush jobs are do-not-disturb. No text or email is sent to this customer.')
+      }
+      link.sentVia = via
+      link.sentAt = new Date().toISOString()
+      await highlevel.createInvoice({ jobId: job.id, amount: link.amount })
+      data.activity.push({
+        id: uid('act'),
+        jobId: job.id,
+        text: via === 'sms' ? 'Test pay link recorded as a text. Nothing was actually sent.' : 'Test pay link recorded as an email. Nothing was actually sent.',
+        createdAt: new Date().toISOString(),
+      })
+      return clone(link)
+    })
+  }
+
+  payView(token: string) {
+    return this.read((data) => this.publicPay(data, token))
+  }
+
+  async payToken(token: string, body: Record<string, unknown>) {
+    assertNoCardFields(body)
+    const method = body.method
+    if (method !== 'card' && method !== 'apple_pay' && method !== 'google_pay') {
+      throw new HttpError(400, 'Choose card, Apple Pay, or Google Pay.')
+    }
+    const outcome = body.outcome === 'failed' ? 'failed' : 'succeeded'
+    const tip = tipOf(body.tip)
+    const last4 = method === 'card' && /^\d{4}$/.test(String(body.last4 ?? '')) ? String(body.last4) : ''
+    return this.update((data) => {
+      const view = this.publicPay(data, token)
+      if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+      if (view.balance <= 0) return { alreadyPaid: true as const, view }
+      if (outcome === 'failed') {
+        data.payments.push({
+          id: uid('pay'),
+          jobId: view.jobId,
+          method,
+          status: 'failed',
+          amount: 0,
+          tip: 0,
+          reference: `TEST-DECLINE-${uid('x').slice(-4).toUpperCase()}`,
+          brand: '',
+          last4: '',
+          createdAt: new Date().toISOString(),
+          confirmedAt: null,
+        })
+        data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer pay page practice decline. No card was charged.', createdAt: new Date().toISOString() })
+        return { alreadyPaid: false as const, paid: false as const, view: this.publicPay(data, token) }
+      }
+      const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
+      data.payments.push({
+        id: uid('pay'),
+        jobId: view.jobId,
+        method: method as PayMethod,
+        status: 'succeeded',
+        amount: view.balance,
+        tip,
+        reference: `TEST-LINK-${uid('x').slice(-4).toUpperCase()}`,
+        brand: brands[method] ?? 'Card',
+        last4,
+        createdAt: new Date().toISOString(),
+        confirmedAt: null,
+      })
+      data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer paid on the TEST pay page. No live charge was made.', createdAt: new Date().toISOString() })
+      return { alreadyPaid: false as const, paid: true as const, view: this.publicPay(data, token) }
+    })
+  }
+
+  private publicPay(data: StoreData, token: string) {
+    const link = must(data.links.find((entry) => entry.token === token), 'This pay link is not in the sample data.')
+    const job = must(data.jobs.find((entry) => entry.id === link.jobId), 'Job not found.')
+    const customer = must(data.customers.find((entry) => entry.id === job.customerId), 'Customer not found.')
+    const money = jobMoney(data, job)
+    return {
+      testMode: true as const,
+      token,
+      jobId: job.id,
+      customerName: customer.name,
+      address: `${customer.line1}, ${customer.city}`,
+      services: job.lines.map((line) => ({ name: line.name, price: line.price })),
+      date: job.date,
+      ...money,
+      held: data.payments.some((payment) => payment.jobId === job.id && payment.status === 'pending'),
+      business: BRAND.name,
+      legalName: BRAND.legalName,
+      phone: BRAND.phone,
+      email: BRAND.email,
+      tagline: BRAND.tagline,
+    }
+  }
+
+  async clock(techId: string, action: 'in' | 'out') {
+    return this.update((data) => {
+      must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const open = data.timeEntries.find((entry) => entry.techId === techId && entry.outAt === null)
+      if (action === 'in') {
+        if (open) return clone(open)
+        const entry = { id: uid('time'), techId, inAt: new Date().toISOString(), outAt: null }
+        data.timeEntries.push(entry)
+        return clone(entry)
+      }
+      if (!open) throw new HttpError(400, 'Not clocked in.')
+      open.outAt = new Date().toISOString()
+      return clone(open)
+    })
+  }
+
+  async addMessage(input: { jobId?: string; authorName?: string; authorRole?: Role; body?: string }) {
+    const body = text(input.body, 1000)
+    if (!body) throw new HttpError(400, 'Write a note first.')
+    const authorRole: Role = input.authorRole === 'owner' ? 'owner' : 'technician'
+    return this.update((data) => {
+      must(data.jobs.find((entry) => entry.id === input.jobId), 'Job not found.')
+      const message = {
+        id: uid('msg'),
+        jobId: String(input.jobId),
+        authorName: text(input.authorName, 80) || (authorRole === 'owner' ? BRAND.owner : 'Technician'),
+        authorRole,
+        body,
+        createdAt: new Date().toISOString(),
+      }
+      data.messages.push(message)
+      return clone(message)
+    })
+  }
+
+  async addReview(jobId: string, channel: 'sms' | 'email', preview: string) {
+    if (channel !== 'sms' && channel !== 'email') throw new HttpError(400, 'Choose text or email.')
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      if (isDnd(job)) throw new HttpError(400, 'Mister Brush jobs are do-not-disturb. No review request is sent.')
+      if (job.status !== 'completed') throw new HttpError(400, 'Finish the job before asking for a review.')
+      const review = { id: uid('rev'), jobId, channel, preview, createdAt: new Date().toISOString() }
+      data.reviews.push(review)
+      data.activity.push({
+        id: uid('act'),
+        jobId,
+        text: 'Review request recorded in the demo. Nothing was sent.',
+        createdAt: new Date().toISOString(),
+      })
+      return clone(review)
+    })
+  }
+
+  async saveEstimate(input: Record<string, unknown>) {
+    const lines = this.estimateLines(input.lines)
+    return this.update((data) => {
+      const customerId = text(input.customerId, 40)
+      must(data.customers.find((entry) => entry.id === customerId), 'Pick a customer.')
+      const techId = input.techId ? text(input.techId, 40) : null
+      if (techId) must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      if (input.id) {
+        const estimate = must(data.estimates.find((entry) => entry.id === input.id), 'Estimate not found.')
+        if (estimate.status === 'signed') throw new HttpError(400, 'This estimate is already signed.')
+        estimate.lines = lines
+        estimate.note = text(input.note, 400)
+        estimate.techId = techId
+        return clone(estimate)
+      }
+      const estimate: Estimate = {
+        id: uid('est'),
+        customerId,
+        techId,
+        status: 'draft',
+        lines,
+        note: text(input.note, 400),
+        signatureName: '',
+        signatureDataUrl: '',
+        signedAt: null,
+        createdAt: new Date().toISOString(),
+        jobId: null,
+      }
+      data.estimates.push(estimate)
+      return clone(estimate)
+    })
+  }
+
+  private estimateLines(value: unknown): Estimate['lines'] {
+    if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'Add at least one line.')
+    return value.slice(0, 12).map((line) => {
+      const row = line as { name?: string; price?: number }
+      return { id: uid('eline'), name: text(row.name, 80) || 'Service', price: amountOf(row.price, 'Line price') }
+    })
+  }
+
+  async signEstimate(id: string, input: { signatureName?: string; signatureDataUrl?: string }) {
+    const signatureName = text(input.signatureName, 80)
+    const signatureDataUrl = String(input.signatureDataUrl ?? '')
+    if (!signatureName) throw new HttpError(400, 'Type the name on the estimate.')
+    if (!signatureDataUrl.startsWith('data:image/')) throw new HttpError(400, 'Add a signature first.')
+    if (signatureDataUrl.length > 500_000) throw new HttpError(400, 'Signature file is too large.')
+    return this.update((data) => {
+      const estimate = must(data.estimates.find((entry) => entry.id === id), 'Estimate not found.')
+      estimate.status = 'signed'
+      estimate.signatureName = signatureName
+      estimate.signatureDataUrl = signatureDataUrl
+      estimate.signedAt = new Date().toISOString()
+      return clone(estimate)
+    })
+  }
+
+  async convertEstimate(id: string) {
+    return this.update((data) => {
+      const estimate = must(data.estimates.find((entry) => entry.id === id), 'Estimate not found.')
+      if (estimate.status !== 'signed') throw new HttpError(400, 'Sign the estimate before making it a job.')
+      if (estimate.jobId) return clone(must(data.jobs.find((job) => job.id === estimate.jobId), 'Job not found.'))
+      const today = nyDateISO()
+      const job: Job = {
+        id: uid('job'),
+        customerId: estimate.customerId,
+        techId: estimate.techId,
+        date: today,
+        start: '09:00',
+        end: '11:00',
+        status: 'scheduled',
+        source: 'direct',
+        lines: estimate.lines.map((line) => {
+          const item = data.catalog.find((entry) => entry.name === line.name)
+          return {
+            id: uid('line'),
+            catalogId: item?.id ?? null,
+            name: line.name,
+            price: line.price,
+            checklist: checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
+          }
+        }),
+        customerNotes: estimate.note,
+        officeNotes: 'Created from a signed sample estimate.',
+        createdAt: new Date().toISOString(),
+      }
+      data.jobs.push(job)
+      estimate.jobId = job.id
+      data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created from a signed sample estimate.', createdAt: new Date().toISOString() })
+      return clone(job)
+    })
+  }
+
+  async addPayout(input: { techId?: string; amount?: number; note?: string }) {
+    const amount = amountOf(input.amount, 'Payout')
+    return this.update((data) => {
+      must(data.techs.find((entry) => entry.id === input.techId), 'Technician not found.')
+      const payout = {
+        id: uid('payout'),
+        techId: String(input.techId),
+        amount,
+        note: text(input.note, 160) || 'Sample payout recorded by the office. Not a real transfer.',
+        createdAt: new Date().toISOString(),
+      }
+      data.payouts.push(payout)
+      return clone(payout)
+    })
+  }
+
+  async markSettlement(start: string, end: string) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
+      throw new HttpError(400, 'Pick a week.')
+    }
+    return this.update((data) => {
+      const existing = data.settlements.find((entry) => entry.start === start && entry.end === end)
+      if (existing) return clone(existing)
+      const settlement = {
+        id: uid('settle'),
+        start,
+        end,
+        note: 'Sample Sunday settlement. Not a real transfer to Mister Brush.',
+        createdAt: new Date().toISOString(),
+      }
+      data.settlements.push(settlement)
+      return clone(settlement)
+    })
+  }
+}
