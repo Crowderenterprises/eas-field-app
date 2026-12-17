@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createSign, generateKeyPairSync } from 'node:crypto'
+import { createSign, generateKeyPairSync, randomBytes } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -82,9 +82,12 @@ describe('go-live preparation', { concurrency: false }, () => {
     assert.ok(marcus.jobs.length > 0)
     assert.ok(marcus.jobs.every((job) => job.techId === 'tech_marcus'))
     assert.equal(marcus.jobs.some((job) => job.id === 'job_helen'), false)
+    assert.equal(marcus.users.length, 0)
+    assert.equal(marcus.sessions.length, 0)
     assert.equal(marcus.techs.find((tech) => tech.id === 'tech_alicia')?.commissionRate, 0)
     const owner = scopeStore(data, { role: 'owner', techId: null, name: 'Office' })
     assert.equal(owner.jobs.length, data.jobs.length)
+    assert.equal(owner.users.length, 0)
   })
 
   test('finished work is queued for the CRM and nothing is sent', async () => {
@@ -162,7 +165,13 @@ describe('go-live preparation', { concurrency: false }, () => {
         body: JSON.stringify({ password: 'not-stored' }),
       })
       assert.equal(password.status, 400)
-      assert.match(String(password.body.error), /does not keep passwords/)
+      assert.match(String(password.body.error), /does not take a password/)
+      const localOff = await j(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'office', password: randomBytes(12).toString('base64url') }),
+      })
+      assert.equal(localOff.status, 503)
     } finally {
       await close()
     }
@@ -227,6 +236,81 @@ describe('go-live preparation', { concurrency: false }, () => {
     } finally {
       globalThis.fetch = original
       clearKeyCache()
+      for (const [key, value] of Object.entries(previous)) {
+        if (value == null) delete process.env[key]
+        else process.env[key] = value
+      }
+      await close()
+    }
+  })
+
+  test('in-app usernames stay off until asked, then a technician only sees their jobs', async () => {
+    const officePassword = randomBytes(18).toString('base64url')
+    const techPassword = randomBytes(18).toString('base64url')
+    const previous = {
+      AUTH_MODE: process.env.AUTH_MODE,
+      LOCAL_ADMIN_USERNAME: process.env.LOCAL_ADMIN_USERNAME,
+      LOCAL_ADMIN_PASSWORD: process.env.LOCAL_ADMIN_PASSWORD,
+    }
+    process.env.AUTH_MODE = 'local'
+    process.env.LOCAL_ADMIN_USERNAME = 'office'
+    process.env.LOCAL_ADMIN_PASSWORD = officePassword
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-local-'))
+    const file = path.join(dir, 'store.json')
+    const { port, close } = await listen(file)
+    try {
+      const base = `http://127.0.0.1:${port}`
+      const locked = await j(`${base}/api/bootstrap`)
+      assert.equal(locked.status, 401)
+      const office = await j(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'office', password: officePassword }),
+      })
+      assert.equal(office.status, 200)
+      const officeToken = String((office.body as { token?: string }).token ?? '')
+      assert.equal(officeToken.length > 20, true)
+      const auth = { authorization: `Bearer ${officeToken}`, 'content-type': 'application/json' }
+      const created = await j(`${base}/api/auth/accounts`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({
+          username: 'marcus',
+          password: techPassword,
+          name: 'Marcus Hale',
+          role: 'technician',
+          techId: 'tech_marcus',
+        }),
+      })
+      assert.equal(created.status, 200)
+      assert.equal(JSON.stringify(created.body).includes('passwordHash'), false)
+      const tech = await j(`${base}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'marcus', password: techPassword }),
+      })
+      assert.equal(tech.status, 200)
+      const techToken = String((tech.body as { token?: string }).token ?? '')
+      const boot = await j(`${base}/api/bootstrap`, { headers: { authorization: `Bearer ${techToken}` } })
+      assert.equal(boot.status, 200)
+      const jobs = boot.body.jobs as { id: string }[]
+      assert.equal(jobs.some((job) => job.id === 'job_helen'), false)
+      assert.equal(jobs.some((job) => job.id === 'job_jordan'), true)
+      assert.equal(JSON.stringify(boot.body).includes('passwordHash'), false)
+      const denied = await j(`${base}/api/auth/accounts`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${techToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ username: 'extra', password: techPassword, name: 'Extra', role: 'technician', techId: 'tech_marcus' }),
+      })
+      assert.equal(denied.status, 403)
+      const officeBoot = await j(`${base}/api/bootstrap`, { headers: { authorization: `Bearer ${officeToken}` } })
+      const officeJobs = officeBoot.body.jobs as { id: string }[]
+      assert.equal(officeJobs.some((job) => job.id === 'job_helen'), true)
+      const raw = readFileSync(file, 'utf8')
+      assert.equal(raw.includes(officePassword), false)
+      assert.equal(raw.includes(techPassword), false)
+      assert.match(raw, /passwordHash/)
+    } finally {
       for (const [key, value] of Object.entries(previous)) {
         if (value == null) delete process.env[key]
         else process.env[key] = value
@@ -350,6 +434,11 @@ describe('go-live preparation', { concurrency: false }, () => {
     assert.match(logoRule, /object-fit: contain/)
     assert.match(css, /\.logo-sm \{ height: 34px; \}/)
     assert.match(css, /\.logo \{ height: 46px; \}/)
+    assert.match(css, /\.logo-plate \{[^}]*background:\s*#fff/)
     assert.equal(/[^-]width:\s*100%/.test(logoRule), false)
+    const workerCopy = ['src/extras.tsx', 'src/ui.tsx', 'src/App.tsx'].map((file) => readFileSync(path.join(import.meta.dirname, '..', file), 'utf8')).join('\n')
+    assert.equal(workerCopy.includes('Sign-in and go-live'), false)
+    assert.equal(workerCopy.includes('identity provider'), false)
+    assert.equal(workerCopy.includes('Real sign-in stays off'), false)
   })
 })

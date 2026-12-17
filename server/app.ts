@@ -18,7 +18,7 @@ function asyncRoute(fn: (req: Request, res: Response) => Promise<void>) {
 function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
   if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
-  if (req.method === 'POST' && req.path === '/api/auth/session') return true
+  if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
   return false
 }
 
@@ -28,11 +28,23 @@ export function createApp(dataFile: string, existing?: Store) {
   app.disable('x-powered-by')
   app.use(express.json({ limit: '8mb' }))
   app.use((req, _res, next) => {
-    if (!req.path.startsWith('/api') || authPlan().mode !== 'accounts' || isOpenApi(req)) {
+    const plan = authPlan()
+    if (!req.path.startsWith('/api') || plan.mode === 'demo' || isOpenApi(req)) {
       runAs(null, () => next())
       return
     }
-    verifyAccessToken(bearerToken(req)).then((viewer) => runAs(viewer, () => next())).catch(next)
+    const token = bearerToken(req)
+    if (plan.mode === 'local') {
+      store.viewerForToken(token).then((viewer) => {
+        if (!viewer) {
+          next(new AccessError(401, 'Sign in is required.'))
+          return
+        }
+        runAs(viewer, () => next())
+      }).catch(next)
+      return
+    }
+    verifyAccessToken(token).then((viewer) => runAs(viewer, () => next())).catch(next)
   })
 
   app.get('/api/health', (_req, res) => {
@@ -48,8 +60,8 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json({
       mode: plan.mode,
       accountsReady: plan.ready,
-      storesPasswords: false,
-      missing: plan.mode === 'accounts' ? plan.missing : ['AUTH_MODE=accounts', ...plan.missing],
+      storesPasswords: plan.storesPasswords,
+      missing: plan.mode === 'demo' ? ['AUTH_MODE=local', 'LOCAL_ADMIN_USERNAME', 'LOCAL_ADMIN_PASSWORD'] : plan.missing,
     })
   })
 
@@ -67,6 +79,16 @@ export function createApp(dataFile: string, existing?: Store) {
     }
     const token = typeof req.body?.token === 'string' ? req.body.token : ''
     res.json({ viewer: await verifyAccessToken(token), storesPasswords: false })
+  }))
+
+  app.post('/api/auth/login', asyncRoute(async (req, res) => {
+    const username = String(req.body?.username ?? '')
+    const password = String(req.body?.password ?? '')
+    res.json(await store.login(username, password))
+  }))
+
+  app.post('/api/auth/accounts', asyncRoute(async (req, res) => {
+    res.json(await store.createAccount(req.body ?? {}))
   }))
 
   app.get('/api/integrations', (_req, res) => {

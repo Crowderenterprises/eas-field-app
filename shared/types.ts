@@ -187,6 +187,25 @@ export type CrmEvent = {
   createdAt: string
 }
 
+export type AppUser = {
+  id: string
+  username: string
+  name: string
+  role: Role
+  techId: string | null
+  passwordHash: string
+  passwordSalt: string
+  active: boolean
+}
+
+export type AuthSession = {
+  id: string
+  userId: string
+  tokenHash: string
+  createdAt: string
+  expiresAt: string
+}
+
 export type StoreData = {
   anchorDate: string
   settings: Settings
@@ -205,6 +224,8 @@ export type StoreData = {
   activity: Activity[]
   photos: Photo[]
   crmOutbox: CrmEvent[]
+  users: AppUser[]
+  sessions: AuthSession[]
 }
 
 export type JobMoney = {

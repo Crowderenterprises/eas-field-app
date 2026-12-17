@@ -8,6 +8,7 @@ const dataFile = process.env.DATA_FILE || path.join(root, 'data', 'store.json')
 const port = Number(process.env.PORT) || 3000
 
 const store = await Store.open(dataFile)
+await store.ensureLocalAdmin()
 const { app } = createApp(dataFile, store)
 
 app.listen(port, '0.0.0.0', () => {

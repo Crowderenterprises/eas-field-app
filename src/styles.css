@@ -111,7 +111,29 @@ a { color: var(--teal); }
 .welcome-inner > .logo-sm {
   align-self: flex-start;
 }
-.logo-plate { background: var(--paper); border-radius: 12px; padding: 8px 10px; display: inline-block; }
+.logo-plate {
+  background: #fff;
+  border-radius: 10px;
+  padding: 6px 8px;
+  display: inline-block;
+  width: fit-content;
+  max-width: 100%;
+  flex: none;
+  line-height: 0;
+}
+.stack > .logo-plate,
+.receipt > .logo-plate,
+.sidebar > .logo-plate {
+  align-self: flex-start;
+}
+.welcome-inner > .logo-plate {
+  align-self: center;
+  width: min(100%, 376px);
+}
+.welcome-inner > .logo-plate .logo {
+  width: 100%;
+  height: auto;
+}
 .theme-switch { display: flex; border: 1px solid var(--line); background: var(--band); border-radius: 999px; padding: 2px; flex: none; }
 .theme-switch button { min-height: 36px; padding: 0 10px; border-radius: 999px; font-weight: 750; font-size: 0.78rem; color: var(--muted); }
 .theme-switch button.active { background: var(--fill); color: var(--on-fill); }

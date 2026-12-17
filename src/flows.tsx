@@ -407,7 +407,7 @@ export function PayPage() {
   return (
     <div style={{ background: 'var(--page)', minHeight: '100dvh' }}>
       <header className="pay-top">
-        <div className="logo-plate" style={{ display: 'inline-block' }}><Logo small /></div>
+        <Logo small />
         <p className="tiny" style={{ marginTop: 10 }}>Test payment page</p>
         <h1 style={{ color: 'white', marginTop: 6 }}>{view.business}</h1>
         <p className="contact-line">{view.legalName}<br />{view.phone}<br />{view.email}</p>

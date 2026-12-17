@@ -525,7 +525,7 @@ export function SettingsPage() {
         <p><strong>HighLevel CRM.</strong> Contacts, invoices, and payment links can be pushed later. Nothing is sent now.</p>
         <p><strong>Google Calendar.</strong> Jobs stay in this app until a calendar adapter is turned on.</p>
         <p><strong>Stripe.</strong> Tap to Pay is a practice flow. A later native app can use Stripe Terminal. Pay links can later be real HighLevel invoice links.</p>
-        <Link className="btn secondary" to="/office/go-live">Go-live checklist</Link>
+        <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
       </section>
       <section className="card stack">
         <h2>Appearance</h2>

@@ -5,6 +5,7 @@ export type Session = {
   role: Role
   techId: string
   name: string
+  token?: string
 }
 
 const KEY = 'eas-demo-session-v1'

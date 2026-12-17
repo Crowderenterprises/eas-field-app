@@ -28,38 +28,44 @@ export function currentViewer(): Viewer | null {
 }
 
 export type AuthPlan = {
-  mode: 'demo' | 'accounts'
+  mode: 'demo' | 'local' | 'accounts'
   ready: boolean
   missing: string[]
   issuer: string
   audience: string
   jwksUrl: string
-  storesPasswords: false
+  storesPasswords: boolean
 }
 
 export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
-  const mode = env.AUTH_MODE === 'accounts' ? 'accounts' : 'demo'
+  const mode = env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : 'demo'
   const issuer = env.AUTH_ISSUER?.trim() ?? ''
   const audience = env.AUTH_AUDIENCE?.trim() ?? ''
   const jwksUrl = env.AUTH_JWKS_URL?.trim() ?? ''
   const missing: string[] = []
-  if (!issuer) missing.push('AUTH_ISSUER')
-  if (!audience) missing.push('AUTH_AUDIENCE')
-  if (!jwksUrl) missing.push('AUTH_JWKS_URL')
+  if (mode === 'local') {
+    if (!env.LOCAL_ADMIN_USERNAME?.trim()) missing.push('LOCAL_ADMIN_USERNAME')
+    if (!env.LOCAL_ADMIN_PASSWORD || env.LOCAL_ADMIN_PASSWORD.length < 8) missing.push('LOCAL_ADMIN_PASSWORD')
+  }
+  if (mode === 'accounts') {
+    if (!issuer) missing.push('AUTH_ISSUER')
+    if (!audience) missing.push('AUTH_AUDIENCE')
+    if (!jwksUrl) missing.push('AUTH_JWKS_URL')
+  }
   return {
     mode,
-    ready: mode === 'accounts' && missing.length === 0,
+    ready: mode !== 'demo' && missing.length === 0,
     missing,
     issuer,
     audience,
     jwksUrl,
-    storesPasswords: false,
+    storesPasswords: mode === 'local',
   }
 }
 
 export function rejectPassword(body: unknown) {
   if (body && typeof body === 'object' && 'password' in body) {
-    throw new AccessError(400, 'This app does not keep passwords. People sign in with an identity provider after you approve one.')
+    throw new AccessError(400, 'Use the sign-in screen. This address does not take a password.')
   }
 }
 
@@ -153,7 +159,7 @@ export function ownEstimate(techId: string | null) {
 }
 
 export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
-  if (viewer.role === 'owner') return data
+  if (viewer.role === 'owner') return { ...data, users: [], sessions: [] }
   const jobs = data.jobs.filter((job) => job.techId === viewer.techId)
   const jobIds = new Set(jobs.map((job) => job.id))
   const estimates = data.estimates.filter((estimate) => estimate.techId === viewer.techId)
@@ -178,5 +184,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
+    users: [],
+    sessions: [],
   }
 }

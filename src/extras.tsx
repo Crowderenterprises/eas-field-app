@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { directionLinks, elapsedLabel, formatAddress, formatDay, formatTime, formatWhen, money, nyDateISO } from '../shared/format.ts'
 import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.ts'
 import type { CatalogItem, Job } from '../shared/types.ts'
+import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ThemeSwitch } from './theme.tsx'
@@ -224,9 +225,7 @@ export function MorePage() {
       <Link className="card" to="/money">My money</Link>
       <Link className="card" to="/prices">Price list</Link>
       {session?.role === 'owner' && <Link className="card" to="/office">Open the office board</Link>}
-      <Link className="card" to="/sign-in">Sign-in and go-live</Link>
       <ContactLine />
-      <p className="small muted">The header switch is only for this sample. Real sign-in stays off until an identity provider is approved.</p>
     </div>
   )
 }
@@ -516,11 +515,36 @@ export function PriceList({ editing }: { editing: boolean }) {
 export function Welcome() {
   const { setSession } = useSession()
   const navigate = useNavigate()
+  const [mode, setMode] = useState('')
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
   const techs = [
     { id: 'tech_marcus', name: 'Marcus Hale', color: '#2F6DB5' },
     { id: 'tech_alicia', name: 'Alicia Nguyen', color: '#247C7B' },
     { id: 'tech_devin', name: 'Devin Brooks', color: '#1B354B' },
   ]
+
+  useEffect(() => {
+    api<{ mode: string }>('/api/auth').then((body) => setMode(body.mode)).catch(() => setMode('demo'))
+  }, [])
+
+  async function signIn(event: FormEvent) {
+    event.preventDefault()
+    setPending(true)
+    setError('')
+    try {
+      const result = await post<{ token: string; viewer: { role: string; techId: string; name: string } }>('/api/auth/login', { username, password })
+      const role = result.viewer.role === 'owner' ? 'owner' : 'technician'
+      setSession({ role, techId: result.viewer.techId ?? '', name: result.viewer.name, token: result.token })
+      navigate(role === 'owner' ? '/office' : '/today')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not sign in.')
+      setPending(false)
+    }
+  }
+
   return (
     <div className="welcome">
       <div className="welcome-inner">
@@ -534,36 +558,51 @@ export function Welcome() {
           <p className="muted">Atlanta customers here are fictional. Nothing is texted, emailed, charged, or sent to HighLevel.</p>
         </div>
         <ContactLine />
-        <h2>Who’s looking?</h2>
-        <button
-          className="choice"
-          type="button"
-          data-testid="welcome-office"
-          onClick={() => {
-            setSession({ role: 'owner', techId: '', name: BRAND.owner })
-            navigate('/office')
-          }}
-        >
-          <span className="dot" style={{ background: 'var(--navy)' }} />
-          <span><strong>{BRAND.owner}</strong><br /><span className="muted">Office · dispatch, team, and money</span></span>
-        </button>
-        {techs.map((tech) => (
-          <button
-            key={tech.id}
-            className="choice"
-            type="button"
-            data-testid={`welcome-${tech.id}`}
-            onClick={() => {
-              setSession({ role: 'technician', techId: tech.id, name: tech.name })
-              navigate('/today')
-            }}
-          >
-            <span className="dot" style={{ background: tech.color }} />
-            <span><strong>{tech.name}</strong><br /><span className="muted">Technician</span></span>
-          </button>
-        ))}
-        <p className="small muted">You can switch people from the header any time. This list is the sample. Real sign-in is prepared and stays off until an identity provider is approved.</p>
-        <Link className="small" to="/sign-in">What go-live still needs</Link>
+        {mode === 'local' ? (
+          <form className="stack" onSubmit={(event) => void signIn(event)}>
+            <h2>Sign in</h2>
+            <input autoComplete="username" placeholder="Username" value={username} onChange={(event) => setUsername(event.target.value)} />
+            <input type="password" autoComplete="current-password" placeholder="Password" value={password} onChange={(event) => setPassword(event.target.value)} />
+            {error && <p className="error">{error}</p>}
+            <button className="btn" type="submit" disabled={pending}>Sign in</button>
+          </form>
+        ) : mode === 'demo' ? (
+          <>
+            <h2>Who’s looking?</h2>
+            <button
+              className="choice"
+              type="button"
+              data-testid="welcome-office"
+              onClick={() => {
+                setSession({ role: 'owner', techId: '', name: BRAND.owner })
+                navigate('/office')
+              }}
+            >
+              <span className="dot" style={{ background: 'var(--navy)' }} />
+              <span><strong>{BRAND.owner}</strong><br /><span className="muted">Office · dispatch, team, and money</span></span>
+            </button>
+            {techs.map((tech) => (
+              <button
+                key={tech.id}
+                className="choice"
+                type="button"
+                data-testid={`welcome-${tech.id}`}
+                onClick={() => {
+                  setSession({ role: 'technician', techId: tech.id, name: tech.name })
+                  navigate('/today')
+                }}
+              >
+                <span className="dot" style={{ background: tech.color }} />
+                <span><strong>{tech.name}</strong><br /><span className="muted">Technician</span></span>
+              </button>
+            ))}
+            <p className="small muted">You can switch from the header any time.</p>
+          </>
+        ) : mode === 'accounts' ? (
+          <p>Ask the office for your login.</p>
+        ) : (
+          <p className="muted">Loading…</p>
+        )}
       </div>
     </div>
   )

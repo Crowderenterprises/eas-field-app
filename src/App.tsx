@@ -40,6 +40,8 @@ function TechLayout() {
 }
 
 function OfficeLayout() {
+  const { session } = useSession()
+  if (session?.role !== 'owner') return <Navigate to="/today" replace />
   return (
     <PageState>
       <OfficeChrome>
@@ -53,7 +55,6 @@ export function App() {
   return (
     <Routes>
       <Route path="/pay/:token" element={<PayPage />} />
-      <Route path="/sign-in" element={<div className="welcome"><div className="welcome-inner"><GoLivePage /></div></div>} />
       <Route path="/welcome" element={<Welcome />} />
       <Route path="/" element={<Home />} />
       <Route element={<RequireSession />}>

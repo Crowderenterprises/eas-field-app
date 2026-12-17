@@ -13,9 +13,13 @@ export function readiness(env: NodeJS.ProcessEnv = process.env) {
     auth: {
       mode: auth.mode,
       accountsReady: auth.ready,
-      storesPasswords: false as const,
-      missing: auth.mode === 'accounts' ? auth.missing : ['AUTH_MODE=accounts', ...auth.missing],
-      note: 'The welcome screen stays a sample switch until AUTH_MODE=accounts. This app does not store passwords. Each worker needs an account at an identity provider you approve. The token must include role (owner or technician) and, for a technician, techId.',
+      storesPasswords: auth.storesPasswords,
+      missing: auth.mode === 'demo' ? ['AUTH_MODE=local', 'LOCAL_ADMIN_USERNAME', 'LOCAL_ADMIN_PASSWORD'] : auth.missing,
+      note: auth.mode === 'local'
+        ? 'Workers sign in with a username and password kept in this app. The password is stored only as a hash. A technician sees only their jobs. The office sees every job.'
+        : auth.mode === 'accounts'
+          ? 'Company login is on. This app does not keep those passwords.'
+          : 'The welcome screen is still the sample switch. Usernames can be turned on later inside this app. No outside login service is required, and no passwords are saved in the demo.',
     },
     storage: {
       active: database ? 'postgres' as const : 'file' as const,

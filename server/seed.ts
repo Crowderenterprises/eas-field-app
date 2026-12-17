@@ -405,5 +405,7 @@ export function createSeed(today: string): StoreData {
     ],
     photos: [],
     crmOutbox: [],
+    users: [],
+    sessions: [],
   }
 }

@@ -6,17 +6,20 @@ Mr. Crowder has to approve each item below before that connection can leave test
 
 ## Sign-in
 
-The welcome list is a sample switch. It is not a lock. This app does not store passwords, and none are saved in the repo.
+The welcome list is a sample switch. It is not a lock. No passwords are saved in this repo or in the sample data.
 
-When he approves an identity provider (a login service the company already uses, or one he chooses):
+Workers and the office can have usernames inside this app. A paid login service is not required. Leave this off until he is ready. The sample switch keeps working until then.
 
-1. Set `AUTH_MODE=accounts` on the server.
-2. Set `AUTH_ISSUER` to that provider’s issuer URL.
-3. Set `AUTH_AUDIENCE` to this app.
-4. Set `AUTH_JWKS_URL` to that provider’s key URL.
-5. Give each worker an account whose sign-in token includes `role` (`owner` or `technician`) and, for a technician, `techId` (`tech_marcus` and the real ids that replace the sample crew).
+When he wants usernames:
 
-Until those are set, account sign-in answers “not ready” and the sample switch keeps working. After they are set, a technician’s requests only include that person’s jobs. The office sees every job. Office settings, payouts, and Zelle confirmation stay with the office.
+1. Set `AUTH_MODE=local` on the server.
+2. Set `LOCAL_ADMIN_USERNAME` to the office username.
+3. Set `LOCAL_ADMIN_PASSWORD` on the server only. Do not put it in the repo, a screenshot, or a chat.
+4. Open the app, sign in as that office user, and add each worker from Settings → Setup checklist. A technician login is tied to that person’s jobs. Office sees every job.
+
+Passwords are stored only as a hash. A technician’s requests only include that person’s jobs. Office settings, payouts, and Zelle confirmation stay with the office.
+
+An outside login service is optional. If he already has one and prefers it, set `AUTH_MODE=accounts` plus `AUTH_ISSUER`, `AUTH_AUDIENCE`, and `AUTH_JWKS_URL`. The token needs `role` (`owner` or `technician`) and, for a technician, `techId`.
 
 ## Durable storage and a smooth day
 
@@ -60,7 +63,7 @@ Do not turn on `HIGHLEVEL_SEND` while the fictional sample day is still the data
 
 ## What the office queue does by itself
 
-Finishing a job, recording a test payment, confirming a Zelle deposit, adding a note, or signing an estimate updates the queue inside the app. The worker does not get an extra “send to CRM” step. The office checklist is under Settings → Go-live checklist, and on the worker More page under Sign-in and go-live.
+Finishing a job, recording a test payment, confirming a Zelle deposit, adding a note, or signing an estimate updates the queue inside the app. The worker does not get an extra “send to CRM” step. The office checklist is under Settings → Setup checklist. Workers do not see that page.
 
 ## Appearance
 

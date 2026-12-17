@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { StoreData } from '../shared/types.ts'
 import { api, patch, post } from './api.ts'
+import { useSession } from './session.tsx'
 
 export type Bootstrap = StoreData & { today: string; now: string }
 
@@ -14,6 +15,8 @@ type DataValue = {
 const Ctx = createContext<DataValue | null>(null)
 
 export function DataProvider({ children }: { children: ReactNode }) {
+  const { ready, session } = useSession()
+  const token = session?.token ?? ''
   const [data, setData] = useState<Bootstrap | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -31,8 +34,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
   }, [])
 
   useEffect(() => {
+    if (!ready) return
+    setLoading(true)
     void reload()
-  }, [reload])
+  }, [ready, token, reload])
 
   const value = useMemo(() => ({ data, loading, error, reload }), [data, loading, error, reload])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

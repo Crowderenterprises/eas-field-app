@@ -15,13 +15,15 @@ import type {
   JobSource,
   JobStatus,
   PayMethod,
+  AppUser,
   Role,
   Settings,
   StoreData,
 } from '../shared/types.ts'
-import { currentViewer, officeOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, officeOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
+import { hashPassword, hashToken, newSessionToken, passwordMatches } from './passwords.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 
@@ -86,11 +88,24 @@ function assertNoCardFields(body: Record<string, unknown>) {
 }
 
 function ensureCollections(data: StoreData): boolean {
+  let changed = false
   if (!Array.isArray(data.crmOutbox)) {
     data.crmOutbox = []
-    return true
+    changed = true
   }
-  return false
+  if (!Array.isArray(data.users)) {
+    data.users = []
+    changed = true
+  }
+  if (!Array.isArray(data.sessions)) {
+    data.sessions = []
+    changed = true
+  }
+  return changed
+}
+
+function withoutSecrets(data: StoreData): StoreData {
+  return { ...data, users: [], sessions: [] }
 }
 
 export class Store {
@@ -201,7 +216,7 @@ export class Store {
       const viewer = currentViewer()
       const source = viewer ? scopeStore(data, viewer) : data
       return {
-        ...clone(source),
+        ...clone(withoutSecrets(source)),
         today: nyDateISO(),
         now: new Date().toISOString(),
       }
@@ -211,7 +226,11 @@ export class Store {
   reset() {
     officeOnly()
     return this.update(() => {
+      const users = this.data.users ?? []
+      const sessions = this.data.sessions ?? []
       this.data = createSeed(nyDateISO())
+      this.data.users = users
+      this.data.sessions = sessions
       return { ok: true as const }
     })
   }
@@ -916,6 +935,91 @@ export class Store {
       }
       data.settlements.push(settlement)
       return clone(settlement)
+    })
+  }
+
+  async ensureLocalAdmin() {
+    if (authPlan().mode !== 'local') return
+    const username = process.env.LOCAL_ADMIN_USERNAME?.trim().toLowerCase() ?? ''
+    const password = process.env.LOCAL_ADMIN_PASSWORD ?? ''
+    if (!username || password.length < 8) return
+    await this.update((data) => {
+      if (data.users.some((user) => user.username === username)) return
+      const { passwordSalt, passwordHash } = hashPassword(password)
+      const account: AppUser = {
+        id: uid('user'),
+        username,
+        name: 'Office',
+        role: 'owner',
+        techId: null,
+        passwordHash,
+        passwordSalt,
+        active: true,
+      }
+      data.users.push(account)
+    })
+  }
+
+  viewerForToken(token: string) {
+    return this.read((data) => {
+      if (!token) return null
+      const tokenHash = hashToken(token)
+      const session = data.sessions.find((entry) => entry.tokenHash === tokenHash && entry.expiresAt > new Date().toISOString())
+      const user = session ? data.users.find((entry) => entry.id === session.userId && entry.active) : undefined
+      if (!user) return null
+      return { role: user.role, techId: user.techId, name: user.name }
+    })
+  }
+
+  async login(username: string, password: string) {
+    if (authPlan().mode !== 'local') throw new AccessError(503, 'Sign-in is not turned on.')
+    await this.ensureLocalAdmin()
+    return this.update((data) => {
+      const name = username.trim().toLowerCase()
+      const user = data.users.find((entry) => entry.username === name && entry.active)
+      if (!user || !passwordMatches(password, user.passwordSalt, user.passwordHash)) {
+        throw new AccessError(401, data.users.length === 0 ? 'The office login is not set up yet.' : 'That username or password is not right.')
+      }
+      const { token, tokenHash } = newSessionToken()
+      data.sessions.push({
+        id: uid('sess'),
+        userId: user.id,
+        tokenHash,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      })
+      return { token, viewer: { role: user.role, techId: user.techId ?? '', name: user.name } }
+    })
+  }
+
+  async createAccount(input: { username?: string; password?: string; name?: string; role?: string; techId?: string | null }) {
+    if (authPlan().mode !== 'local') throw new AccessError(503, 'Sign-in is not turned on.')
+    officeOnly()
+    const username = text(input.username, 40).toLowerCase()
+    const password = String(input.password ?? '')
+    const name = text(input.name, 80)
+    if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new HttpError(400, 'Username needs 3 to 40 letters or numbers.')
+    if (password.length < 8 || password.length > 200) throw new HttpError(400, 'Password needs at least 8 characters.')
+    if (!name) throw new HttpError(400, 'Name is required.')
+    const role: Role = input.role === 'owner' ? 'owner' : 'technician'
+    const techId = role === 'technician' ? text(input.techId, 40) : null
+    if (role === 'technician' && !techId) throw new HttpError(400, 'Pick the technician this login belongs to.')
+    const { passwordSalt, passwordHash } = hashPassword(password)
+    return this.update((data) => {
+      if (role === 'technician') must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      if (data.users.some((entry) => entry.username === username)) throw new HttpError(400, 'That username is already used.')
+      const account: AppUser = {
+        id: uid('user'),
+        username,
+        name,
+        role,
+        techId,
+        passwordHash,
+        passwordSalt,
+        active: true,
+      }
+      data.users.push(account)
+      return { id: account.id, username, name, role, techId }
     })
   }
 }

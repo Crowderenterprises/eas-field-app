@@ -31,7 +31,11 @@ export function PageState({ children }: { children: ReactNode }) {
 }
 
 export function Logo({ small = false }: { small?: boolean }) {
-  return <img className={small ? 'logo-sm' : 'logo'} src="/logo.png" alt="Express Air Solutions" />
+  return (
+    <span className="logo-plate">
+      <img className={small ? 'logo-sm' : 'logo'} src="/logo.png" alt="Express Air Solutions" />
+    </span>
+  )
 }
 
 export function ContactLine() {
@@ -109,9 +113,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
   return (
     <div className="office">
       <aside className="sidebar">
-        <div className="logo-plate">
-          <Logo />
-        </div>
+        <Logo />
         <NavLink to="/office" end className={({ isActive }) => (isActive ? 'active' : '')}>Dashboard</NavLink>
         <NavLink to="/office/dispatch" className={({ isActive }) => (isActive ? 'active' : '')}>Dispatch</NavLink>
         <NavLink to="/office/jobs/new" className={({ isActive }) => (isActive ? 'active' : '')}>New job</NavLink>
@@ -170,14 +172,14 @@ export function WhoButton() {
 
   return (
     <>
-      <button className="who" type="button" onClick={() => setOpen(true)} data-testid="role-switch">
+      <button className="who" type="button" onClick={() => { if (!session?.token) setOpen(true) }} data-testid="role-switch">
         {label}
       </button>
       {open && (
         <div className="sheet-back" onClick={() => setOpen(false)}>
           <div className="sheet stack" role="dialog" aria-label="Switch role" onClick={(event) => event.stopPropagation()}>
             <h2>Who’s looking?</h2>
-            <p className="muted">This is a sample switch, not a password. Real sign-in stays off until an identity provider is approved.</p>
+            <p className="muted">This is a sample switch, not a password.</p>
             <button
               className="choice"
               type="button"
