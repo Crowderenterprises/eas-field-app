@@ -48,9 +48,24 @@ a { color: var(--teal); }
 .contact-line { color: var(--muted); font-size: 0.92rem; }
 .money { font-variant-numeric: tabular-nums; letter-spacing: -0.03em; }
 
-.logo { height: 46px; width: auto; }
-.logo-sm { height: 34px; width: auto; }
-.logo-plate { background: white; border-radius: 12px; padding: 8px 10px; }
+.logo, .logo-sm {
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  flex: none;
+}
+.logo { height: 46px; }
+.logo-sm { height: 34px; }
+/* A column flex stretches the image to the full width and keeps the short height, which smears the mark. */
+.stack > .logo,
+.stack > .logo-sm,
+.receipt > .logo,
+.receipt > .logo-sm,
+.welcome-inner > .logo,
+.welcome-inner > .logo-sm {
+  align-self: flex-start;
+}
+.logo-plate { background: white; border-radius: 12px; padding: 8px 10px; display: inline-block; }
 
 .btn {
   min-height: 52px;
