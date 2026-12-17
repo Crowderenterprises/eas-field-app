@@ -8,6 +8,7 @@ import '@fontsource/outfit/700.css'
 import { App } from './App.tsx'
 import { DataProvider } from './data.tsx'
 import { SessionProvider } from './session.tsx'
+import { ThemeProvider } from './theme.tsx'
 import './styles.css'
 
 const root = document.getElementById('root')
@@ -17,9 +18,11 @@ createRoot(root).render(
   <StrictMode>
     <BrowserRouter>
       <SessionProvider>
-        <DataProvider>
-          <App />
-        </DataProvider>
+        <ThemeProvider>
+          <DataProvider>
+            <App />
+          </DataProvider>
+        </ThemeProvider>
       </SessionProvider>
     </BrowserRouter>
   </StrictMode>,

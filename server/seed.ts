@@ -404,5 +404,6 @@ export function createSeed(today: string): StoreData {
       { id: 'act_ivy', jobId: 'job_ivy', text: 'Test pay link recorded as a text. Nothing was actually sent.', createdAt: timestampNY(yesterday, 16, 46) },
     ],
     photos: [],
+    crmOutbox: [],
   }
 }

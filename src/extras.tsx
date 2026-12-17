@@ -6,6 +6,7 @@ import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.t
 import type { CatalogItem, Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
+import { ThemeSwitch } from './theme.tsx'
 import { ContactLine, Logo, PayChip, usePage } from './ui.tsx'
 
 function recordId(value: unknown): string {
@@ -216,11 +217,16 @@ export function MorePage() {
         <p>{data.settings.collectOnSite ? 'On-site payment is on.' : 'Invoice link is the first payment step.'}</p>
         <p className="small">{PAYMENT_POLICY}</p>
       </section>
+      <section className="card stack">
+        <strong>Appearance</strong>
+        <ThemeSwitch />
+      </section>
       <Link className="card" to="/money">My money</Link>
       <Link className="card" to="/prices">Price list</Link>
       {session?.role === 'owner' && <Link className="card" to="/office">Open the office board</Link>}
+      <Link className="card" to="/sign-in">Sign-in and go-live</Link>
       <ContactLine />
-      <p className="small muted">When this is published private, Grok sign-in is the lock. This switch is only for the demo.</p>
+      <p className="small muted">The header switch is only for this sample. Real sign-in stays off until an identity provider is approved.</p>
     </div>
   )
 }
@@ -518,6 +524,10 @@ export function Welcome() {
   return (
     <div className="welcome">
       <div className="welcome-inner">
+        <div className="between">
+          <span className="tiny">Appearance</span>
+          <ThemeSwitch />
+        </div>
         <Logo />
         <div>
           <h1>Field demo</h1>
@@ -552,7 +562,8 @@ export function Welcome() {
             <span><strong>{tech.name}</strong><br /><span className="muted">Technician</span></span>
           </button>
         ))}
-        <p className="small muted">You can switch from the header any time. A published private app uses Grok sign-in instead of this screen.</p>
+        <p className="small muted">You can switch people from the header any time. This list is the sample. Real sign-in is prepared and stays off until an identity provider is approved.</p>
+        <Link className="small" to="/sign-in">What go-live still needs</Link>
       </div>
     </div>
   )

@@ -5,6 +5,7 @@ import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
 import { useData } from './data.tsx'
 import { useSession, type Session } from './session.tsx'
+import { ThemeSwitch } from './theme.tsx'
 
 const PageCtx = createContext<{
   title: string
@@ -88,6 +89,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
         <header className="topbar">
           {page?.back ? <BackButton /> : <Logo small />}
           <h1>{page?.title ?? 'Express Air'}</h1>
+          <ThemeSwitch />
           <WhoButton />
         </header>
         <div className="ribbon">Sample data · nothing is sent or charged</div>
@@ -128,6 +130,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
       </aside>
       <div className="office-main">
         <div className="office-top">
+          <ThemeSwitch />
           <WhoButton />
         </div>
         <div className="ribbon">Sample data · nothing is sent or charged</div>
@@ -174,7 +177,7 @@ export function WhoButton() {
         <div className="sheet-back" onClick={() => setOpen(false)}>
           <div className="sheet stack" role="dialog" aria-label="Switch role" onClick={(event) => event.stopPropagation()}>
             <h2>Who’s looking?</h2>
-            <p className="muted">This is a demo switch, not a password. The published app uses Grok sign-in.</p>
+            <p className="muted">This is a sample switch, not a password. Real sign-in stays off until an identity provider is approved.</p>
             <button
               className="choice"
               type="button"

@@ -3,6 +3,7 @@ import { useDataState } from './data.tsx'
 import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
 import { LinkFlow, PayHub, PayPage, TapFlow, ZelleFlow } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
+import { GoLivePage } from './goLive.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance } from './office.tsx'
 import { useSession } from './session.tsx'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
@@ -52,6 +53,7 @@ export function App() {
   return (
     <Routes>
       <Route path="/pay/:token" element={<PayPage />} />
+      <Route path="/sign-in" element={<div className="welcome"><div className="welcome-inner"><GoLivePage /></div></div>} />
       <Route path="/welcome" element={<Welcome />} />
       <Route path="/" element={<Home />} />
       <Route element={<RequireSession />}>
@@ -89,6 +91,7 @@ export function App() {
             <Route path="/office/settlement" element={<SettlementPage />} />
             <Route path="/office/catalog" element={<CatalogScreen />} />
             <Route path="/office/settings" element={<SettingsPage />} />
+            <Route path="/office/go-live" element={<GoLivePage office />} />
             <Route path="/office/techs/:id" element={<TechBalance />} />
           </Route>
         </Route>

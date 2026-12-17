@@ -173,6 +173,20 @@ export type Settings = {
   misterBrushSplit: number
 }
 
+export type CrmKind = 'job_completed' | 'payment_recorded' | 'note_added' | 'estimate_signed'
+
+export type CrmEvent = {
+  id: string
+  kind: CrmKind
+  jobId: string | null
+  summary: string
+  customerContact: 'not_sent' | 'suppressed'
+  locationId: string
+  status: 'held' | 'sent'
+  reason: 'not_configured' | 'not_sent' | 'sent'
+  createdAt: string
+}
+
 export type StoreData = {
   anchorDate: string
   settings: Settings
@@ -190,6 +204,7 @@ export type StoreData = {
   settlements: Settlement[]
   activity: Activity[]
   photos: Photo[]
+  crmOutbox: CrmEvent[]
 }
 
 export type JobMoney = {

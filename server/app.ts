@@ -2,7 +2,9 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express, { type NextFunction, type Request, type Response } from 'express'
+import { AccessError, authPlan, bearerToken, rejectPassword, runAs, verifyAccessToken } from './access.ts'
 import { INTEGRATIONS } from './adapters.ts'
+import { readiness } from './readiness.ts'
 import { HttpError, Store } from './store.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -13,15 +15,59 @@ function asyncRoute(fn: (req: Request, res: Response) => Promise<void>) {
   }
 }
 
-export function createApp(dataFile: string) {
-  const store = new Store(dataFile)
+function isOpenApi(req: Request) {
+  if (req.path.startsWith('/api/pay/')) return true
+  if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
+  if (req.method === 'POST' && req.path === '/api/auth/session') return true
+  return false
+}
+
+export function createApp(dataFile: string, existing?: Store) {
+  const store = existing ?? new Store(dataFile)
   const app = express()
   app.disable('x-powered-by')
   app.use(express.json({ limit: '8mb' }))
+  app.use((req, _res, next) => {
+    if (!req.path.startsWith('/api') || authPlan().mode !== 'accounts' || isOpenApi(req)) {
+      runAs(null, () => next())
+      return
+    }
+    verifyAccessToken(bearerToken(req)).then((viewer) => runAs(viewer, () => next())).catch(next)
+  })
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true })
   })
+
+  app.get('/api/readiness', (_req, res) => {
+    res.json(readiness())
+  })
+
+  app.get('/api/auth', (_req, res) => {
+    const plan = authPlan()
+    res.json({
+      mode: plan.mode,
+      accountsReady: plan.ready,
+      storesPasswords: false,
+      missing: plan.mode === 'accounts' ? plan.missing : ['AUTH_MODE=accounts', ...plan.missing],
+    })
+  })
+
+  app.post('/api/auth/session', asyncRoute(async (req, res) => {
+    rejectPassword(req.body)
+    const plan = authPlan()
+    if (!plan.ready) {
+      res.status(503).json({
+        error: 'Sign-in is not turned on.',
+        storesPasswords: false,
+        mode: plan.mode,
+        missing: plan.missing,
+      })
+      return
+    }
+    const token = typeof req.body?.token === 'string' ? req.body.token : ''
+    res.json({ viewer: await verifyAccessToken(token), storesPasswords: false })
+  }))
 
   app.get('/api/integrations', (_req, res) => {
     res.json({ integrations: INTEGRATIONS })
@@ -159,7 +205,7 @@ export function createApp(dataFile: string) {
   }
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    if (error instanceof HttpError) {
+    if (error instanceof HttpError || error instanceof AccessError) {
       res.status(error.status).json({ error: error.message })
       return
     }

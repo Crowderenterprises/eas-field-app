@@ -27,6 +27,9 @@ Open http://localhost:3000. Pick Office or a technician on the welcome screen. T
 - Tap to Pay, card, Apple Pay, and Google Pay are test flows. A card starting with `4242` succeeds. One starting with `4000` declines. No card number is sent to the server.
 - Text and email only show a preview, then the app records that a demo message was "sent."
 - The route map is a sketch of the day's stops, not live traffic.
-- HighLevel, Google Calendar, and Stripe adapters are in the server and return "not configured."
+- HighLevel, Google Calendar, and Stripe adapters return "not configured" until the approvals in `GO-LIVE.md`. Nothing in this build charges a card or writes to the live CRM.
+- Light mode is the sample look. Dark mode is in the header, and each person on a shared phone keeps their own choice.
 
 Business contact shown to customers: (470) 470-4078 and support@expressairsolutions.com.
+
+What still has to be approved before a real launch — sign-in, Postgres, payments, and HighLevel — is listed in `GO-LIVE.md`. The sample welcome screen stays the way to open this demo.

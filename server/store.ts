@@ -19,7 +19,10 @@ import type {
   Settings,
   StoreData,
 } from '../shared/types.ts'
+import { currentViewer, officeOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
+import { customerContactFor, queueCrm } from './crm.ts'
+import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 
 export class HttpError extends Error {
@@ -82,38 +85,96 @@ function assertNoCardFields(body: Record<string, unknown>) {
   }
 }
 
+function ensureCollections(data: StoreData): boolean {
+  if (!Array.isArray(data.crmOutbox)) {
+    data.crmOutbox = []
+    return true
+  }
+  return false
+}
+
 export class Store {
   private data: StoreData
   private queue: Promise<unknown> = Promise.resolve()
+  private backend: 'file' | 'postgres'
+  private db: Db | null
 
-  constructor(private file: string) {
-    this.data = this.load()
+  constructor(private file: string, options?: { data?: StoreData; backend?: 'file' | 'postgres'; db?: Db | null }) {
+    this.backend = options?.backend ?? 'file'
+    this.db = options?.db ?? null
+    if (options?.data) {
+      this.data = options.data
+      ensureCollections(this.data)
+    } else if (this.backend === 'postgres') {
+      this.data = createSeed(nyDateISO())
+    } else {
+      this.data = this.load()
+    }
+  }
+
+  static async open(file: string): Promise<Store> {
+    const url = process.env.DATABASE_URL
+    if (!url) return new Store(file)
+    const db = await openDatabase(url)
+    try {
+      const loaded = await readAppDocument(db)
+      if (!loaded) {
+        const store = new Store(file, { backend: 'postgres', db })
+        await store.persist(store.data)
+        return store
+      }
+      const added = ensureCollections(loaded)
+      const zelleChanged = loaded.settings ? normalizeZelleSettings(loaded.settings) : false
+      const shifted = shiftStore(loaded, nyDateISO())
+      const store = new Store(file, { data: loaded, backend: 'postgres', db })
+      if (added || zelleChanged || shifted) await store.persist(store.data)
+      return store
+    } catch (error) {
+      await db.end().catch(() => undefined)
+      throw sanitizeDbError(error)
+    }
   }
 
   private load(): StoreData {
     if (!existsSync(this.file)) {
       const seeded = createSeed(nyDateISO())
-      this.persist(seeded)
+      this.writeFile(seeded)
       return seeded
     }
     const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as StoreData
+    const added = ensureCollections(parsed)
     const zelleChanged = parsed.settings ? normalizeZelleSettings(parsed.settings) : false
-    if (shiftStore(parsed, nyDateISO()) || zelleChanged) this.persist(parsed)
+    const shifted = shiftStore(parsed, nyDateISO())
+    if (added || zelleChanged || shifted) this.writeFile(parsed)
     return parsed
   }
 
-  private persist(data: StoreData) {
+  private writeFile(data: StoreData) {
     mkdirSync(dirname(this.file), { recursive: true })
     const tmp = `${this.file}.tmp`
     writeFileSync(tmp, JSON.stringify(data))
     renameSync(tmp, this.file)
   }
 
+  async close() {
+    if (this.db) await this.db.end()
+    this.db = null
+  }
+
+  private async persist(data: StoreData) {
+    if (this.backend === 'postgres') {
+      if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+      await writeAppDocument(this.db, data)
+      return
+    }
+    this.writeFile(data)
+  }
+
   private async update<T>(fn: (data: StoreData) => T | Promise<T>): Promise<T> {
     const task = this.queue.then(async () => {
       shiftStore(this.data, nyDateISO())
       const result = await fn(this.data)
-      this.persist(this.data)
+      await this.persist(this.data)
       return result
     })
     this.queue = task.then(
@@ -124,8 +185,8 @@ export class Store {
   }
 
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
-    const task = this.queue.then(() => {
-      if (shiftStore(this.data, nyDateISO())) this.persist(this.data)
+    const task = this.queue.then(async () => {
+      if (shiftStore(this.data, nyDateISO())) await this.persist(this.data)
       return fn(this.data)
     })
     this.queue = task.then(
@@ -136,14 +197,19 @@ export class Store {
   }
 
   bootstrap() {
-    return this.read((data) => ({
-      ...clone(data),
-      today: nyDateISO(),
-      now: new Date().toISOString(),
-    }))
+    return this.read((data) => {
+      const viewer = currentViewer()
+      const source = viewer ? scopeStore(data, viewer) : data
+      return {
+        ...clone(source),
+        today: nyDateISO(),
+        now: new Date().toISOString(),
+      }
+    })
   }
 
   reset() {
+    officeOnly()
     return this.update(() => {
       this.data = createSeed(nyDateISO())
       return { ok: true as const }
@@ -157,6 +223,7 @@ export class Store {
     if (email && !email.endsWith('@example.com')) {
       throw new HttpError(400, 'Use a sample email ending in @example.com. This demo does not store real customer emails.')
     }
+    officeOnly()
     return this.update((data) => {
       const customer: Customer = {
         id: uid('cust'),
@@ -184,6 +251,7 @@ export class Store {
     const checklist = Array.isArray(input.checklist)
       ? input.checklist.map((line) => text(line, 80)).filter(Boolean).slice(0, 12)
       : ['Walk the job', 'Before and after photos', 'Customer walkthrough']
+    officeOnly()
     return this.update((data) => {
       if (input.id) {
         const item = must(data.catalog.find((entry) => entry.id === input.id), 'Service not found.')
@@ -214,6 +282,7 @@ export class Store {
     if (!Number.isFinite(percent) || percent < 0 || percent > 80) {
       throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
     }
+    officeOnly()
     return this.update((data) => {
       const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
       tech.commissionRate = round2(percent / 100)
@@ -230,6 +299,7 @@ export class Store {
       if (!Number.isFinite(split) || split < 0 || split > 1) throw new HttpError(400, 'Split needs to be between 0 and 1.')
       split = round2(split)
     }
+    officeOnly()
     return this.update((data) => {
       if (typeof input.collectOnSite === 'boolean') data.settings.collectOnSite = input.collectOnSite
       if (input.zelleName != null) data.settings.zelleName = text(input.zelleName, 80) || ZELLE.name
@@ -311,6 +381,7 @@ export class Store {
   }
 
   async createJob(input: Record<string, unknown>) {
+    officeOnly()
     return this.update(async (data) => {
       const job = this.jobFrom(data, input)
       data.jobs.push(job)
@@ -323,6 +394,7 @@ export class Store {
   }
 
   async updateJob(id: string, input: Record<string, unknown>) {
+    officeOnly()
     return this.update(async (data) => {
       const index = data.jobs.findIndex((job) => job.id === id)
       if (index < 0) throw new HttpError(404, 'Job not found.')
@@ -334,6 +406,7 @@ export class Store {
   }
 
   async deleteJob(id: string) {
+    officeOnly()
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       data.jobs = data.jobs.filter((entry) => entry.id !== id)
@@ -350,11 +423,20 @@ export class Store {
 
   async setStatus(id: string, status: JobStatus) {
     if (!STATUSES.includes(status)) throw new HttpError(400, 'That status is not used.')
-    return this.update((data) => {
+    return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
       job.status = status
       const note = status === 'on_my_way' ? 'Status set to On my way. No text was sent.' : `Status set to ${status.replaceAll('_', ' ')}.`
       data.activity.push({ id: uid('act'), jobId: id, text: note, createdAt: new Date().toISOString() })
+      if (status === 'completed') {
+        await queueCrm(data, {
+          kind: 'job_completed',
+          jobId: id,
+          summary: 'Job marked completed.',
+          customerContact: customerContactFor(job),
+        })
+      }
       return clone(job)
     })
   }
@@ -362,6 +444,7 @@ export class Store {
   async setCheck(id: string, lineId: string, itemId: string, done: boolean) {
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
       const line = must(job.lines.find((entry) => entry.id === lineId), 'Service line not found.')
       const item = must(line.checklist.find((entry) => entry.id === itemId), 'Checklist item not found.')
       item.done = done
@@ -377,6 +460,7 @@ export class Store {
     }
     return this.update((data) => {
       must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
       const photo = {
         id: uid('photo'),
         jobId: id,
@@ -393,8 +477,9 @@ export class Store {
   async recordTap(id: string, input: { amount?: number; tip?: number; outcome?: string }) {
     const outcome = input.outcome === 'declined' ? 'declined' : 'succeeded'
     const tip = tipOf(input.tip)
-    return this.update((data) => {
+    return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
       const amount = input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount)
       if (outcome === 'succeeded') assertBalance(data, job, amount)
       const reference = `TEST-${outcome === 'succeeded' ? 'TAP' : 'DECLINE'}-${uid('x').slice(-4).toUpperCase()}`
@@ -418,14 +503,23 @@ export class Store {
         text: outcome === 'succeeded' ? `Tap to Pay practice success ${reference}. No card was charged.` : `Tap to Pay practice decline ${reference}. No card was charged.`,
         createdAt: new Date().toISOString(),
       })
+      if (outcome === 'succeeded') {
+        await queueCrm(data, {
+          kind: 'payment_recorded',
+          jobId: id,
+          summary: `Test Tap to Pay recorded for $${payment.amount.toFixed(2)}. No card was charged.`,
+          customerContact: customerContactFor(job),
+        })
+      }
       return { payment: clone(payment), money: jobMoney(data, job) }
     })
   }
 
   async recordZelle(id: string, input: { amount?: number; tip?: number }) {
     const tip = tipOf(input.tip)
-    return this.update((data) => {
+    return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
       if (data.payments.some((p) => p.jobId === id && p.status === 'pending')) {
         throw new HttpError(400, 'A Zelle payment is already waiting on the office.')
       }
@@ -451,12 +545,19 @@ export class Store {
         text: 'Zelle marked pending. The office still needs to check the bank.',
         createdAt: new Date().toISOString(),
       })
+      await queueCrm(data, {
+        kind: 'payment_recorded',
+        jobId: id,
+        summary: `Zelle for $${payment.amount.toFixed(2)} is pending. The office has not confirmed the deposit.`,
+        customerContact: customerContactFor(job),
+      })
       return { payment: clone(payment), money: jobMoney(data, job) }
     })
   }
 
   async resolvePayment(paymentId: string, action: 'confirm' | 'clear') {
-    return this.update((data) => {
+    officeOnly()
+    return this.update(async (data) => {
       const payment = must(data.payments.find((entry) => entry.id === paymentId), 'Payment not found.')
       if (payment.status !== 'pending') throw new HttpError(400, 'That payment is not waiting on the bank.')
       if (action === 'confirm') {
@@ -467,6 +568,13 @@ export class Store {
           jobId: payment.jobId,
           text: 'Office confirmed the Zelle deposit against the bank. Sample only.',
           createdAt: new Date().toISOString(),
+        })
+        const job = data.jobs.find((entry) => entry.id === payment.jobId)
+        await queueCrm(data, {
+          kind: 'payment_recorded',
+          jobId: payment.jobId,
+          summary: 'Office confirmed the Zelle deposit. The bank check stays in this app until the CRM is connected.',
+          customerContact: customerContactFor(job),
         })
       } else {
         payment.status = 'failed'
@@ -485,6 +593,7 @@ export class Store {
   async ensureLink(id: string) {
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
       const balance = jobMoney(data, job).balance
       if (balance <= 0) throw new HttpError(400, 'This job is already paid.')
       let link = data.links.find((entry) => entry.jobId === id)
@@ -504,6 +613,7 @@ export class Store {
     return this.update(async (data) => {
       const link = must(data.links.find((entry) => entry.token === token), 'Pay link not found.')
       const job = must(data.jobs.find((entry) => entry.id === link.jobId), 'Job not found.')
+      ownJob(data, job.id)
       if (isDnd(job)) {
         throw new HttpError(400, 'Mister Brush jobs are do-not-disturb. No text or email is sent to this customer.')
       }
@@ -533,7 +643,7 @@ export class Store {
     const outcome = body.outcome === 'failed' ? 'failed' : 'succeeded'
     const tip = tipOf(body.tip)
     const last4 = method === 'card' && /^\d{4}$/.test(String(body.last4 ?? '')) ? String(body.last4) : ''
-    return this.update((data) => {
+    return this.update(async (data) => {
       const view = this.publicPay(data, token)
       if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, view }
@@ -569,6 +679,13 @@ export class Store {
         confirmedAt: null,
       })
       data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer paid on the TEST pay page. No live charge was made.', createdAt: new Date().toISOString() })
+      const job = data.jobs.find((entry) => entry.id === view.jobId)
+      await queueCrm(data, {
+        kind: 'payment_recorded',
+        jobId: view.jobId,
+        summary: `Test ${method.replaceAll('_', ' ')} payment recorded on the pay link. No live charge was made.`,
+        customerContact: customerContactFor(job),
+      })
       return { alreadyPaid: false as const, paid: true as const, view: this.publicPay(data, token) }
     })
   }
@@ -597,6 +714,7 @@ export class Store {
   }
 
   async clock(techId: string, action: 'in' | 'out') {
+    ownTech(techId)
     return this.update((data) => {
       must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
       const open = data.timeEntries.find((entry) => entry.techId === techId && entry.outAt === null)
@@ -616,8 +734,9 @@ export class Store {
     const body = text(input.body, 1000)
     if (!body) throw new HttpError(400, 'Write a note first.')
     const authorRole: Role = input.authorRole === 'owner' ? 'owner' : 'technician'
-    return this.update((data) => {
-      must(data.jobs.find((entry) => entry.id === input.jobId), 'Job not found.')
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === input.jobId), 'Job not found.')
+      ownJob(data, job.id)
       const message = {
         id: uid('msg'),
         jobId: String(input.jobId),
@@ -627,6 +746,12 @@ export class Store {
         createdAt: new Date().toISOString(),
       }
       data.messages.push(message)
+      await queueCrm(data, {
+        kind: 'note_added',
+        jobId: job.id,
+        summary: 'A job note was added for the office. The customer was not emailed.',
+        customerContact: customerContactFor(job),
+      })
       return clone(message)
     })
   }
@@ -635,6 +760,7 @@ export class Store {
     if (channel !== 'sms' && channel !== 'email') throw new HttpError(400, 'Choose text or email.')
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      ownJob(data, jobId)
       if (isDnd(job)) throw new HttpError(400, 'Mister Brush jobs are do-not-disturb. No review request is sent.')
       if (job.status !== 'completed') throw new HttpError(400, 'Finish the job before asking for a review.')
       const review = { id: uid('rev'), jobId, channel, preview, createdAt: new Date().toISOString() }
@@ -654,10 +780,14 @@ export class Store {
     return this.update((data) => {
       const customerId = text(input.customerId, 40)
       must(data.customers.find((entry) => entry.id === customerId), 'Pick a customer.')
-      const techId = input.techId ? text(input.techId, 40) : null
+      const viewer = currentViewer()
+      let techId = input.techId ? text(input.techId, 40) : null
+      if (viewer?.role === 'technician' && !techId) techId = viewer.techId
       if (techId) must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      ownEstimate(techId)
       if (input.id) {
         const estimate = must(data.estimates.find((entry) => entry.id === input.id), 'Estimate not found.')
+        ownEstimate(estimate.techId)
         if (estimate.status === 'signed') throw new HttpError(400, 'This estimate is already signed.')
         estimate.lines = lines
         estimate.note = text(input.note, 400)
@@ -696,12 +826,21 @@ export class Store {
     if (!signatureName) throw new HttpError(400, 'Type the name on the estimate.')
     if (!signatureDataUrl.startsWith('data:image/')) throw new HttpError(400, 'Add a signature first.')
     if (signatureDataUrl.length > 500_000) throw new HttpError(400, 'Signature file is too large.')
-    return this.update((data) => {
+    return this.update(async (data) => {
       const estimate = must(data.estimates.find((entry) => entry.id === id), 'Estimate not found.')
+      ownEstimate(estimate.techId)
       estimate.status = 'signed'
       estimate.signatureName = signatureName
       estimate.signatureDataUrl = signatureDataUrl
       estimate.signedAt = new Date().toISOString()
+      const job = estimate.jobId ? data.jobs.find((entry) => entry.id === estimate.jobId) : undefined
+      await queueCrm(data, {
+        kind: 'estimate_signed',
+        jobId: estimate.jobId,
+        customerId: estimate.customerId,
+        summary: `Estimate signed by ${signatureName}. Nothing was emailed.`,
+        customerContact: customerContactFor(job),
+      })
       return clone(estimate)
     })
   }
@@ -709,6 +848,7 @@ export class Store {
   async convertEstimate(id: string) {
     return this.update((data) => {
       const estimate = must(data.estimates.find((entry) => entry.id === id), 'Estimate not found.')
+      ownEstimate(estimate.techId)
       if (estimate.status !== 'signed') throw new HttpError(400, 'Sign the estimate before making it a job.')
       if (estimate.jobId) return clone(must(data.jobs.find((job) => job.id === estimate.jobId), 'Job not found.'))
       const today = nyDateISO()
@@ -743,6 +883,7 @@ export class Store {
   }
 
   async addPayout(input: { techId?: string; amount?: number; note?: string }) {
+    officeOnly()
     const amount = amountOf(input.amount, 'Payout')
     return this.update((data) => {
       must(data.techs.find((entry) => entry.id === input.techId), 'Technician not found.')
@@ -762,6 +903,7 @@ export class Store {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) {
       throw new HttpError(400, 'Pick a week.')
     }
+    officeOnly()
     return this.update((data) => {
       const existing = data.settlements.find((entry) => entry.start === start && entry.end === end)
       if (existing) return clone(existing)
