@@ -211,7 +211,6 @@ export function MorePage() {
   return (
     <div className="pad stack">
       <section className="card stack">
-        <Logo small />
         <strong>{session?.name}</strong>
         <p className="muted">{session?.role === 'owner' ? 'Office' : 'Technician'}</p>
         <p>{data.settings.collectOnSite ? 'On-site payment is on.' : 'Invoice link is the first payment step.'}</p>
