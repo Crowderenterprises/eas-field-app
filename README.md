@@ -19,13 +19,13 @@ Open http://localhost:3000. Pick Office or a technician on the welcome screen. T
 
 - Jobs, payments, estimates, clock punches, and notes are stored in `data/store.json` on the server.
 - Pay-link QR codes are real codes for this app's `/pay/:token` page.
+- The Zelle QR is the business code for Crowder Air Solutions LLC. The tag is `expressairsolutions`. The payment stays pending until the office confirms the bank deposit.
 - Directions open Google Maps, Apple Maps, or Waze in the person's own browser.
 
 ## What is a placeholder
 
 - Tap to Pay, card, Apple Pay, and Google Pay are test flows. A card starting with `4242` succeeds. One starting with `4000` declines. No card number is sent to the server.
 - Text and email only show a preview, then the app records that a demo message was "sent."
-- The Zelle graphic says TEST. It is not a payment code. Money stays pending until the office confirms it.
 - The route map is a sketch of the day's stops, not live traffic.
 - HighLevel, Google Calendar, and Stripe adapters are in the server and return "not configured."
 

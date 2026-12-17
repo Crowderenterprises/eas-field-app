@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { BRAND } from '../shared/brand.ts'
+import { BRAND, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { shiftStore } from '../shared/shift.ts'
@@ -97,7 +97,8 @@ export class Store {
       return seeded
     }
     const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as StoreData
-    if (shiftStore(parsed, nyDateISO())) this.persist(parsed)
+    const zelleChanged = parsed.settings ? normalizeZelleSettings(parsed.settings) : false
+    if (shiftStore(parsed, nyDateISO()) || zelleChanged) this.persist(parsed)
     return parsed
   }
 
@@ -231,9 +232,14 @@ export class Store {
     }
     return this.update((data) => {
       if (typeof input.collectOnSite === 'boolean') data.settings.collectOnSite = input.collectOnSite
-      if (input.zelleName != null) data.settings.zelleName = text(input.zelleName, 80) || BRAND.legalName
-      if (input.zelleContact != null) data.settings.zelleContact = text(input.zelleContact, 80) || BRAND.phone
+      if (input.zelleName != null) data.settings.zelleName = text(input.zelleName, 80) || ZELLE.name
+      if (input.zelleContact != null) {
+        const contact = text(input.zelleContact, 80)
+        if (contact.includes('@')) throw new HttpError(400, 'Use the Zelle tag, not an email.')
+        data.settings.zelleContact = contact || ZELLE.tag
+      }
       if (input.zelleMemo != null) data.settings.zelleMemo = text(input.zelleMemo, 240)
+      normalizeZelleSettings(data.settings)
       if (reviewUrl !== undefined) data.settings.reviewUrl = reviewUrl
       if (split !== undefined) data.settings.misterBrushSplit = split
       return clone(data.settings)

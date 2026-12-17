@@ -1,4 +1,4 @@
-import { BRAND } from '../shared/brand.ts'
+import { BRAND, ZELLE } from '../shared/brand.ts'
 import { addDays, timestampNY, weekRange } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
 import { previousWeek } from '../shared/selectors.ts'
@@ -326,9 +326,9 @@ export function createSeed(today: string): StoreData {
     anchorDate: today,
     settings: {
       collectOnSite: true,
-      zelleName: BRAND.legalName,
-      zelleContact: BRAND.phone,
-      zelleMemo: 'Placeholder. Confirm this is the Zelle ID on the bank account before real use. Office marks paid only after the deposit shows.',
+      zelleName: ZELLE.name,
+      zelleContact: ZELLE.tag,
+      zelleMemo: ZELLE.memo,
       reviewUrl: 'https://example.com/express-air-review-test',
       misterBrushSplit: 0.5,
     },

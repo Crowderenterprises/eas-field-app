@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import type { AddressInfo } from 'node:net'
-import { BRAND } from '../shared/brand.ts'
+import { BRAND, ZELLE } from '../shared/brand.ts'
 import { buildPreviews, reviewPreview } from '../shared/preview.ts'
 import { techStatement } from '../shared/selectors.ts'
 import { shiftStore } from '../shared/shift.ts'
@@ -33,6 +33,84 @@ test('the sample week stays centered on today', () => {
   assert.equal(shiftStore(data, '2026-12-17'), true)
   assert.equal(data.jobs.find((job) => job.id === 'job_jordan')!.date, '2026-12-17')
   assert.equal(shiftStore(data, '2026-12-17'), false)
+})
+
+test('zelle uses the business tag and drops stored placeholders', async () => {
+  const seeded = createSeed('2026-12-16')
+  assert.equal(seeded.settings.zelleName, ZELLE.name)
+  assert.equal(seeded.settings.zelleContact, ZELLE.tag)
+  assert.equal(seeded.settings.zelleMemo, ZELLE.memo)
+  const blocked = ['enterprisescrowder', 'gmail.com'].join('@')
+  assert.equal(JSON.stringify(seeded).includes(blocked), false)
+  assert.equal(JSON.stringify(seeded).includes('Placeholder'), false)
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'eas-zelle-'))
+  const staleFile = path.join(dir, 'stale.json')
+  const stale = createSeed('2026-12-16')
+  stale.settings.zelleName = BRAND.legalName
+  stale.settings.zelleContact = blocked
+  stale.settings.zelleMemo = 'Placeholder. Confirm this is the Zelle ID on the bank account before real use.'
+  writeFileSync(staleFile, JSON.stringify(stale))
+
+  const phoneFile = path.join(dir, 'phone.json')
+  const phone = createSeed('2026-12-16')
+  phone.settings.zelleContact = BRAND.phone
+  phone.settings.zelleName = BRAND.legalName
+  writeFileSync(phoneFile, JSON.stringify(phone))
+
+  const customFile = path.join(dir, 'custom.json')
+  const custom = createSeed('2026-12-16')
+  custom.settings.zelleName = 'Front desk'
+  custom.settings.zelleContact = 'front-desk-tag'
+  custom.settings.zelleMemo = 'Ask the office before marking this paid.'
+  writeFileSync(customFile, JSON.stringify(custom))
+
+  async function boot(file: string) {
+    const { app } = createApp(file)
+    const server = app.listen(0, '127.0.0.1')
+    await new Promise((resolve) => server.once('listening', resolve))
+    const port = (server.address() as AddressInfo).port
+    try {
+      return await j(`http://127.0.0.1:${port}/api/bootstrap`)
+    } finally {
+      await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve(null))))
+    }
+  }
+
+  const fromEmail = await boot(staleFile)
+  const emailSettings = fromEmail.body.settings as { zelleName: string; zelleContact: string; zelleMemo: string }
+  assert.equal(emailSettings.zelleName, ZELLE.name)
+  assert.equal(emailSettings.zelleContact, ZELLE.tag)
+  assert.equal(emailSettings.zelleMemo, ZELLE.memo)
+  assert.equal(JSON.stringify(fromEmail.body).includes(blocked), false)
+  const stored = JSON.parse(readFileSync(staleFile, 'utf8')) as { settings: { zelleContact: string } }
+  assert.equal(stored.settings.zelleContact, ZELLE.tag)
+
+  const fromPhone = await boot(phoneFile)
+  const phoneSettings = fromPhone.body.settings as { zelleContact: string; zelleName: string }
+  assert.equal(phoneSettings.zelleContact, ZELLE.tag)
+  assert.equal(phoneSettings.zelleName, ZELLE.name)
+
+  const fromCustom = await boot(customFile)
+  const customSettings = fromCustom.body.settings as { zelleName: string; zelleContact: string; zelleMemo: string }
+  assert.equal(customSettings.zelleName, 'Front desk')
+  assert.equal(customSettings.zelleContact, 'front-desk-tag')
+  assert.equal(customSettings.zelleMemo, 'Ask the office before marking this paid.')
+
+  const { base, close } = await withServer()
+  try {
+    const rejected = await j(`${base}/api/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify({ zelleContact: blocked }),
+    })
+    assert.equal(rejected.status, 400)
+    const bootNow = await j(`${base}/api/bootstrap`)
+    const live = bootNow.body.settings as { zelleContact: string }
+    assert.equal(live.zelleContact, ZELLE.tag)
+    assert.equal(JSON.stringify(bootNow.body).includes(blocked), false)
+  } finally {
+    await close()
+  }
 })
 
 test('customer messages only use the business email', () => {

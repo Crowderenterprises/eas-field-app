@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
+import { BRAND, PAYMENT_POLICY, normalizeZelleSettings } from '../shared/brand.ts'
 import { formatWhen, money, round2 } from '../shared/format.ts'
 import { buildPreviews } from '../shared/preview.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
@@ -9,7 +9,7 @@ import type { PayLink, Payment } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { getTapToPayDriver } from './payments/tapToPay.ts'
-import { FakeQr, Logo, PayChip, Receipt, usePage } from './ui.tsx'
+import { Logo, PayChip, Receipt, usePage } from './ui.tsx'
 
 function useJob() {
   const { id = '' } = useParams()
@@ -290,6 +290,8 @@ export function ZelleFlow() {
   const [tip, setTip] = useState(0)
   if (!job || !summary) return <div className="pad">Job not found.</div>
   const total = round2(Number(amount) + Number(tip))
+  const payTo = { ...data.settings }
+  normalizeZelleSettings(payTo)
   return (
     <form
       className="pad stack"
@@ -301,11 +303,23 @@ export function ZelleFlow() {
       }}
     >
       <p className="tiny">Pending until the office checks the bank</p>
-      <section className="card stack">
-        <p className="tiny">Send Zelle to</p>
-        <strong>{data.settings.zelleName}</strong>
-        <p>{data.settings.zelleContact}</p>
-        <p className="muted">{data.settings.zelleMemo}</p>
+      <section className="zelle-pay">
+        <p className="tiny">Send with Zelle</p>
+        <strong className="zelle-name" data-testid="zelle-name">{payTo.zelleName}</strong>
+        <p className="zelle-tag">
+          <span className="tiny">Zelle tag</span>
+          <span data-testid="zelle-tag">{payTo.zelleContact}</span>
+        </p>
+        <img
+          className="zelle-qr"
+          src="/zelle-qr.png"
+          width={680}
+          height={680}
+          alt={`Zelle code for ${payTo.zelleName}, tag ${payTo.zelleContact}`}
+          data-testid="zelle-qr"
+        />
+        <img className="zelle-mark" src="/zelle-mark.png" alt="Zelle" />
+        <p className="small">{payTo.zelleMemo}</p>
       </section>
       <label className="field">Job amount
         <input inputMode="decimal" value={amount} onChange={(event) => setAmount(Number(event.target.value))} />
@@ -316,8 +330,6 @@ export function ZelleFlow() {
       <p>Ask the customer to send <strong className="money">{money(total)}</strong>. The tip is included in that total.</p>
       {save.error && <p className="error">{save.error}</p>}
       <button className="btn" type="submit" disabled={save.pending} data-testid="zelle-submit">Mark Zelle pending</button>
-      <FakeQr />
-      <p className="small" style={{ textAlign: 'center' }}>Placeholder code. Not a live Zelle QR. Do not scan it to pay.</p>
       <p className="small muted">{PAYMENT_POLICY}</p>
     </form>
   )

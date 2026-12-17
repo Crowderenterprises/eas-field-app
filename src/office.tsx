@@ -499,7 +499,16 @@ export function SettingsPage() {
         </label>
         <p className="muted">{PAYMENT_POLICY}</p>
         <label className="field">Zelle name<input value={settings.zelleName} onChange={(event) => setSettings({ ...settings, zelleName: event.target.value })} /></label>
-        <label className="field">Zelle contact placeholder<input value={settings.zelleContact} onChange={(event) => setSettings({ ...settings, zelleContact: event.target.value })} /></label>
+        <label className="field">Zelle tag
+          <input
+            value={settings.zelleContact}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            onChange={(event) => setSettings({ ...settings, zelleContact: event.target.value })}
+          />
+        </label>
+        <p className="small muted">The tag on the bank account. Do not enter an email.</p>
         <label className="field">Zelle note<textarea value={settings.zelleMemo} onChange={(event) => setSettings({ ...settings, zelleMemo: event.target.value })} /></label>
         <label className="field">Mister Brush split (0.5 is 50%)
           <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />

@@ -221,53 +221,6 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   )
 }
 
-export function FakeQr() {
-  const cells = 21
-  const bits: boolean[] = []
-  let n = 11
-  for (let i = 0; i < cells * cells; i++) {
-    n = (n * 13 + i * 7) % 97
-    bits.push(n % 3 === 0)
-  }
-  const finder = (ox: number, oy: number) => {
-    for (let y = 0; y < 7; y++) {
-      for (let x = 0; x < 7; x++) {
-        const edge = x === 0 || y === 0 || x === 6 || y === 6 || (x >= 2 && x <= 4 && y >= 2 && y <= 4)
-        bits[(oy + y) * cells + (ox + x)] = edge
-      }
-    }
-  }
-  finder(0, 0)
-  finder(14, 0)
-  finder(0, 14)
-  for (let y = 8; y < 13; y++) {
-    for (let x = 0; x < cells; x++) bits[y * cells + x] = false
-  }
-  const size = 210
-  const cell = size / cells
-  return (
-    <svg className="fake-qr" viewBox={`0 0 ${size} ${size}`} role="img" aria-label="Placeholder Zelle code. Not a real payment code.">
-      <rect width={size} height={size} fill="white" />
-      {bits.map((on, index) =>
-        on ? (
-          <rect
-            key={index}
-            x={(index % cells) * cell}
-            y={Math.floor(index / cells) * cell}
-            width={cell - 0.4}
-            height={cell - 0.4}
-            fill="#1B354B"
-          />
-        ) : null,
-      )}
-      <rect x="18" y="86" width="174" height="36" rx="6" fill="white" />
-      <text x="105" y="110" textAnchor="middle" fontFamily="Outfit, sans-serif" fontSize="18" fontWeight="700" fill="#9A3412">
-        TEST
-      </text>
-    </svg>
-  )
-}
-
 export function Receipt({
   name,
   lines,
