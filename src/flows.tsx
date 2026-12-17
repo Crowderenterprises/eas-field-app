@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import QRCode from 'qrcode'
 import { BRAND, PAYMENT_POLICY, normalizeZelleSettings } from '../shared/brand.ts'
 import { formatWhen, money, round2 } from '../shared/format.ts'
@@ -75,7 +75,7 @@ function PayChoices({ jobId, linkFirst = false }: { jobId: string; linkFirst?: b
   )
   const link = (
     <Link className={linkFirst ? 'btn' : 'btn secondary'} to={`/jobs/${jobId}/link`} data-testid="pay-link">
-      Pay link · text, email, or QR
+      Payment link
     </Link>
   )
   const zelle = (
@@ -86,7 +86,7 @@ function PayChoices({ jobId, linkFirst = false }: { jobId: string; linkFirst?: b
   return (
     <div className="stack">
       {linkFirst ? link : tap}
-      <p className="small muted">{linkFirst ? 'Customer pays from the invoice link. Still a test page.' : 'Contactless card, Apple Pay, or Google Pay on this phone. Practice mode.'}</p>
+      <p className="small muted">{linkFirst ? 'Customer opens the link and can use card, Apple Pay, Google Pay, or Zelle. Still a test page.' : 'Contactless card, Apple Pay, or Google Pay on this phone. Practice mode.'}</p>
       {linkFirst ? tap : link}
       {zelle}
       <p className="small muted">Zelle stays pending until the office checks the bank.</p>
@@ -232,7 +232,8 @@ export function LinkFlow() {
 
   return (
     <div className="pad stack">
-      <p className="tiny">Test pay link · nothing is sent until you record a preview</p>
+      <p className="tiny">Payment link · card, Apple Pay, Google Pay, or Zelle</p>
+      <p className="small muted">The customer opens this link. This app does not text or email them.</p>
       {loadError && <p className="error">{loadError}</p>}
       {qr && <img className="qr" src={qr} alt="QR code for the test pay page" />}
       <p className="small" style={{ wordBreak: 'break-all' }}>{url}</p>
@@ -248,7 +249,7 @@ export function LinkFlow() {
           }
         }}
       >
-        {copied ? 'Copied' : 'Copy test link'}
+        {copied ? 'Copied' : 'Copy link'}
       </button>
       {dnd ? (
         <div className="card stack">
@@ -275,7 +276,7 @@ export function LinkFlow() {
           {link?.sentAt && <p className="muted">A demo send was recorded. Nothing left this phone.</p>}
         </>
       )}
-      {link && <Link className="btn secondary" to={`/pay/${link.token}`} data-testid="link-open">Open the test pay page</Link>}
+      {link && <Link className="btn secondary" to={`/pay/${link.token}`} data-testid="link-open">Open the pay page</Link>}
       <p className="small muted">{BRAND.phone} · {BRAND.email}</p>
     </div>
   )
@@ -347,54 +348,89 @@ type PayView = {
   paidAmount: number
   tipAmount: number
   held?: boolean
+  stripe?: { mode: 'local' | 'stripe_test'; liveCharges: false }
+  zelle?: { name: string; tag: string; memo: string }
 }
 
 export function PayPage() {
   const { token = '' } = useParams()
+  const [params, setParams] = useSearchParams()
   const [view, setView] = useState<PayView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [tipPct, setTipPct] = useState(0)
   const [wallet, setWallet] = useState<'apple_pay' | 'google_pay' | null>(null)
   const [pending, setPending] = useState(false)
   const [done, setDone] = useState<Payment | null>(null)
+  const [notice, setNotice] = useState('')
 
   useEffect(() => {
-    api<PayView>(`/api/pay/${token}`).then(setView).catch((err: Error) => setError(err.message))
+    let cancel = false
+    api<PayView>(`/api/pay/${token}`).then((next) => { if (!cancel) setView(next) }).catch((err: Error) => {
+      if (!cancel) setError(err.message)
+    })
+    return () => { cancel = true }
   }, [token])
 
   useEffect(() => {
     document.title = 'Pay Express Air'
   }, [])
 
-  async function pay(method: 'card' | 'apple_pay' | 'google_pay', outcome: 'succeeded' | 'failed', last4 = '') {
+  const checkoutStarted = useRef('')
+  useEffect(() => {
+    const checkout = params.get('checkout')
+    const sessionId = params.get('session_id') ?? ''
+    if (!token || !checkout) return
+    const key = `${token}:${checkout}:${sessionId}`
+    if (checkoutStarted.current === key) return
+    checkoutStarted.current = key
+    setParams({}, { replace: true })
+    if (checkout === 'cancel') {
+      setNotice('Checkout was canceled. Nothing was charged.')
+      return
+    }
+    if (checkout !== 'success' || !sessionId.startsWith('cs_test_')) return
+    setPending(true)
+    post<{ paid?: boolean; view: PayView }>(`/api/pay/${token}/checkout/complete`, { sessionId })
+      .then((result) => {
+        setView(result.view)
+        if (result.paid) setDone(localReceipt('card', result.view.balance, 0, ''))
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setPending(false))
+  }, [token, params, setParams])
+
+  function tipAmount() {
+    return view ? round2(view.balance * (tipPct / 100)) : 0
+  }
+
+  async function pay(method: 'card' | 'apple_pay' | 'google_pay' | 'zelle', outcome: 'succeeded' | 'failed', last4 = '') {
     if (!view) return
     setPending(true)
     setError(null)
     try {
-      const tip = round2(view.balance * (tipPct / 100))
+      const tip = tipAmount()
       const result = await post<{ paid?: boolean; view: PayView }>(`/api/pay/${token}`, { method, outcome, tip, last4 })
       setView(result.view)
       setWallet(null)
-      if (result.paid) {
-        setDone({
-          id: 'local',
-          jobId: '',
-          method,
-          status: 'succeeded',
-          amount: view.balance,
-          tip,
-          reference: 'TEST',
-          brand: method,
-          last4,
-          createdAt: new Date().toISOString(),
-          confirmedAt: null,
-        })
-      } else if (outcome === 'failed') {
-        setError('That test card was declined. Nothing was charged.')
-      }
+      if (result.paid) setDone(localReceipt(method, view.balance, tip, last4))
+      else if (method === 'zelle') setNotice('Zelle is marked pending. The office confirms it after the deposit shows in the bank.')
+      else if (outcome === 'failed') setError('That test card was declined. Nothing was charged.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record the test payment.')
     } finally {
+      setPending(false)
+    }
+  }
+
+  async function startStripe() {
+    if (!view) return
+    setPending(true)
+    setError(null)
+    try {
+      const result = await post<{ url?: string }>(`/api/pay/${token}/checkout`, { tip: tipAmount() })
+      if (result.url) window.location.assign(result.url)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Stripe test checkout did not start.')
       setPending(false)
     }
   }
@@ -438,21 +474,48 @@ export function PayPage() {
                 <button key={pct} className={tipPct === pct ? 'chip selected' : 'chip'} type="button" onClick={() => setTipPct(pct)}>{pct === 0 ? 'No tip' : `${pct}% tip`}</button>
               ))}
             </div>
-            <button className="wallet apple" type="button" onClick={() => setWallet('apple_pay')}>Apple Pay</button>
-            <button className="wallet google" type="button" onClick={() => setWallet('google_pay')}>Google Pay</button>
-            <CardForm pending={pending} onPay={(outcome, last4) => pay('card', outcome, last4)} />
+            {view.stripe?.mode === 'stripe_test' ? (
+              <button className="btn" type="button" disabled={pending} onClick={() => void startStripe()}>
+                Pay with card, Apple Pay, or Google Pay
+              </button>
+            ) : (
+              <>
+                <button className="wallet apple" type="button" data-testid="wallet-apple" onClick={() => setWallet('apple_pay')}>Apple Pay (test)</button>
+                <button className="wallet google" type="button" data-testid="wallet-google" onClick={() => setWallet('google_pay')}>Google Pay (test)</button>
+                <CardForm pending={pending} onPay={(outcome, last4) => pay('card', outcome, last4)} />
+              </>
+            )}
+            <p className="small muted">
+              {view.stripe?.mode === 'stripe_test'
+                ? 'Stripe test mode. Apple Pay and Google Pay open in that checkout. A live card is not charged.'
+                : 'Apple Pay and Google Pay are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved.'}
+            </p>
+            {view.zelle && (
+              <section className="zelle-pay">
+                <p className="tiny">Or send with Zelle</p>
+                <strong className="zelle-name">{view.zelle.name}</strong>
+                <p className="zelle-tag">
+                  <span className="tiny">Zelle tag</span>
+                  <span>{view.zelle.tag}</span>
+                </p>
+                <img className="zelle-qr" src="/zelle-qr.png" width={680} height={680} alt={`Zelle code for ${view.zelle.name}, tag ${view.zelle.tag}`} />
+                <img className="zelle-mark" src="/zelle-mark.png" alt="Zelle" />
+                <p className="small">{view.zelle.memo}</p>
+                <button className="btn" type="button" disabled={pending} data-testid="pay-zelle-sent" onClick={() => void pay('zelle', 'succeeded')}>
+                  I sent this with Zelle
+                </button>
+              </section>
+            )}
+            {notice && <p>{notice}</p>}
             {error && <p className="error">{error}</p>}
           </>
-        )}
-        {view.balance > 0 && !view.held && !done && (
-          <p className="small muted">Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved.</p>
         )}
       </div>
       {wallet && (
         <div className="sheet-back" onClick={() => setWallet(null)}>
           <div className="sheet stack" onClick={(event) => event.stopPropagation()}>
-            <h2>{wallet === 'apple_pay' ? 'Apple Pay' : 'Google Pay'}</h2>
-            <p>TEST — no charge. This sheet stands in for the wallet.</p>
+            <h2>{wallet === 'apple_pay' ? 'Apple Pay (test)' : 'Google Pay (test)'}</h2>
+            <p>Test only. This does not talk to Apple or Google, and nothing is charged.</p>
             <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(round2(view.balance * (1 + tipPct / 100)))}</p>
             <button className="btn" type="button" disabled={pending} onClick={() => pay(wallet, 'succeeded')}>
               Pay (test)
@@ -462,6 +525,22 @@ export function PayPage() {
       )}
     </div>
   )
+}
+
+function localReceipt(method: Payment['method'], amount: number, tip: number, last4: string): Payment {
+  return {
+    id: 'local',
+    jobId: '',
+    method,
+    status: 'succeeded',
+    amount,
+    tip,
+    reference: 'TEST',
+    brand: method,
+    last4,
+    createdAt: new Date().toISOString(),
+    confirmedAt: null,
+  }
 }
 
 function CardForm({ pending, onPay }: { pending: boolean; onPay: (outcome: 'succeeded' | 'failed', last4: string) => void }) {
@@ -481,7 +560,7 @@ function CardForm({ pending, onPay }: { pending: boolean; onPay: (outcome: 'succ
         onPay(digits.startsWith('4000') ? 'failed' : 'succeeded', digits.slice(-4))
       }}
     >
-      <strong>Card</strong>
+      <strong>Card (test)</strong>
       <label className="field">Card number
         <input inputMode="numeric" autoComplete="off" value={number} onChange={(event) => setNumber(event.target.value)} placeholder="4242 4242 4242 4242" />
       </label>

@@ -17,8 +17,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'The pay page accepts a test result. A number starting with 4242 succeeds and 4000 declines. The full card number is rejected and is not stored.',
-    needs: 'Live charges stay off. Approving a card processor and a test key is still required before a real charge can exist. This build will not turn that on.',
+    now: 'The customer pay link takes a test card. A number starting with 4242 succeeds and 4000 declines. The full card number is not stored. A Stripe test secret switches this button to Stripe test Checkout.',
+    needs: 'Add STRIPE_SECRET_KEY with a test key (sk_test_) when a Stripe test account is ready. A live key (sk_live_) is refused. Live charges stay off.',
   },
   {
     id: 'apple_pay',
@@ -26,8 +26,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'Apple Pay on the pay page is a test button. It records a sample result and does not talk to Apple.',
-    needs: 'A live Apple Pay button needs the card processor he approves, plus that processor’s Apple Pay setup. Not connected.',
+    now: 'Apple Pay on the customer pay link is labeled test. It records a sample result and does not talk to Apple until Stripe test Checkout is connected.',
+    needs: 'The same Stripe test key, with Apple Pay turned on in that Stripe test account. Not connected in this build.',
   },
   {
     id: 'google_pay',
@@ -35,8 +35,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'Google Pay on the pay page is a test button. It records a sample result and does not talk to Google.',
-    needs: 'A live Google Pay button needs the card processor he approves, plus that processor’s Google Pay setup. Not connected.',
+    now: 'Google Pay on the customer pay link is labeled test. It records a sample result and does not talk to Google until Stripe test Checkout is connected.',
+    needs: 'The same Stripe test key, with Google Pay turned on in that Stripe test account. Not connected in this build.',
   },
   {
     id: 'payment_link',
@@ -44,8 +44,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'A link opens this app’s own /pay page. The QR on that link is real for this app. Nothing is texted or emailed.',
-    needs: 'A processor-hosted payment link is not connected. Mister Brush jobs stay do-not-disturb, so those links are never marked sent.',
+    now: 'A worker can copy or open a link. The customer page offers card, Apple Pay, Google Pay, and Zelle. Nothing is texted or emailed.',
+    needs: 'Stripe test Checkout replaces the card and wallet test buttons when STRIPE_SECRET_KEY is an sk_test_ key. Zelle stays on the page either way. Mister Brush jobs are never marked sent.',
   },
   {
     id: 'zelle',

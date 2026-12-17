@@ -41,10 +41,10 @@ Live charges are off. No Stripe account is connected.
 
 | Connection | Now | Still needs his approval |
 | --- | --- | --- |
-| Card | Test result only. 4242 succeeds, 4000 declines. A full card number is rejected. | A card processor and a test key. This build will not turn on live charges. |
-| Apple Pay | Test button on the pay page. It does not talk to Apple. | The same processor, plus that processor’s Apple Pay setup. |
-| Google Pay | Test button on the pay page. It does not talk to Google. | The same processor, plus that processor’s Google Pay setup. |
-| Payment link | Opens this app’s own `/pay` page. Nothing is texted or emailed. | A processor-hosted link, if he wants one. |
+| Card | Test result on the customer pay link. 4242 succeeds, 4000 declines. A full card number is rejected. | `STRIPE_SECRET_KEY` set to a Stripe test key (`sk_test_`). A live key (`sk_live_`) is refused. |
+| Apple Pay | Test button on the customer pay link. It does not talk to Apple. | The same test key, with Apple Pay turned on in that Stripe test account. Stripe Checkout then shows the wallet. |
+| Google Pay | Test button on the customer pay link. It does not talk to Google. | The same test key, with Google Pay turned on in that Stripe test account. |
+| Payment link | The worker copies or opens a link. The customer page offers card, Apple Pay, Google Pay, and Zelle. Nothing is texted or emailed. | Stripe test Checkout replaces the card and wallet test buttons when the test key is set. Zelle stays. |
 | Zelle | Ready. QR, payee CROWDER AIR SOLUTIONS LLC, tag `expressairsolutions`. Pending until the office confirms the deposit. | No processor. The office still matches the bank. |
 | Tap to Pay | Practice flow only. Stripe Terminal is not used. | A later native app and a Stripe Terminal test account. This website cannot take a real tap. |
 

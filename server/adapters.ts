@@ -123,6 +123,6 @@ export const INTEGRATIONS = [
     name: 'Stripe',
     connected: false,
     summary:
-      'Tap to Pay and card links are practice flows. A later native build can use Stripe Terminal on the phone. Pay links can later be real HighLevel invoice links.',
+      'The customer pay link can use Stripe test Checkout when a test secret is set. A live secret is refused. Nothing is connected until that test key is added.',
   },
 ] as const

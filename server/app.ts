@@ -15,6 +15,16 @@ function asyncRoute(fn: (req: Request, res: Response) => Promise<void>) {
   }
 }
 
+function publicOrigin(req: Request): string {
+  const forwarded = req.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  const proto = forwarded || req.protocol || 'https'
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0]?.trim()
+  if ((proto !== 'http' && proto !== 'https') || !/^[a-z0-9.-]+(?::\d+)?$/i.test(host)) {
+    throw new HttpError(400, 'Could not build the return link.')
+  }
+  return `${proto}://${host}`
+}
+
 function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
   if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
@@ -170,6 +180,14 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.get('/api/pay/:token', asyncRoute(async (req, res) => {
     res.json(await store.payView(req.params.token))
+  }))
+
+  app.post('/api/pay/:token/checkout', asyncRoute(async (req, res) => {
+    res.json(await store.startCheckout(req.params.token, req.body?.tip, publicOrigin(req)))
+  }))
+
+  app.post('/api/pay/:token/checkout/complete', asyncRoute(async (req, res) => {
+    res.json(await store.completeCheckout(req.params.token, String(req.body?.sessionId ?? '')))
   }))
 
   app.post('/api/pay/:token', asyncRoute(async (req, res) => {

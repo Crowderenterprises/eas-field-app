@@ -24,6 +24,7 @@ import { AccessError, authPlan, currentViewer, officeOnly, ownEstimate, ownJob, 
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
 import { hashPassword, hashToken, newSessionToken, passwordMatches } from './passwords.ts'
+import { createStripeTestCheckout, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 
@@ -656,9 +657,10 @@ export class Store {
   async payToken(token: string, body: Record<string, unknown>) {
     assertNoCardFields(body)
     const method = body.method
-    if (method !== 'card' && method !== 'apple_pay' && method !== 'google_pay') {
-      throw new HttpError(400, 'Choose card, Apple Pay, or Google Pay.')
+    if (method !== 'card' && method !== 'apple_pay' && method !== 'google_pay' && method !== 'zelle') {
+      throw new HttpError(400, 'Choose card, Apple Pay, Google Pay, or Zelle.')
     }
+    if (method === 'zelle') return this.payLinkZelle(token, body.tip)
     const outcome = body.outcome === 'failed' ? 'failed' : 'succeeded'
     const tip = tipOf(body.tip)
     const last4 = method === 'card' && /^\d{4}$/.test(String(body.last4 ?? '')) ? String(body.last4) : ''
@@ -709,11 +711,50 @@ export class Store {
     })
   }
 
+  private async payLinkZelle(token: string, tipInput: unknown) {
+    const tip = tipOf(tipInput)
+    return this.update(async (data) => {
+      const view = this.publicPay(data, token)
+      if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+      if (view.balance <= 0) return { alreadyPaid: true as const, paid: false as const, view }
+      const payment = {
+        id: uid('pay'),
+        jobId: view.jobId,
+        method: 'zelle' as const,
+        status: 'pending' as const,
+        amount: view.balance,
+        tip,
+        reference: `ZELLE-${uid('x').slice(-4).toUpperCase()}`,
+        brand: 'Zelle',
+        last4: '',
+        createdAt: new Date().toISOString(),
+        confirmedAt: null,
+      }
+      data.payments.push(payment)
+      data.activity.push({
+        id: uid('act'),
+        jobId: view.jobId,
+        text: 'Customer marked a Zelle from the pay link. The office still needs to check the bank. Nothing was texted.',
+        createdAt: new Date().toISOString(),
+      })
+      const job = data.jobs.find((entry) => entry.id === view.jobId)
+      await queueCrm(data, {
+        kind: 'payment_recorded',
+        jobId: view.jobId,
+        summary: `Zelle for $${round2(view.balance + tip).toFixed(2)} is pending from the pay link. The office has not confirmed the deposit.`,
+        customerContact: customerContactFor(job),
+      })
+      return { alreadyPaid: false as const, paid: false as const, view: this.publicPay(data, token) }
+    })
+  }
+
   private publicPay(data: StoreData, token: string) {
     const link = must(data.links.find((entry) => entry.token === token), 'This pay link is not in the sample data.')
     const job = must(data.jobs.find((entry) => entry.id === link.jobId), 'Job not found.')
     const customer = must(data.customers.find((entry) => entry.id === job.customerId), 'Customer not found.')
     const money = jobMoney(data, job)
+    const zelle = { ...data.settings }
+    normalizeZelleSettings(zelle)
     return {
       testMode: true as const,
       token,
@@ -729,7 +770,94 @@ export class Store {
       phone: BRAND.phone,
       email: BRAND.email,
       tagline: BRAND.tagline,
+      stripe: stripePlan(),
+      zelle: { name: zelle.zelleName, tag: zelle.zelleContact, memo: zelle.zelleMemo },
     }
+  }
+
+  async startCheckout(token: string, tipInput: unknown, origin: string) {
+    const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
+    if (kind === 'live' || kind === 'invalid') {
+      throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
+    }
+    if (kind !== 'test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
+    if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) throw new HttpError(400, 'Could not build the return link.')
+    const tip = tipOf(tipInput)
+    const view = await this.payView(token)
+    if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+    if (view.balance <= 0) return { alreadyPaid: true as const, view }
+    const amountCents = Math.round(round2(view.balance + tip) * 100)
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const started = await createStripeTestCheckout({
+      secret,
+      token,
+      jobId: view.jobId,
+      amountCents,
+      successUrl: `${origin}/pay/${encodeURIComponent(token)}?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancelUrl: `${origin}/pay/${encodeURIComponent(token)}?checkout=cancel`,
+    })
+    if (!started.ok) {
+      const message = started.reason === 'amount'
+        ? 'Stripe test checkout needs at least $0.50. Nothing was charged.'
+        : started.reason === 'live_key' || started.reason === 'live_session'
+          ? 'This build only accepts a Stripe test key. No charge was made.'
+          : 'Stripe test checkout did not start. Nothing was charged.'
+      throw new HttpError(started.reason === 'amount' ? 400 : 502, message)
+    }
+    return { url: started.url }
+  }
+
+  async completeCheckout(token: string, sessionId: string) {
+    const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
+    if (kind === 'live' || kind === 'invalid') throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
+    if (kind !== 'test') throw new HttpError(503, 'Stripe test mode is not connected.')
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const read = await readStripeTestCheckout({ secret, sessionId, token })
+    if (!read.ok) {
+      if (read.reason === 'unpaid') return { paid: false as const, view: await this.payView(token) }
+      const message = read.reason === 'live_key' || read.reason === 'live_session'
+        ? 'A live Stripe session cannot be recorded. No charge was kept.'
+        : 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.'
+      throw new HttpError(400, message)
+    }
+    return this.update(async (data) => {
+      const view = this.publicPay(data, token)
+      const existing = data.payments.find((entry) => entry.reference === sessionId)
+      if (existing) return { paid: existing.status === 'succeeded', view: this.publicPay(data, token) }
+      if (view.balance <= 0) return { paid: true as const, view }
+      const total = round2(read.amountCents / 100)
+      if (total + 0.001 < view.balance) throw new HttpError(400, 'That checkout does not cover this job.')
+      const tip = round2(total - view.balance)
+      if (tip < 0 || tip > 5000) throw new HttpError(400, 'That checkout amount does not match this job.')
+      const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
+      data.payments.push({
+        id: uid('pay'),
+        jobId: view.jobId,
+        method: read.wallet,
+        status: 'succeeded',
+        amount: view.balance,
+        tip,
+        reference: sessionId,
+        brand: brands[read.wallet] ?? read.brand,
+        last4: read.last4,
+        createdAt: new Date().toISOString(),
+        confirmedAt: null,
+      })
+      data.activity.push({
+        id: uid('act'),
+        jobId: view.jobId,
+        text: 'Customer paid on the Stripe TEST checkout. No live charge was made.',
+        createdAt: new Date().toISOString(),
+      })
+      const job = data.jobs.find((entry) => entry.id === view.jobId)
+      await queueCrm(data, {
+        kind: 'payment_recorded',
+        jobId: view.jobId,
+        summary: 'Stripe test checkout recorded on the pay link. No live charge was made.',
+        customerContact: customerContactFor(job),
+      })
+      return { paid: true as const, view: this.publicPay(data, token) }
+    })
   }
 
   async clock(techId: string, action: 'in' | 'out') {

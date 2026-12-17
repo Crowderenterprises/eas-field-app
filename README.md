@@ -24,7 +24,7 @@ Open http://localhost:3000. Pick Office or a technician on the welcome screen. T
 
 ## What is a placeholder
 
-- Tap to Pay, card, Apple Pay, and Google Pay are test flows. A card starting with `4242` succeeds. One starting with `4000` declines. No card number is sent to the server.
+- The customer pay link offers card, Apple Pay, Google Pay, and Zelle. Card, Apple Pay, and Google Pay are test flows until a Stripe test key is added. A card starting with `4242` succeeds. One starting with `4000` declines. No full card number is stored. A live Stripe key is refused.
 - Text and email only show a preview, then the app records that a demo message was "sent."
 - The route map is a sketch of the day's stops, not live traffic.
 - HighLevel, Google Calendar, and Stripe adapters return "not configured" until the approvals in `GO-LIVE.md`. Nothing in this build charges a card or writes to the live CRM.
