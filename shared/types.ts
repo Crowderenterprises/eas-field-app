@@ -67,6 +67,9 @@ export type Job = {
   customerNotes: string
   officeNotes: string
   createdAt: string
+  paySignName: string
+  paySignDataUrl: string
+  paySignedAt: string | null
 }
 
 export type Payment = {
@@ -76,6 +79,8 @@ export type Payment = {
   status: PayStatus
   amount: number
   tip: number
+  surcharge: number
+  surchargePercent: number
   reference: string
   brand: string
   last4: string
@@ -171,6 +176,29 @@ export type Settings = {
   zelleMemo: string
   reviewUrl: string
   misterBrushSplit: number
+  cardSurchargePercent: number
+}
+
+export type Invoice = {
+  id: string
+  jobId: string
+  paymentId: string
+  number: string
+  customerName: string
+  lines: { name: string; price: number }[]
+  balance: number
+  surcharge: number
+  surchargePercent: number
+  tip: number
+  total: number
+  method: PayMethod
+  last4: string
+  signatureName: string
+  signatureDataUrl: string
+  signedAt: string | null
+  delivery: 'would_send' | 'suppressed'
+  preview: string
+  createdAt: string
 }
 
 export type CrmKind = 'job_completed' | 'payment_recorded' | 'note_added' | 'estimate_signed'
@@ -223,6 +251,7 @@ export type StoreData = {
   settlements: Settlement[]
   activity: Activity[]
   photos: Photo[]
+  invoices: Invoice[]
   crmOutbox: CrmEvent[]
   users: AppUser[]
   sessions: AuthSession[]

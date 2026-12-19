@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { cardSurchargeAmount, clampSurchargePercent } from '../shared/billing.ts'
 import { BRAND, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
@@ -10,11 +11,13 @@ import type {
   ChecklistItem,
   Customer,
   Estimate,
+  Invoice,
   Job,
   JobLine,
   JobSource,
   JobStatus,
   PayMethod,
+  Payment,
   AppUser,
   Role,
   Settings,
@@ -24,7 +27,7 @@ import { AccessError, authPlan, currentViewer, officeOnly, ownEstimate, ownJob, 
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
 import { hashPassword, hashToken, newSessionToken, passwordMatches } from './passwords.ts'
-import { createStripeTestCheckout, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
+import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 
@@ -45,6 +48,67 @@ export function uid(prefix: string): string {
 
 function clone<T>(value: T): T {
   return structuredClone(value)
+}
+
+function cardPercent(data: StoreData): number {
+  return clampSurchargePercent(data.settings.cardSurchargePercent)
+}
+
+function signedJob(job: Job): boolean {
+  return Boolean(job.paySignedAt && job.paySignName && job.paySignDataUrl.startsWith('data:image/'))
+}
+
+function requireSigned(job: Job) {
+  if (!signedJob(job)) throw new HttpError(400, 'Sign and type your name before paying.')
+}
+
+function methodLabel(method: PayMethod): string {
+  if (method === 'tap_to_pay') return 'Tap to Pay (test)'
+  if (method === 'apple_pay') return 'Apple Pay (test)'
+  if (method === 'google_pay') return 'Google Pay (test)'
+  if (method === 'zelle') return 'Zelle'
+  return 'Card (test)'
+}
+
+function issueInvoice(data: StoreData, payment: Payment) {
+  if (payment.status !== 'succeeded') return
+  if (!Array.isArray(data.invoices)) data.invoices = []
+  if (data.invoices.some((row) => row.paymentId === payment.id)) return
+  const job = data.jobs.find((entry) => entry.id === payment.jobId)
+  const customer = job ? data.customers.find((entry) => entry.id === job.customerId) : undefined
+  if (!job || !customer) return
+  const dnd = isDnd(job)
+  const preview = dnd
+    ? `Invoice ${payment.reference} is saved in the app. Mister Brush jobs are do-not-disturb, so it would not be texted or emailed.`
+    : `Would be texted and emailed to the customer. Nothing was sent. Questions: ${BRAND.phone} or ${BRAND.email}.`
+  const invoice: Invoice = {
+    id: uid('inv'),
+    jobId: job.id,
+    paymentId: payment.id,
+    number: `INV-${payment.id.replace('pay_', '').toUpperCase()}`,
+    customerName: customer.name,
+    lines: job.lines.map((line) => ({ name: line.name, price: line.price })),
+    balance: payment.amount,
+    surcharge: payment.surcharge,
+    surchargePercent: payment.surchargePercent,
+    tip: payment.tip,
+    total: round2(payment.amount + payment.surcharge + payment.tip),
+    method: payment.method,
+    last4: payment.last4,
+    signatureName: job.paySignName,
+    signatureDataUrl: job.paySignDataUrl,
+    signedAt: job.paySignedAt,
+    delivery: dnd ? 'suppressed' : 'would_send',
+    preview,
+    createdAt: new Date().toISOString(),
+  }
+  data.invoices.push(invoice)
+  data.activity.push({
+    id: uid('act'),
+    jobId: job.id,
+    text: preview,
+    createdAt: invoice.createdAt,
+  })
 }
 
 function must<T>(value: T | undefined, message: string): T {
@@ -101,6 +165,29 @@ function ensureCollections(data: StoreData): boolean {
   if (!Array.isArray(data.sessions)) {
     data.sessions = []
     changed = true
+  }
+  if (!Array.isArray(data.invoices)) {
+    data.invoices = []
+    changed = true
+  }
+  if (typeof data.settings.cardSurchargePercent !== 'number') {
+    data.settings.cardSurchargePercent = 3
+    changed = true
+  }
+  for (const job of data.jobs) {
+    if (typeof job.paySignName !== 'string') {
+      job.paySignName = ''
+      job.paySignDataUrl = ''
+      job.paySignedAt = null
+      changed = true
+    }
+  }
+  for (const payment of data.payments) {
+    if (typeof payment.surcharge !== 'number') {
+      payment.surcharge = 0
+      payment.surchargePercent = 0
+      changed = true
+    }
   }
   return changed
 }
@@ -332,6 +419,13 @@ export class Store {
       normalizeZelleSettings(data.settings)
       if (reviewUrl !== undefined) data.settings.reviewUrl = reviewUrl
       if (split !== undefined) data.settings.misterBrushSplit = split
+      if (input.cardSurchargePercent != null) {
+        const percent = Number(input.cardSurchargePercent)
+        if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+          throw new HttpError(400, 'Card surcharge needs to be between 0% and 100%.')
+        }
+        data.settings.cardSurchargePercent = clampSurchargePercent(percent)
+      }
       return clone(data.settings)
     })
   }
@@ -397,6 +491,9 @@ export class Store {
       customerNotes: input.customerNotes === undefined ? existing?.customerNotes ?? '' : text(input.customerNotes, 500),
       officeNotes: input.officeNotes === undefined ? existing?.officeNotes ?? '' : text(input.officeNotes, 500),
       createdAt: existing?.createdAt ?? new Date().toISOString(),
+      paySignName: existing?.paySignName ?? '',
+      paySignDataUrl: existing?.paySignDataUrl ?? '',
+      paySignedAt: existing?.paySignedAt ?? null,
     }
   }
 
@@ -503,13 +600,17 @@ export class Store {
       const amount = input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount)
       if (outcome === 'succeeded') assertBalance(data, job, amount)
       const reference = `TEST-${outcome === 'succeeded' ? 'TAP' : 'DECLINE'}-${uid('x').slice(-4).toUpperCase()}`
+      const percent = cardPercent(data)
+      const charged = outcome === 'succeeded' ? amount : 0
       const payment = {
         id: uid('pay'),
         jobId: id,
         method: 'tap_to_pay' as const,
         status: outcome === 'succeeded' ? 'succeeded' as const : 'failed' as const,
-        amount: outcome === 'succeeded' ? amount : 0,
+        amount: charged,
         tip: outcome === 'succeeded' ? tip : 0,
+        surcharge: outcome === 'succeeded' ? cardSurchargeAmount(charged, percent) : 0,
+        surchargePercent: outcome === 'succeeded' ? percent : 0,
         reference,
         brand: outcome === 'succeeded' ? 'Visa' : '',
         last4: outcome === 'succeeded' ? '4242' : '',
@@ -517,6 +618,7 @@ export class Store {
         confirmedAt: null,
       }
       data.payments.push(payment)
+      if (outcome === 'succeeded') issueInvoice(data, payment)
       data.activity.push({
         id: uid('act'),
         jobId: id,
@@ -552,6 +654,8 @@ export class Store {
         status: 'pending' as const,
         amount,
         tip,
+        surcharge: 0,
+        surchargePercent: 0,
         reference: `TEST-ZELLE-${uid('x').slice(-4).toUpperCase()}`,
         brand: 'Zelle',
         last4: '',
@@ -590,6 +694,7 @@ export class Store {
           createdAt: new Date().toISOString(),
         })
         const job = data.jobs.find((entry) => entry.id === payment.jobId)
+        issueInvoice(data, payment)
         await queueCrm(data, {
           kind: 'payment_recorded',
           jobId: payment.jobId,
@@ -654,6 +759,63 @@ export class Store {
     return this.read((data) => this.publicPay(data, token))
   }
 
+  async signPay(token: string, input: { signatureName?: string; signatureDataUrl?: string }) {
+    const signatureName = text(input.signatureName, 80)
+    const signatureDataUrl = String(input.signatureDataUrl ?? '')
+    if (!signatureName) throw new HttpError(400, 'Type your name before paying.')
+    if (!signatureDataUrl.startsWith('data:image/')) throw new HttpError(400, 'Add a signature first.')
+    if (signatureDataUrl.length > 500_000) throw new HttpError(400, 'Signature file is too large.')
+    return this.update((data) => {
+      const link = must(data.links.find((entry) => entry.token === token), 'This pay link is not in the sample data.')
+      const job = must(data.jobs.find((entry) => entry.id === link.jobId), 'Job not found.')
+      job.paySignName = signatureName
+      job.paySignDataUrl = signatureDataUrl
+      job.paySignedAt = new Date().toISOString()
+      data.activity.push({
+        id: uid('act'),
+        jobId: job.id,
+        text: `Customer signed the pay page as ${signatureName}.`,
+        createdAt: job.paySignedAt,
+      })
+      return this.publicPay(data, token)
+    })
+  }
+
+  invoiceForToken(token: string) {
+    return this.read((data) => {
+      const link = must(data.links.find((entry) => entry.token === token), 'This pay link is not in the sample data.')
+      const invoice = [...(data.invoices ?? [])].reverse().find((entry) => entry.jobId === link.jobId)
+      if (!invoice) throw new HttpError(404, 'No invoice is ready for this job yet.')
+      return this.invoiceView(data, invoice)
+    })
+  }
+
+  invoiceById(id: string) {
+    return this.read((data) => {
+      const invoice = must((data.invoices ?? []).find((entry) => entry.id === id), 'Invoice not found.')
+      const job = must(data.jobs.find((entry) => entry.id === invoice.jobId), 'Job not found.')
+      ownJob(data, job.id)
+      return this.invoiceView(data, invoice)
+    })
+  }
+
+  private invoiceView(data: StoreData, invoice: Invoice) {
+    return {
+      ...clone(invoice),
+      photos: data.photos.filter((photo) => photo.jobId === invoice.jobId).map((photo) => ({
+        id: photo.id,
+        kind: photo.kind,
+        label: photo.label,
+        dataUrl: photo.dataUrl,
+      })),
+      methodLabel: methodLabel(invoice.method),
+      phone: BRAND.phone,
+      email: BRAND.email,
+      business: BRAND.name,
+      legalName: BRAND.legalName,
+    }
+  }
+
   async payToken(token: string, body: Record<string, unknown>) {
     assertNoCardFields(body)
     const method = body.method
@@ -666,6 +828,8 @@ export class Store {
     const last4 = method === 'card' && /^\d{4}$/.test(String(body.last4 ?? '')) ? String(body.last4) : ''
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
+      const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
+      requireSigned(job)
       if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, view }
       if (outcome === 'failed') {
@@ -676,6 +840,8 @@ export class Store {
           status: 'failed',
           amount: 0,
           tip: 0,
+          surcharge: 0,
+          surchargePercent: 0,
           reference: `TEST-DECLINE-${uid('x').slice(-4).toUpperCase()}`,
           brand: '',
           last4: '',
@@ -686,21 +852,25 @@ export class Store {
         return { alreadyPaid: false as const, paid: false as const, view: this.publicPay(data, token) }
       }
       const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
-      data.payments.push({
+      const percent = cardPercent(data)
+      const payment: Payment = {
         id: uid('pay'),
         jobId: view.jobId,
         method: method as PayMethod,
         status: 'succeeded',
         amount: view.balance,
         tip,
+        surcharge: cardSurchargeAmount(view.balance, percent),
+        surchargePercent: percent,
         reference: `TEST-LINK-${uid('x').slice(-4).toUpperCase()}`,
         brand: brands[method] ?? 'Card',
         last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
-      })
+      }
+      data.payments.push(payment)
+      issueInvoice(data, payment)
       data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer paid on the TEST pay page. No live charge was made.', createdAt: new Date().toISOString() })
-      const job = data.jobs.find((entry) => entry.id === view.jobId)
       await queueCrm(data, {
         kind: 'payment_recorded',
         jobId: view.jobId,
@@ -715,6 +885,8 @@ export class Store {
     const tip = tipOf(tipInput)
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
+      const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
+      requireSigned(job)
       if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, paid: false as const, view }
       const payment = {
@@ -724,6 +896,8 @@ export class Store {
         status: 'pending' as const,
         amount: view.balance,
         tip,
+        surcharge: 0,
+        surchargePercent: 0,
         reference: `ZELLE-${uid('x').slice(-4).toUpperCase()}`,
         brand: 'Zelle',
         last4: '',
@@ -737,7 +911,6 @@ export class Store {
         text: 'Customer marked a Zelle from the pay link. The office still needs to check the bank. Nothing was texted.',
         createdAt: new Date().toISOString(),
       })
-      const job = data.jobs.find((entry) => entry.id === view.jobId)
       await queueCrm(data, {
         kind: 'payment_recorded',
         jobId: view.jobId,
@@ -765,6 +938,10 @@ export class Store {
       date: job.date,
       ...money,
       held: data.payments.some((payment) => payment.jobId === job.id && payment.status === 'pending'),
+      signed: signedJob(job),
+      signatureName: job.paySignName,
+      surchargePercent: cardPercent(data),
+      invoiceId: [...(data.invoices ?? [])].reverse().find((entry) => entry.jobId === job.id)?.id ?? null,
       business: BRAND.name,
       legalName: BRAND.legalName,
       phone: BRAND.phone,
@@ -777,22 +954,27 @@ export class Store {
 
   async startCheckout(token: string, tipInput: unknown, origin: string) {
     const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
-    if (kind === 'live' || kind === 'invalid') {
+    const publishable = publishableKeyKind(process.env.STRIPE_PUBLISHABLE_KEY)
+    if (kind === 'live' || kind === 'invalid' || publishable === 'live' || publishable === 'invalid') {
       throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
     }
-    if (kind !== 'test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
     if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) throw new HttpError(400, 'Could not build the return link.')
     const tip = tipOf(tipInput)
     const view = await this.payView(token)
+    if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
+    if (stripePlan().mode !== 'stripe_test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
     if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
     if (view.balance <= 0) return { alreadyPaid: true as const, view }
-    const amountCents = Math.round(round2(view.balance + tip) * 100)
+    const surcharge = cardSurchargeAmount(view.balance, view.surchargePercent)
+    const lines = [{ name: 'Express Air Solutions', amountCents: Math.round(view.balance * 100) }]
+    if (surcharge > 0) lines.push({ name: 'Card surcharge', amountCents: Math.round(surcharge * 100) })
+    if (tip > 0) lines.push({ name: 'Tip', amountCents: Math.round(tip * 100) })
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const started = await createStripeTestCheckout({
       secret,
       token,
       jobId: view.jobId,
-      amountCents,
+      lines,
       successUrl: `${origin}/pay/${encodeURIComponent(token)}?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${origin}/pay/${encodeURIComponent(token)}?checkout=cancel`,
     })
@@ -820,36 +1002,75 @@ export class Store {
         : 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.'
       throw new HttpError(400, message)
     }
+    return this.recordCheckout(token, sessionId, read.amountCents, read.wallet, read.last4, read.brand)
+  }
+
+  async recordStripeWebhook(event: unknown) {
+    const body = event as {
+      type?: string
+      livemode?: boolean
+      data?: { object?: { id?: string; livemode?: boolean; payment_status?: string; amount_total?: number; client_reference_id?: string; metadata?: { payToken?: string } } }
+    }
+    if (body.livemode === true || body.data?.object?.livemode === true) {
+      return { ignored: true as const, reason: 'live' }
+    }
+    if (body.type !== 'checkout.session.completed') return { ignored: true as const }
+    const session = body.data?.object
+    if (!session || session.payment_status !== 'paid') return { ignored: true as const, reason: 'unpaid' }
+    const token = session.metadata?.payToken || session.client_reference_id || ''
+    const sessionId = session.id ?? ''
+    const amountCents = session.amount_total
+    if (!token || !sessionId.startsWith('cs_test_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
+      throw new HttpError(400, 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.')
+    }
+    return this.recordCheckout(token, sessionId, amountCents, 'card', '', 'Card')
+  }
+
+  private async recordCheckout(
+    token: string,
+    sessionId: string,
+    amountCents: number,
+    wallet: PayMethod,
+    last4: string,
+    brand: string,
+  ) {
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
+      const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
+      requireSigned(job)
       const existing = data.payments.find((entry) => entry.reference === sessionId)
       if (existing) return { paid: existing.status === 'succeeded', view: this.publicPay(data, token) }
       if (view.balance <= 0) return { paid: true as const, view }
-      const total = round2(read.amountCents / 100)
-      if (total + 0.001 < view.balance) throw new HttpError(400, 'That checkout does not cover this job.')
-      const tip = round2(total - view.balance)
+      const percent = cardPercent(data)
+      const surcharge = cardSurchargeAmount(view.balance, percent)
+      const total = round2(amountCents / 100)
+      if (total + 0.001 < round2(view.balance + surcharge)) throw new HttpError(400, 'That checkout does not cover this job.')
+      const tip = round2(total - view.balance - surcharge)
       if (tip < 0 || tip > 5000) throw new HttpError(400, 'That checkout amount does not match this job.')
       const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
-      data.payments.push({
+      const payment: Payment = {
         id: uid('pay'),
         jobId: view.jobId,
-        method: read.wallet,
+        method: wallet === 'apple_pay' || wallet === 'google_pay' ? wallet : 'card',
         status: 'succeeded',
         amount: view.balance,
         tip,
+        surcharge,
+        surchargePercent: percent,
         reference: sessionId,
-        brand: brands[read.wallet] ?? read.brand,
-        last4: read.last4,
+        brand: brands[wallet] ?? brand,
+        last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
-      })
+      }
+      data.payments.push(payment)
+      issueInvoice(data, payment)
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
         text: 'Customer paid on the Stripe TEST checkout. No live charge was made.',
         createdAt: new Date().toISOString(),
       })
-      const job = data.jobs.find((entry) => entry.id === view.jobId)
       await queueCrm(data, {
         kind: 'payment_recorded',
         jobId: view.jobId,
@@ -1021,6 +1242,9 @@ export class Store {
         customerNotes: estimate.note,
         officeNotes: 'Created from a signed sample estimate.',
         createdAt: new Date().toISOString(),
+        paySignName: '',
+        paySignDataUrl: '',
+        paySignedAt: null,
       }
       data.jobs.push(job)
       estimate.jobId = job.id

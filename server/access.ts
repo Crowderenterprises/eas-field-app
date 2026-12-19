@@ -182,6 +182,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
     payouts: data.payouts.filter((payout) => payout.techId === viewer.techId),
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
+    invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
     users: [],

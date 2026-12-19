@@ -41,12 +41,24 @@ Live charges are off. No Stripe account is connected.
 
 | Connection | Now | Still needs his approval |
 | --- | --- | --- |
-| Card | Test result on the customer pay link. 4242 succeeds, 4000 declines. A full card number is rejected. | `STRIPE_SECRET_KEY` set to a Stripe test key (`sk_test_`). A live key (`sk_live_`) is refused. |
-| Apple Pay | Test button on the customer pay link. It does not talk to Apple. | The same test key, with Apple Pay turned on in that Stripe test account. Stripe Checkout then shows the wallet. |
-| Google Pay | Test button on the customer pay link. It does not talk to Google. | The same test key, with Google Pay turned on in that Stripe test account. |
-| Payment link | The worker copies or opens a link. The customer page offers card, Apple Pay, Google Pay, and Zelle. Nothing is texted or emailed. | Stripe test Checkout replaces the card and wallet test buttons when the test key is set. Zelle stays. |
-| Zelle | Ready. QR, payee CROWDER AIR SOLUTIONS LLC, tag `expressairsolutions`. Pending until the office confirms the deposit. | No processor. The office still matches the bank. |
-| Tap to Pay | Practice flow only. Stripe Terminal is not used. | A later native app and a Stripe Terminal test account. This website cannot take a real tap. |
+| Card | Test result on the customer pay link. 4242 succeeds, 4000 declines. A full card number is rejected. The customer signs first. A card surcharge is shown before they confirm. | `STRIPE_SECRET_KEY` (`sk_test_` or `rk_test_`) and `STRIPE_PUBLISHABLE_KEY` (`pk_test_`). Live keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused. |
+| Apple Pay | Test button on the customer pay link. It does not talk to Apple. Same surcharge as card. | The same two test keys, with Apple Pay turned on in that Stripe test account. Stripe Checkout then shows the wallet. |
+| Google Pay | Test button on the customer pay link. It does not talk to Google. Same surcharge as card. | The same two test keys, with Google Pay turned on in that Stripe test account. |
+| Payment link | The worker copies or opens a link. The customer signs, then can use card, Apple Pay, Google Pay, or Zelle. Nothing is texted or emailed. | Stripe test Checkout replaces the card and wallet test buttons when both test keys are set. Zelle stays. |
+| Zelle | Ready. QR, payee CROWDER AIR SOLUTIONS LLC, tag `expressairsolutions`. No surcharge. Pending until the office confirms the deposit. | No processor. Only the office confirms the bank deposit. The invoice is created after that confirmation. |
+| Tap to Pay | Practice flow only. Stripe Terminal is not used. The same card surcharge is recorded on the practice payment. | A later native app and a Stripe Terminal test account. This website cannot take a real tap. |
+
+Card surcharge defaults to 3%. Set `CARD_SURCHARGE_PERCENT` on the server, or change it in office Settings. `0` turns the surcharge off. The surcharge applies to the job balance only. Tips are not surcharged. Zelle has no surcharge. The surcharge is stored on the payment and shown on the receipt and invoice. It is not counted as payment of the job balance.
+
+Stripe test Checkout needs all three of these server variables. Do not put the values in the repo:
+
+1. `STRIPE_SECRET_KEY` — a test secret (`sk_test_` or `rk_test_`).
+2. `STRIPE_PUBLISHABLE_KEY` — the matching test publishable key (`pk_test_`).
+3. `STRIPE_WEBHOOK_SECRET` — the signing secret for `POST /api/stripe/webhook`.
+
+Point the Stripe test webhook at `https://<your-host>/api/stripe/webhook` and subscribe to `checkout.session.completed`. A verified test event marks the job paid and creates the invoice. A live event does not mark anything paid. Without both test keys, the page stays on the built-in test buttons. Without the webhook secret, the webhook endpoint refuses the event.
+
+After a card, Apple Pay, Google Pay, or Tap to Pay test payment, or after the office confirms Zelle, the app creates an invoice with the line items, surcharge, tip, payment method, signature, and job photos. In this demo the invoice is only a preview: “Would be texted and emailed to the customer.” Nothing is sent. Mister Brush invoices stay held and would not be sent. Customer contact on the invoice is (470) 470-4078 and support@expressairsolutions.com.
 
 There is no Cash App and no checks. Mister Brush jobs stay do-not-disturb: no customer text, email, or review request.
 

@@ -5,6 +5,8 @@
  * Apple Pay and Google Pay show on Stripe Checkout next to the card when the Stripe account has those wallets on.
  */
 
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
 const CHECKOUT_URL = 'https://api.stripe.com/v1/checkout/sessions'
 
 export type KeyKind = 'missing' | 'test' | 'live' | 'invalid'
@@ -29,11 +31,38 @@ export function stripeKeyKind(secret: string | undefined | null): KeyKind {
   return 'invalid'
 }
 
+export function publishableKeyKind(key: string | undefined | null): KeyKind {
+  const value = key?.trim() ?? ''
+  if (!value) return 'missing'
+  if (value.startsWith('pk_live_')) return 'live'
+  if (value.startsWith('pk_test_')) return 'test'
+  return 'invalid'
+}
+
 export function stripePlan(env: NodeJS.ProcessEnv = process.env): { mode: 'local' | 'stripe_test'; liveCharges: false } {
+  const secret = stripeKeyKind(env.STRIPE_SECRET_KEY)
+  const publishable = publishableKeyKind(env.STRIPE_PUBLISHABLE_KEY)
   return {
-    mode: stripeKeyKind(env.STRIPE_SECRET_KEY) === 'test' ? 'stripe_test' : 'local',
+    mode: secret === 'test' && publishable === 'test' ? 'stripe_test' : 'local',
     liveCharges: false,
   }
+}
+
+export function verifyStripeWebhook(rawBody: string, header: string, secret: string, now = Date.now()): boolean {
+  if (!secret.trim() || !header || !rawBody) return false
+  const parts = Object.fromEntries(header.split(',').map((part) => {
+    const [key, ...rest] = part.trim().split('=')
+    return [key, rest.join('=')]
+  }))
+  const timestamp = Number(parts.t)
+  const signature = parts.v1 ?? ''
+  if (!Number.isFinite(timestamp) || !signature) return false
+  if (Math.abs(now / 1000 - timestamp) > 300) return false
+  const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
+  const left = Buffer.from(expected, 'utf8')
+  const right = Buffer.from(signature, 'utf8')
+  if (left.length !== right.length) return false
+  return timingSafeEqual(left, right)
 }
 
 export function stripeCheckoutUrl(url: string): boolean {
@@ -46,28 +75,33 @@ export function stripeCheckoutUrl(url: string): boolean {
 }
 
 export async function createStripeTestCheckout(
-  input: { secret: string; token: string; jobId: string; amountCents: number; successUrl: string; cancelUrl: string },
+  input: { secret: string; token: string; jobId: string; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string },
   fetchImpl: FetchLike = fetch,
 ): Promise<CheckoutStart> {
   const kind = stripeKeyKind(input.secret)
   if (kind === 'live') return { ok: false, reason: 'live_key' }
   if (kind === 'invalid' || kind === 'missing') return { ok: false, reason: kind === 'invalid' ? 'invalid_key' : 'not_configured' }
-  if (!Number.isInteger(input.amountCents) || input.amountCents < 50 || input.amountCents > 99999999) {
+  const lines = input.lines.filter((line) => Number.isInteger(line.amountCents) && line.amountCents > 0)
+  const amountCents = lines.reduce((sum, line) => sum + line.amountCents, 0)
+  if (lines.length === 0 || amountCents < 50 || amountCents > 99999999) {
     return { ok: false, reason: 'amount' }
   }
-  const body = new URLSearchParams({
+  const fields: Record<string, string> = {
     mode: 'payment',
     success_url: input.successUrl,
     cancel_url: input.cancelUrl,
     client_reference_id: input.token,
     'metadata[payToken]': input.token,
     'metadata[jobId]': input.jobId,
-    'line_items[0][quantity]': '1',
-    'line_items[0][price_data][currency]': 'usd',
-    'line_items[0][price_data][unit_amount]': String(input.amountCents),
-    'line_items[0][price_data][product_data][name]': 'Express Air Solutions',
     'payment_method_types[0]': 'card',
+  }
+  lines.forEach((line, index) => {
+    fields[`line_items[${index}][quantity]`] = '1'
+    fields[`line_items[${index}][price_data][currency]`] = 'usd'
+    fields[`line_items[${index}][price_data][unit_amount]`] = String(line.amountCents)
+    fields[`line_items[${index}][price_data][product_data][name]`] = line.name
   })
+  const body = new URLSearchParams(fields)
   let response: Response
   try {
     response = await fetchImpl(CHECKOUT_URL, {

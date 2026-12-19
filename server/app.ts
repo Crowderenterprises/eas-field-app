@@ -5,6 +5,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { AccessError, authPlan, bearerToken, rejectPassword, runAs, verifyAccessToken } from './access.ts'
 import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
+import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { HttpError, Store } from './store.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -27,6 +28,7 @@ function publicOrigin(req: Request): string {
 
 function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
+  if (req.method === 'POST' && req.path === '/api/stripe/webhook') return true
   if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
   if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
   return false
@@ -36,6 +38,27 @@ export function createApp(dataFile: string, existing?: Store) {
   const store = existing ?? new Store(dataFile)
   const app = express()
   app.disable('x-powered-by')
+  app.post('/api/stripe/webhook', express.raw({ type: 'application/json', limit: '1mb' }), asyncRoute(async (req, res) => {
+    const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? ''
+    if (!secret) {
+      res.status(503).json({ error: 'Stripe webhook is not configured.' })
+      return
+    }
+    const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : ''
+    const header = req.get('stripe-signature') ?? ''
+    if (!verifyStripeWebhook(raw, header, secret)) {
+      res.status(400).json({ error: 'Webhook signature did not match.' })
+      return
+    }
+    let event: unknown
+    try {
+      event = JSON.parse(raw)
+    } catch {
+      res.status(400).json({ error: 'Webhook body was not JSON.' })
+      return
+    }
+    res.json(await store.recordStripeWebhook(event))
+  }))
   app.use(express.json({ limit: '8mb' }))
   app.use((req, _res, next) => {
     const plan = authPlan()
@@ -167,6 +190,9 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/payments/:id/resolve', asyncRoute(async (req, res) => {
     const action = req.body?.action === 'clear' ? 'clear' : 'confirm'
+    if (action === 'confirm' && authPlan().mode === 'demo' && req.get('x-demo-role') !== 'owner') {
+      throw new AccessError(403, 'Only the office can confirm a Zelle deposit.')
+    }
     res.json(await store.resolvePayment(req.params.id, action))
   }))
 
@@ -180,6 +206,18 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.get('/api/pay/:token', asyncRoute(async (req, res) => {
     res.json(await store.payView(req.params.token))
+  }))
+
+  app.post('/api/pay/:token/sign', asyncRoute(async (req, res) => {
+    res.json(await store.signPay(req.params.token, req.body ?? {}))
+  }))
+
+  app.get('/api/pay/:token/invoice', asyncRoute(async (req, res) => {
+    res.json(await store.invoiceForToken(req.params.token))
+  }))
+
+  app.get('/api/invoices/:id', asyncRoute(async (req, res) => {
+    res.json(await store.invoiceById(req.params.id))
   }))
 
   app.post('/api/pay/:token/checkout', asyncRoute(async (req, res) => {

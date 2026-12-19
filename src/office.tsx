@@ -385,6 +385,7 @@ export function OfficeMoney() {
       <h1>Money</h1>
       <p className="muted">{PAYMENT_POLICY}</p>
       <h2>Zelle waiting on the bank</h2>
+      <p className="muted">Only the office confirms a Zelle deposit. The invoice is created after that confirmation.</p>
       {pending.length === 0 && <p className="muted">No Zelle payments are waiting.</p>}
       {pending.map((payment) => {
         const job = data.jobs.find((item) => item.id === payment.jobId)
@@ -394,7 +395,7 @@ export function OfficeMoney() {
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(payment.amount + payment.tip)}</span></div>
             <p className="muted">{payment.reference}</p>
             <div className="btn-row">
-              <button className="btn" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>I checked the bank — mark paid</button>
+              <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>
               <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'clear' }))}>Not received</button>
             </div>
           </article>
@@ -511,6 +512,10 @@ export function SettingsPage() {
         </label>
         <p className="small muted">The tag on the bank account. Do not enter an email.</p>
         <label className="field">Zelle note<textarea value={settings.zelleMemo} onChange={(event) => setSettings({ ...settings, zelleMemo: event.target.value })} /></label>
+        <label className="field">Card surcharge percent
+          <input inputMode="decimal" value={settings.cardSurchargePercent} onChange={(event) => setSettings({ ...settings, cardSurchargePercent: Number(event.target.value) })} />
+        </label>
+        <p className="small muted">Shown before a card, Apple Pay, or Google Pay payment. Zelle has no surcharge. Tips are not surcharged. Set 0 to turn it off.</p>
         <label className="field">Mister Brush split (0.5 is 50%)
           <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />
         </label>

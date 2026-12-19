@@ -4,6 +4,7 @@ import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, 
 import { LinkFlow, PayHub, PayPage, TapFlow, ZelleFlow } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
 import { GoLivePage } from './goLive.tsx'
+import { StaffInvoicePage } from './invoice.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance } from './office.tsx'
 import { useSession } from './session.tsx'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
@@ -55,6 +56,7 @@ export function App() {
   return (
     <Routes>
       <Route path="/pay/:token" element={<PayPage />} />
+      <Route path="/pay/:token/invoice" element={<PayPage />} />
       <Route path="/welcome" element={<Welcome />} />
       <Route path="/" element={<Home />} />
       <Route element={<RequireSession />}>
@@ -65,6 +67,7 @@ export function App() {
             <Route path="/past" element={<JobsHome mode="past" />} />
             <Route path="/jobs/:id" element={<JobDetail />} />
             <Route path="/jobs/:id/pay" element={<PayHub />} />
+            <Route path="/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/jobs/:id/tap" element={<TapFlow />} />
             <Route path="/jobs/:id/link" element={<LinkFlow />} />
             <Route path="/jobs/:id/zelle" element={<ZelleFlow />} />
@@ -89,6 +92,7 @@ export function App() {
             <Route path="/office/jobs/:id" element={<JobForm />} />
             <Route path="/office/team" element={<TeamPage />} />
             <Route path="/office/money" element={<OfficeMoney />} />
+            <Route path="/office/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/office/settlement" element={<SettlementPage />} />
             <Route path="/office/catalog" element={<CatalogScreen />} />
             <Route path="/office/settings" element={<SettingsPage />} />

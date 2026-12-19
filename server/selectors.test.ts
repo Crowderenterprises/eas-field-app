@@ -201,6 +201,7 @@ test('payment flows stay inside the demo', async () => {
     const pendingId = (zelle.body.payment as { id: string }).id
     const confirmed = await j(`${base}/api/payments/${pendingId}/resolve`, {
       method: 'POST',
+      headers: { 'x-demo-role': 'owner' },
       body: JSON.stringify({ action: 'confirm' }),
     })
     assert.equal((confirmed.body.money as { state: string }).state, 'partial')
@@ -220,6 +221,15 @@ test('payment flows stay inside the demo', async () => {
       body: JSON.stringify({ method: 'apple_pay', outcome: 'succeeded', tip: 0, number: '4242424242424242' }),
     })
     assert.equal(ivy.status, 400)
+
+    const signed = await j(`${base}/api/pay/demo-ivy/sign`, {
+      method: 'POST',
+      body: JSON.stringify({
+        signatureName: 'Ivy Chen',
+        signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      }),
+    })
+    assert.equal(signed.status, 200)
 
     const paid = await j(`${base}/api/pay/demo-ivy`, {
       method: 'POST',

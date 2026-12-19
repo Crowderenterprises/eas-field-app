@@ -231,6 +231,7 @@ export function Receipt({
   lines,
   amount,
   tip,
+  surcharge = 0,
   method,
   when,
   reference,
@@ -240,6 +241,7 @@ export function Receipt({
   lines: { name: string; price: number }[]
   amount: number
   tip: number
+  surcharge?: number
   method: string
   when: string
   reference: string
@@ -257,8 +259,9 @@ export function Receipt({
         </div>
       ))}
       <div className="between"><span>Job amount</span><span className="money">${amount.toFixed(2)}</span></div>
+      {surcharge > 0 && <div className="between"><span>Card surcharge</span><span className="money">${surcharge.toFixed(2)}</span></div>}
       <div className="between"><span>Tip</span><span className="money">${tip.toFixed(2)}</span></div>
-      <div className="between"><strong>Total</strong><strong className="money">${(amount + tip).toFixed(2)}</strong></div>
+      <div className="between"><strong>Total</strong><strong className="money">${(amount + surcharge + tip).toFixed(2)}</strong></div>
       <p>{method}</p>
       {last4 ? <p>Sample card ending {last4}</p> : null}
       <p className="muted">{when}</p>

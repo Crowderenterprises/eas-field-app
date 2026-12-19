@@ -1,3 +1,4 @@
+import { surchargePercentFromEnv } from '../shared/billing.ts'
 import { BRAND, ZELLE } from '../shared/brand.ts'
 import { addDays, timestampNY, weekRange } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
@@ -188,6 +189,9 @@ function makeJob(input: JobInput): Job {
     customerNotes: input.customerNotes ?? '',
     officeNotes: input.officeNotes ?? '',
     createdAt: timestampNY(input.date, 6, 30),
+    paySignName: '',
+    paySignDataUrl: '',
+    paySignedAt: null,
   }
 }
 
@@ -207,6 +211,8 @@ function paid(
     status: 'succeeded',
     amount,
     tip,
+    surcharge: 0,
+    surchargePercent: 0,
     reference: `TEST-${id.replace('pay_', '').toUpperCase()}`,
     brand: method === 'tap_to_pay' ? 'Visa' : method === 'zelle' ? 'Zelle' : 'Card',
     last4: method === 'tap_to_pay' || method === 'card' ? '4242' : '',
@@ -279,6 +285,8 @@ export function createSeed(today: string): StoreData {
       status: 'pending',
       amount: 129,
       tip: 0,
+      surcharge: 0,
+      surchargePercent: 0,
       reference: 'TEST-ZELLE-BLAKE',
       brand: 'Zelle',
       last4: '',
@@ -331,6 +339,7 @@ export function createSeed(today: string): StoreData {
       zelleMemo: ZELLE.memo,
       reviewUrl: 'https://example.com/express-air-review-test',
       misterBrushSplit: 0.5,
+      cardSurchargePercent: surchargePercentFromEnv(),
     },
     techs: [
       { id: 'tech_marcus', name: 'Marcus Hale', phone: '(404) 555-0191', commissionRate: 0.3, color: '#2F6DB5', active: true },
@@ -404,6 +413,7 @@ export function createSeed(today: string): StoreData {
       { id: 'act_ivy', jobId: 'job_ivy', text: 'Test pay link recorded as a text. Nothing was actually sent.', createdAt: timestampNY(yesterday, 16, 46) },
     ],
     photos: [],
+    invoices: [],
     crmOutbox: [],
     users: [],
     sessions: [],

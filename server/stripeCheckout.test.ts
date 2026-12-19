@@ -6,10 +6,20 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
 import { createApp } from './app.ts'
-import { createStripeTestCheckout, readStripeTestCheckout, stripeKeyKind } from './stripeCheckout.ts'
+import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 
 const testKey = ['sk', 'test', 'not-a-real-secret'].join('_')
 const liveKey = ['sk', 'live', 'not-a-real-secret'].join('_')
+const testPublishable = ['pk', 'test', 'not-a-real-key'].join('_')
+const livePublishable = ['pk', 'live', 'not-a-real-key'].join('_')
+const signBody = JSON.stringify({
+  signatureName: 'Ivy Chen',
+  signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+})
+const ivyLines = [
+  { name: 'Express Air Solutions', amountCents: 17900 },
+  { name: 'Card surcharge', amountCents: 537 },
+]
 
 function listen(file: string) {
   const { app } = createApp(file)
@@ -36,12 +46,16 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(stripeKeyKind(''), 'missing')
     assert.equal(stripeKeyKind(liveKey), 'live')
     assert.equal(stripeKeyKind(testKey), 'test')
+    assert.equal(publishableKeyKind(livePublishable), 'live')
+    assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey }).mode, 'local')
+    assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey, STRIPE_PUBLISHABLE_KEY: testPublishable }).mode, 'stripe_test')
+    assert.equal(stripePlan({ STRIPE_SECRET_KEY: liveKey, STRIPE_PUBLISHABLE_KEY: testPublishable }).mode, 'local')
     let called = false
     const live = await createStripeTestCheckout({
       secret: liveKey,
       token: 'demo-ivy',
       jobId: 'job_ivy',
-      amountCents: 17900,
+      lines: ivyLines,
       successUrl: 'http://127.0.0.1/pay/demo-ivy?checkout=success&session_id={CHECKOUT_SESSION_ID}',
       cancelUrl: 'http://127.0.0.1/pay/demo-ivy?checkout=cancel',
     }, async () => {
@@ -54,7 +68,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       secret: '',
       token: 'demo-ivy',
       jobId: 'job_ivy',
-      amountCents: 17900,
+      lines: ivyLines,
       successUrl: 'http://127.0.0.1/pay/demo-ivy',
       cancelUrl: 'http://127.0.0.1/pay/demo-ivy',
     }, async () => {
@@ -73,7 +87,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       secret: testKey,
       token: 'demo-ivy',
       jobId: 'job_ivy',
-      amountCents: 17900,
+      lines: ivyLines,
       successUrl: 'http://127.0.0.1:9/pay/demo-ivy?checkout=success&session_id={CHECKOUT_SESSION_ID}',
       cancelUrl: 'http://127.0.0.1:9/pay/demo-ivy?checkout=cancel',
     }, async (input, init) => {
@@ -93,6 +107,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(raw.includes('4242'), false)
     const fields = new URLSearchParams(raw)
     assert.equal(fields.get('line_items[0][price_data][unit_amount]'), '17900')
+    assert.equal(fields.get('line_items[1][price_data][product_data][name]'), 'Card surcharge')
+    assert.equal(fields.get('line_items[1][price_data][unit_amount]'), '537')
     assert.equal(fields.get('payment_method_types[0]'), 'card')
     assert.equal(fields.get('metadata[payToken]'), 'demo-ivy')
     assert.match(fields.get('success_url') ?? '', /\{CHECKOUT_SESSION_ID\}/)
@@ -100,7 +116,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       secret: testKey,
       token: 'demo-ivy',
       jobId: 'job_ivy',
-      amountCents: 17900,
+      lines: ivyLines,
       successUrl: 'http://127.0.0.1/pay/demo-ivy',
       cancelUrl: 'http://127.0.0.1/pay/demo-ivy',
     }, async () => new Response(JSON.stringify({
@@ -151,7 +167,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
 
   test('the customer link offers test wallets and Zelle, and Stripe stays off without a test key', async () => {
     const previous = process.env.STRIPE_SECRET_KEY
+    const previousPublishable = process.env.STRIPE_PUBLISHABLE_KEY
     delete process.env.STRIPE_SECRET_KEY
+    delete process.env.STRIPE_PUBLISHABLE_KEY
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-pay-'))
     const file = path.join(dir, 'store.json')
     const { port, close } = await listen(file)
@@ -170,6 +188,18 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.equal((view.body.stripe as { liveCharges: boolean }).liveCharges, false)
       assert.equal((view.body.zelle as { tag: string; name: string }).tag, ZELLE.tag)
       assert.equal((view.body.zelle as { name: string }).name, ZELLE.name)
+      const unsigned = await j(`${base}/api/pay/demo-ivy/checkout`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tip: 0 }),
+      })
+      assert.equal(unsigned.status, 400)
+      const signed = await j(`${base}/api/pay/demo-ivy/sign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: signBody,
+      })
+      assert.equal(signed.status, 200)
       const checkout = await j(`${base}/api/pay/demo-ivy/checkout`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -185,6 +215,15 @@ describe('stripe test checkout', { concurrency: false }, () => {
         body: JSON.stringify({ method: 'zelle', tip: 0, number: '4242424242424242' }),
       })
       assert.equal(zelle.status, 400)
+      const jordanSign = await j(`${base}/api/pay/${token}/sign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          signatureName: 'Jordan Ellis',
+          signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        }),
+      })
+      assert.equal(jordanSign.status, 200)
       const marked = await j(`${base}/api/pay/${token}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -200,6 +239,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.equal(row?.reason, 'not_configured')
       assert.equal(stripeCalled, false)
       process.env.STRIPE_SECRET_KEY = liveKey
+      process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
       const refused = await j(`${base}/api/pay/demo-ivy/checkout`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -211,13 +251,17 @@ describe('stripe test checkout', { concurrency: false }, () => {
       globalThis.fetch = original
       if (previous == null) delete process.env.STRIPE_SECRET_KEY
       else process.env.STRIPE_SECRET_KEY = previous
+      if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
+      else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
       await close()
     }
   })
 
   test('a test key records Stripe checkout without a live charge', async () => {
     const previous = process.env.STRIPE_SECRET_KEY
+    const previousPublishable = process.env.STRIPE_PUBLISHABLE_KEY
     process.env.STRIPE_SECRET_KEY = testKey
+    process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-stripe-'))
     const file = path.join(dir, 'store.json')
     const { port, close } = await listen(file)
@@ -235,7 +279,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
         return new Response(JSON.stringify({
           livemode: false,
           payment_status: 'paid',
-          amount_total: 17900,
+          amount_total: 18437,
           metadata: { payToken: 'demo-ivy' },
           payment_intent: { payment_method: { card: { brand: 'visa', last4: '4242', wallet: null } } },
         }), { status: 200 })
@@ -244,6 +288,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
     }
     try {
       const base = `http://127.0.0.1:${port}`
+      const signed = await j(`${base}/api/pay/demo-ivy/sign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: signBody,
+      })
+      assert.equal(signed.status, 200)
       const started = await j(`${base}/api/pay/demo-ivy/checkout`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -259,10 +309,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.equal(done.status, 200)
       assert.equal((done.body.view as { state: string }).state, 'paid')
       const boot = await j(`${base}/api/bootstrap`)
-      const payments = boot.body.payments as { reference: string; last4: string; method: string }[]
+      const payments = boot.body.payments as { reference: string; last4: string; method: string; amount: number; surcharge: number }[]
       const payment = payments.find((entry) => entry.reference === 'cs_test_ivy')
       assert.equal(payment?.last4, '4242')
       assert.equal(payment?.method, 'card')
+      assert.equal(payment?.amount, 179)
+      assert.equal(payment?.surcharge, 5.37)
       assert.equal(JSON.stringify(boot.body).includes(testKey), false)
       const queue = boot.body.crmOutbox as { reason: string }[]
       assert.ok(queue.some((entry) => entry.reason === 'not_configured'))
@@ -270,6 +322,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
       globalThis.fetch = original
       if (previous == null) delete process.env.STRIPE_SECRET_KEY
       else process.env.STRIPE_SECRET_KEY = previous
+      if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
+      else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
       await close()
     }
   })

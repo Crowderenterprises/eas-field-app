@@ -444,7 +444,13 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .photo-grid img { width: 100%; height: 140px; object-fit: cover; border-radius: 12px; }
 .bubble { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; }
 .bubble.mine { background: var(--mint); }
-.sign-pad { width: 100%; height: 140px; border: 1.5px dashed #1b354b; border-radius: 12px; background: var(--paper); touch-action: none; }
+.sign-pad { width: 100%; height: 140px; border: 1.5px dashed #1b354b; border-radius: 12px; background: #fff; touch-action: none; }
+.sign-image { width: min(100%, 280px); height: auto; background: #fff; border-radius: 8px; }
+.invoice-photos { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.invoice-photos img { width: 100%; height: auto; border-radius: 8px; }
+@media print {
+  .topbar, .tabbar, .btn { display: none !important; }
+}
 .map { width: 100%; height: auto; background: var(--band); border-radius: 16px; border: 1px solid var(--line); }
 .pay-top { background: var(--fill); color: var(--on-fill); padding: 18px 16px 22px; }
 .pay-top .contact-line { color: rgba(255, 255, 255, 0.8); }

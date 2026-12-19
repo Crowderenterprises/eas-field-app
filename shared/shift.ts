@@ -39,6 +39,11 @@ export function shiftStore(data: StoreData, todayISO: string): boolean {
   }
   for (const item of data.activity) item.createdAt = moveTs(item.createdAt, delta) as string
   for (const photo of data.photos) photo.createdAt = moveTs(photo.createdAt, delta) as string
+  for (const job of data.jobs) job.paySignedAt = moveTs(job.paySignedAt, delta)
+  for (const invoice of data.invoices ?? []) {
+    invoice.createdAt = moveTs(invoice.createdAt, delta) as string
+    invoice.signedAt = moveTs(invoice.signedAt, delta)
+  }
   data.anchorDate = todayISO
   return true
 }

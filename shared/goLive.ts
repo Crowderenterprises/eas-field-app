@@ -17,8 +17,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'The customer pay link takes a test card. A number starting with 4242 succeeds and 4000 declines. The full card number is not stored. A Stripe test secret switches this button to Stripe test Checkout.',
-    needs: 'Add STRIPE_SECRET_KEY with a test key (sk_test_) when a Stripe test account is ready. A live key (sk_live_) is refused. Live charges stay off.',
+    now: 'The customer signs, then the pay link shows the job amount, the card surcharge, and the total before a test card is recorded. A number starting with 4242 succeeds and 4000 declines. The full card number is not stored.',
+    needs: 'Add STRIPE_SECRET_KEY (sk_test_) and STRIPE_PUBLISHABLE_KEY (pk_test_) when a Stripe test account is ready. Add STRIPE_WEBHOOK_SECRET for POST /api/stripe/webhook. Live keys are refused. Live charges stay off.',
   },
   {
     id: 'apple_pay',
@@ -44,8 +44,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'A worker can copy or open a link. The customer page offers card, Apple Pay, Google Pay, and Zelle. Nothing is texted or emailed.',
-    needs: 'Stripe test Checkout replaces the card and wallet test buttons when STRIPE_SECRET_KEY is an sk_test_ key. Zelle stays on the page either way. Mister Brush jobs are never marked sent.',
+    now: 'A worker can copy or open a link. The customer signs first. Card, Apple Pay, and Google Pay show the surcharge before confirm. Zelle has no surcharge. Nothing is texted or emailed.',
+    needs: 'Stripe test Checkout replaces the card and wallet test buttons when both test keys are set. The surcharge is its own Checkout line. Zelle stays on the page either way. Mister Brush jobs are never marked sent.',
   },
   {
     id: 'zelle',
@@ -53,8 +53,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'The screen shows the business QR, payee CROWDER AIR SOLUTIONS LLC, and tag expressairsolutions. The payment stays pending until the office confirms the deposit.',
-    needs: 'No payment account to connect. The office still matches each deposit in the bank. There is no Cash App and no checks.',
+    now: 'The screen shows the business QR, payee CROWDER AIR SOLUTIONS LLC, and tag expressairsolutions. There is no card surcharge. The payment stays pending until the office confirms the deposit, and the invoice is created then.',
+    needs: 'No payment account to connect. Only the office confirms each deposit in the bank. There is no Cash App and no checks.',
   },
   {
     id: 'tap_to_pay',
