@@ -95,6 +95,10 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       assert.equal(invoice.body.total, 194.37)
       assert.equal(invoice.body.signatureName, 'Ivy Chen')
       assert.match(String(invoice.body.signatureDataUrl), /^data:image\//)
+      const photos = invoice.body.photos as { jobId?: string; dataUrl: string; label: string }[]
+      assert.equal(photos.length, 1)
+      assert.equal(photos[0]?.label, 'After')
+      assert.match(photos[0]?.dataUrl ?? '', /^data:image\/jpeg;base64,/)
       assert.match(String(invoice.body.preview), /Would be texted and emailed to the customer/)
       assert.equal(invoice.body.phone, '(470) 470-4078')
       assert.equal(invoice.body.email, 'support@expressairsolutions.com')

@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { surchargePercentFromEnv } from '../shared/billing.ts'
 import { BRAND, ZELLE } from '../shared/brand.ts'
 import { addDays, timestampNY, weekRange } from '../shared/format.ts'
@@ -14,6 +17,8 @@ import type {
   Payment,
   StoreData,
 } from '../shared/types.ts'
+
+const IVY_AFTER_PHOTO = `data:image/jpeg;base64,${readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'sample-ivy-after.jpg')).toString('base64')}`
 
 const SIGNATURE =
   'data:image/svg+xml,' +
@@ -412,7 +417,16 @@ export function createSeed(today: string): StoreData {
       { id: 'act_blake', jobId: 'job_blake', text: 'Zelle marked pending. The office still needs to check the bank.', createdAt: timestampNY(yesterday, 10, 40) },
       { id: 'act_ivy', jobId: 'job_ivy', text: 'Test pay link recorded as a text. Nothing was actually sent.', createdAt: timestampNY(yesterday, 16, 46) },
     ],
-    photos: [],
+    photos: [
+      {
+        id: 'photo_ivy_after',
+        jobId: 'job_ivy',
+        kind: 'after',
+        label: 'After',
+        dataUrl: IVY_AFTER_PHOTO,
+        createdAt: timestampNY(yesterday, 16, 20),
+      },
+    ],
     invoices: [],
     crmOutbox: [],
     users: [],
