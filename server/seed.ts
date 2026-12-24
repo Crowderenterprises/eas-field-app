@@ -429,6 +429,8 @@ export function createSeed(today: string): StoreData {
     ],
     invoices: [],
     crmOutbox: [],
+    auditLog: [],
+    calendarOutbox: [],
     users: [],
     sessions: [],
   }

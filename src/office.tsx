@@ -5,6 +5,7 @@ import { addDays, formatDay, formatTime, money, weekdayShort, weekRange } from '
 import { dashboard, jobMoney, jobPrice, openShift, settlementReport, techStatement } from '../shared/selectors.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
+import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { PayChip, StatusChip, usePage } from './ui.tsx'
@@ -374,6 +375,7 @@ export function TeamPage() {
 export function OfficeMoney() {
   usePage('Money')
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const pending = data.payments.filter((payment) => payment.status === 'pending')
   const openJobs = data.jobs.filter((job) => {
@@ -385,7 +387,7 @@ export function OfficeMoney() {
       <h1>Money</h1>
       <p className="muted">{PAYMENT_POLICY}</p>
       <h2>Zelle waiting on the bank</h2>
-      <p className="muted">Only the office confirms a Zelle deposit. The invoice is created after that confirmation.</p>
+      <p className="muted">Only the owner confirms a Zelle deposit. The invoice is created after that confirmation.</p>
       {pending.length === 0 && <p className="muted">No Zelle payments are waiting.</p>}
       {pending.map((payment) => {
         const job = data.jobs.find((item) => item.id === payment.jobId)
@@ -395,7 +397,7 @@ export function OfficeMoney() {
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(payment.amount + payment.tip)}</span></div>
             <p className="muted">{payment.reference}</p>
             <div className="btn-row">
-              <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>
+              {session?.role === 'owner' && <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>}
               <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'clear' }))}>Not received</button>
             </div>
           </article>
@@ -481,6 +483,7 @@ export function CatalogScreen() {
 export function SettingsPage() {
   usePage('Settings')
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const [settings, setSettings] = useState(data.settings)
   const [confirm, setConfirm] = useState(false)
@@ -531,6 +534,11 @@ export function SettingsPage() {
         <p><strong>Google Calendar.</strong> Jobs stay in this app until a calendar adapter is turned on.</p>
         <p><strong>Stripe.</strong> Tap to Pay is a practice flow. A later native app can use Stripe Terminal. Pay links can later be real HighLevel invoice links.</p>
         <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
+        <Link className="btn secondary" to="/office/crm">CRM dry-run</Link>
+        <Link className="btn secondary" to="/office/calendar">Calendar dry-run</Link>
+        <Link className="btn secondary" to="/office/users">Logins</Link>
+        {session?.role === 'owner' && <Link className="btn secondary" to="/office/audit">Audit log</Link>}
+        {session?.role === 'owner' && <Link className="btn secondary" to="/office/export">Export CSV</Link>}
       </section>
       <section className="card stack">
         <h2>Appearance</h2>

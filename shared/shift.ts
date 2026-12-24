@@ -44,6 +44,11 @@ export function shiftStore(data: StoreData, todayISO: string): boolean {
     invoice.createdAt = moveTs(invoice.createdAt, delta) as string
     invoice.signedAt = moveTs(invoice.signedAt, delta)
   }
+  for (const entry of data.auditLog ?? []) entry.at = moveTs(entry.at, delta) as string
+  for (const entry of data.calendarOutbox ?? []) {
+    entry.date = addDays(entry.date, delta)
+    entry.createdAt = moveTs(entry.createdAt, delta) as string
+  }
   data.anchorDate = todayISO
   return true
 }

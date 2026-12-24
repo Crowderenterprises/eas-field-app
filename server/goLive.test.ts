@@ -40,15 +40,26 @@ async function j(url: string, init?: RequestInit) {
 
 function memoryDb() {
   let document: StoreData | null = null
+  let version = 0
+  const migrations = new Set<string>()
   const sql: string[] = []
   const db: Db = {
     async query(statement, params) {
       sql.push(statement)
-      if (statement.includes('SELECT')) {
-        return { rows: document ? [{ document }] : [], rowCount: document ? 1 : 0 }
+      if (statement.includes('FROM schema_migrations')) {
+        const id = String(params?.[0] ?? '')
+        return { rows: migrations.has(id) ? [{ id }] : [], rowCount: migrations.has(id) ? 1 : 0 }
       }
-      if (statement.includes('INSERT')) {
+      if (statement.includes('INSERT INTO schema_migrations')) {
+        migrations.add(String(params?.[0] ?? ''))
+        return { rows: [], rowCount: 1 }
+      }
+      if (statement.includes('FROM app_document')) {
+        return { rows: document ? [{ document, version }] : [], rowCount: document ? 1 : 0 }
+      }
+      if (statement.includes('INSERT INTO app_document')) {
         document = JSON.parse(String(params?.[1])) as StoreData
+        version += 1
         return { rows: [], rowCount: 1 }
       }
       return { rows: [], rowCount: 0 }
@@ -402,6 +413,7 @@ describe('go-live preparation', { concurrency: false }, () => {
     }
     const db = await openDatabase(url)
     await db.query('DROP TABLE IF EXISTS app_document')
+    await db.query('DROP TABLE IF EXISTS schema_migrations')
     await db.end()
     const previous = process.env.DATABASE_URL
     process.env.DATABASE_URL = url

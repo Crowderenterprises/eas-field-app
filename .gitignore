@@ -5,4 +5,5 @@ data/*.tmp
 .env
 .env.*
 *.log
+backups/
 .DS_Store

@@ -4,9 +4,14 @@ import type { Request } from 'express'
 import type { StoreData } from '../shared/types.ts'
 
 export type Viewer = {
-  role: 'owner' | 'technician'
+  role: 'owner' | 'office' | 'technician'
   techId: string | null
   name: string
+  userId?: string
+}
+
+export function isOfficeRole(role: string | null | undefined) {
+  return role === 'owner' || role === 'office'
 }
 
 export class AccessError extends Error {
@@ -116,11 +121,11 @@ export async function verifyAccessToken(
   if (!audiences.includes(plan.audience)) throw new AccessError(401, 'Sign-in token is for a different app.')
   const expires = Number(claims.exp)
   if (!Number.isFinite(expires) || expires * 1000 <= Date.now()) throw new AccessError(401, 'Sign-in token has expired.')
-  const role = claims.role === 'owner' ? 'owner' : claims.role === 'technician' ? 'technician' : null
-  if (!role) throw new AccessError(401, 'Sign-in token needs a role of owner or technician.')
+  const role = claims.role === 'owner' ? 'owner' : claims.role === 'office' ? 'office' : claims.role === 'technician' ? 'technician' : null
+  if (!role) throw new AccessError(401, 'Sign-in token needs a role of owner, office, or technician.')
   const techId = typeof claims.techId === 'string' && claims.techId ? claims.techId : null
   if (role === 'technician' && !techId) throw new AccessError(401, 'A technician sign-in needs a techId.')
-  const name = typeof claims.name === 'string' && claims.name ? claims.name : role === 'owner' ? 'Office' : 'Technician'
+  const name = typeof claims.name === 'string' && claims.name ? claims.name : role === 'technician' ? 'Technician' : 'Office'
   return { role, techId, name }
 }
 
@@ -136,30 +141,42 @@ async function readKeys(url: string, fetchImpl: typeof fetch): Promise<Jwk[]> {
 
 export function officeOnly() {
   const viewer = currentViewer()
-  if (viewer && viewer.role !== 'owner') throw new AccessError(403, 'The office handles that.')
+  if (viewer && !isOfficeRole(viewer.role)) throw new AccessError(403, 'The office handles that.')
+}
+
+export function ownerOnly() {
+  const viewer = currentViewer()
+  if (viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can open that.')
 }
 
 export function ownJob(data: StoreData, jobId: string) {
   const viewer = currentViewer()
-  if (!viewer || viewer.role === 'owner') return
+  if (!viewer || isOfficeRole(viewer.role)) return
   const job = data.jobs.find((entry) => entry.id === jobId)
   if (job && job.techId !== viewer.techId) throw new AccessError(403, 'That job is assigned to someone else.')
 }
 
 export function ownTech(techId: string) {
   const viewer = currentViewer()
-  if (!viewer || viewer.role === 'owner') return
+  if (!viewer || isOfficeRole(viewer.role)) return
   if (viewer.techId !== techId) throw new AccessError(403, 'That time record belongs to someone else.')
 }
 
 export function ownEstimate(techId: string | null) {
   const viewer = currentViewer()
-  if (!viewer || viewer.role === 'owner') return
+  if (!viewer || isOfficeRole(viewer.role)) return
   if (techId !== viewer.techId) throw new AccessError(403, 'That estimate belongs to someone else.')
 }
 
 export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
-  if (viewer.role === 'owner') return { ...data, users: [], sessions: [] }
+  if (isOfficeRole(viewer.role)) {
+    return {
+      ...data,
+      users: [],
+      sessions: [],
+      auditLog: viewer.role === 'owner' ? (data.auditLog ?? []) : [],
+    }
+  }
   const jobs = data.jobs.filter((job) => job.techId === viewer.techId)
   const jobIds = new Set(jobs.map((job) => job.id))
   const estimates = data.estimates.filter((estimate) => estimate.techId === viewer.techId)
@@ -185,6 +202,8 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
+    auditLog: [],
+    calendarOutbox: (data.calendarOutbox ?? []).filter((entry) => jobIds.has(entry.jobId)),
     users: [],
     sessions: [],
   }

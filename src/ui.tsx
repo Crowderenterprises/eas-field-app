@@ -162,7 +162,7 @@ export function WhoButton() {
   const { data } = useData()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
-  const label = session?.role === 'owner' ? 'Office' : session?.name.split(' ')[0] ?? 'Switch'
+  const label = session?.role === 'technician' ? (session.name.split(' ')[0] ?? 'Switch') : 'Office'
 
   function pick(next: Session, to: string) {
     setSession(next)

@@ -19,16 +19,19 @@ import type {
   PayMethod,
   Payment,
   AppUser,
+  AuditEntry,
   Role,
   Settings,
   StoreData,
 } from '../shared/types.ts'
-import { AccessError, authPlan, currentViewer, officeOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, officeOnly, ownerOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
-import { hashPassword, hashToken, newSessionToken, passwordMatches } from './passwords.ts'
+import { crmDryRun } from './crmDryRun.ts'
+import { invoicesCsv, jobsCsv, paymentsCsv } from './exportCsv.ts'
+import { hashPassword, hashToken, newSessionToken, passwordMatches, passwordNeedsRehash } from './passwords.ts'
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
-import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
+import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 
 export class HttpError extends Error {
@@ -166,6 +169,14 @@ function ensureCollections(data: StoreData): boolean {
     data.sessions = []
     changed = true
   }
+  if (!Array.isArray(data.auditLog)) {
+    data.auditLog = []
+    changed = true
+  }
+  if (!Array.isArray(data.calendarOutbox)) {
+    data.calendarOutbox = []
+    changed = true
+  }
   if (!Array.isArray(data.invoices)) {
     data.invoices = []
     changed = true
@@ -193,7 +204,44 @@ function ensureCollections(data: StoreData): boolean {
 }
 
 function withoutSecrets(data: StoreData): StoreData {
-  return { ...data, users: [], sessions: [] }
+  const viewer = currentViewer()
+  return {
+    ...data,
+    users: [],
+    sessions: [],
+    auditLog: !viewer || viewer.role === 'owner' ? (data.auditLog ?? []) : [],
+  }
+}
+
+function audit(data: StoreData, action: AuditEntry['action'], detail: string) {
+  if (!Array.isArray(data.auditLog)) data.auditLog = []
+  const viewer = currentViewer()
+  data.auditLog.push({
+    id: uid('aud'),
+    at: new Date().toISOString(),
+    actor: viewer?.name ?? 'Sample demo',
+    role: viewer?.role ?? 'demo',
+    action,
+    detail,
+  })
+}
+
+async function noteCalendar(data: StoreData, job: { id: string; date: string; start: string; end: string; customerId: string }, action: 'create' | 'update') {
+  const customer = data.customers.find((entry) => entry.id === job.customerId)
+  const title = customer?.name ?? 'Job'
+  await googleCalendar.upsertJobEvent({ jobId: job.id, title, date: job.date, start: job.start, end: job.end })
+  if (!Array.isArray(data.calendarOutbox)) data.calendarOutbox = []
+  data.calendarOutbox.push({
+    id: uid('cal'),
+    jobId: job.id,
+    action,
+    title,
+    date: job.date,
+    start: job.start,
+    end: job.end,
+    mode: 'dry_run',
+    createdAt: new Date().toISOString(),
+  })
 }
 
 export class Store {
@@ -275,6 +323,17 @@ export class Store {
 
   private async update<T>(fn: (data: StoreData) => T | Promise<T>): Promise<T> {
     const task = this.queue.then(async () => {
+      if (this.backend === 'postgres') {
+        if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+        return withLockedDocument(this.db, async (loaded) => {
+          const data = loaded ?? this.data
+          ensureCollections(data)
+          shiftStore(data, nyDateISO())
+          const result = await fn(data)
+          this.data = data
+          return { data, result }
+        })
+      }
       shiftStore(this.data, nyDateISO())
       const result = await fn(this.data)
       await this.persist(this.data)
@@ -289,6 +348,13 @@ export class Store {
 
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
     const task = this.queue.then(async () => {
+      if (this.backend === 'postgres' && this.db) {
+        const loaded = await readAppDocument(this.db)
+        if (loaded) {
+          ensureCollections(loaded)
+          this.data = loaded
+        }
+      }
       if (shiftStore(this.data, nyDateISO())) await this.persist(this.data)
       return fn(this.data)
     })
@@ -313,12 +379,13 @@ export class Store {
 
   reset() {
     officeOnly()
-    return this.update(() => {
-      const users = this.data.users ?? []
-      const sessions = this.data.sessions ?? []
-      this.data = createSeed(nyDateISO())
-      this.data.users = users
-      this.data.sessions = sessions
+    return this.update((data) => {
+      const users = data.users ?? []
+      const sessions = data.sessions ?? []
+      const seeded = createSeed(nyDateISO())
+      for (const key of Object.keys(data)) delete (data as Record<string, unknown>)[key]
+      Object.assign(data, seeded, { users, sessions })
+      this.data = data
       return { ok: true as const }
     })
   }
@@ -352,6 +419,7 @@ export class Store {
   }
 
   async saveCatalog(input: Partial<CatalogItem> & { id?: string }) {
+    officeOnly()
     const name = text(input.name, 80)
     if (!name) throw new HttpError(400, 'Service name is required.')
     const price = amountOf(input.price ?? 0, 'Price')
@@ -365,9 +433,11 @@ export class Store {
         item.name = name
         item.category = text(input.category, 40) || item.category
         item.description = text(input.description, 180)
+        const previous = item.price
         item.price = price
         item.checklist = checklist
         if (typeof input.active === 'boolean') item.active = input.active
+        if (previous !== price) audit(data, 'price_change', `Catalog price for ${item.name} changed from $${previous.toFixed(2)} to $${price.toFixed(2)}.`)
         return clone(item)
       }
       const item: CatalogItem = {
@@ -424,7 +494,11 @@ export class Store {
         if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
           throw new HttpError(400, 'Card surcharge needs to be between 0% and 100%.')
         }
-        data.settings.cardSurchargePercent = clampSurchargePercent(percent)
+        const next = clampSurchargePercent(percent)
+        if (next !== data.settings.cardSurchargePercent) {
+          audit(data, 'price_change', `Card surcharge changed from ${data.settings.cardSurchargePercent}% to ${next}%.`)
+        }
+        data.settings.cardSurchargePercent = next
       }
       return clone(data.settings)
     })
@@ -504,8 +578,8 @@ export class Store {
       data.jobs.push(job)
       const customer = data.customers.find((c) => c.id === job.customerId)
       await highlevel.pushContact({ name: customer?.name ?? '', phone: customer?.phone ?? '' })
-      await googleCalendar.upsertJobEvent({ jobId: job.id, title: customer?.name ?? 'Job', date: job.date })
-      data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created in the demo. Calendar is not connected.', createdAt: new Date().toISOString() })
+      await noteCalendar(data, job, 'create')
+      data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created in the demo. Calendar stayed in dry-run. Nothing was written to Google.', createdAt: new Date().toISOString() })
       return clone(job)
     })
   }
@@ -515,9 +589,13 @@ export class Store {
     return this.update(async (data) => {
       const index = data.jobs.findIndex((job) => job.id === id)
       if (index < 0) throw new HttpError(404, 'Job not found.')
-      const job = this.jobFrom(data, input, data.jobs[index])
+      const before = data.jobs[index]
+      const previousPrice = before.lines.reduce((sum, line) => sum + line.price, 0)
+      const job = this.jobFrom(data, input, before)
       data.jobs[index] = job
-      await googleCalendar.upsertJobEvent({ jobId: job.id, title: job.id, date: job.date })
+      const nextPrice = job.lines.reduce((sum, line) => sum + line.price, 0)
+      if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from $${previousPrice.toFixed(2)} to $${nextPrice.toFixed(2)}.`)
+      await noteCalendar(data, job, 'update')
       return clone(job)
     })
   }
@@ -618,7 +696,10 @@ export class Store {
         confirmedAt: null,
       }
       data.payments.push(payment)
-      if (outcome === 'succeeded') issueInvoice(data, payment)
+      if (outcome === 'succeeded') {
+        issueInvoice(data, payment)
+        audit(data, 'payment', `Tap to Pay test payment ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
+      }
       data.activity.push({
         id: uid('act'),
         jobId: id,
@@ -663,6 +744,7 @@ export class Store {
         confirmedAt: null,
       }
       data.payments.push(payment)
+      audit(data, 'payment', `Zelle ${payment.reference} marked pending for $${payment.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: id,
@@ -680,7 +762,8 @@ export class Store {
   }
 
   async resolvePayment(paymentId: string, action: 'confirm' | 'clear') {
-    officeOnly()
+    if (action === 'confirm') ownerOnly()
+    else officeOnly()
     return this.update(async (data) => {
       const payment = must(data.payments.find((entry) => entry.id === paymentId), 'Payment not found.')
       if (payment.status !== 'pending') throw new HttpError(400, 'That payment is not waiting on the bank.')
@@ -695,6 +778,7 @@ export class Store {
         })
         const job = data.jobs.find((entry) => entry.id === payment.jobId)
         issueInvoice(data, payment)
+        audit(data, 'zelle_confirm', `Zelle ${payment.reference} confirmed for $${payment.amount.toFixed(2)}.`)
         await queueCrm(data, {
           kind: 'payment_recorded',
           jobId: payment.jobId,
@@ -870,6 +954,7 @@ export class Store {
       }
       data.payments.push(payment)
       issueInvoice(data, payment)
+      audit(data, 'payment', `Pay link test payment ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
       data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer paid on the TEST pay page. No live charge was made.', createdAt: new Date().toISOString() })
       await queueCrm(data, {
         kind: 'payment_recorded',
@@ -905,6 +990,7 @@ export class Store {
         confirmedAt: null,
       }
       data.payments.push(payment)
+      audit(data, 'payment', `Zelle ${payment.reference} marked pending from the pay link for $${payment.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
@@ -1065,6 +1151,7 @@ export class Store {
       }
       data.payments.push(payment)
       issueInvoice(data, payment)
+      audit(data, 'payment', `Stripe test checkout ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
@@ -1319,7 +1406,7 @@ export class Store {
       const session = data.sessions.find((entry) => entry.tokenHash === tokenHash && entry.expiresAt > new Date().toISOString())
       const user = session ? data.users.find((entry) => entry.id === session.userId && entry.active) : undefined
       if (!user) return null
-      return { role: user.role, techId: user.techId, name: user.name }
+      return { role: user.role, techId: user.techId, name: user.name, userId: user.id }
     })
   }
 
@@ -1332,13 +1419,18 @@ export class Store {
       if (!user || !passwordMatches(password, user.passwordSalt, user.passwordHash)) {
         throw new AccessError(401, data.users.length === 0 ? 'The office login is not set up yet.' : 'That username or password is not right.')
       }
+      if (passwordNeedsRehash(user.passwordHash)) {
+        const next = hashPassword(password)
+        user.passwordHash = next.passwordHash
+        user.passwordSalt = next.passwordSalt
+      }
       const { token, tokenHash } = newSessionToken()
       data.sessions.push({
         id: uid('sess'),
         userId: user.id,
         tokenHash,
         createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
       })
       return { token, viewer: { role: user.role, techId: user.techId ?? '', name: user.name } }
     })
@@ -1353,7 +1445,9 @@ export class Store {
     if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new HttpError(400, 'Username needs 3 to 40 letters or numbers.')
     if (password.length < 8 || password.length > 200) throw new HttpError(400, 'Password needs at least 8 characters.')
     if (!name) throw new HttpError(400, 'Name is required.')
-    const role: Role = input.role === 'owner' ? 'owner' : 'technician'
+    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : 'technician'
+    const viewer = currentViewer()
+    if (role === 'owner' && viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can add another owner.')
     const techId = role === 'technician' ? text(input.techId, 40) : null
     if (role === 'technician' && !techId) throw new HttpError(400, 'Pick the technician this login belongs to.')
     const { passwordSalt, passwordHash } = hashPassword(password)
@@ -1371,7 +1465,63 @@ export class Store {
         active: true,
       }
       data.users.push(account)
+      audit(data, 'user_change', `Login ${username} added as ${role}.`)
       return { id: account.id, username, name, role, techId }
     })
+  }
+
+  listAccounts() {
+    officeOnly()
+    return this.read((data) => data.users.map((user) => ({
+      id: user.id,
+      username: user.username,
+      name: user.name,
+      role: user.role,
+      techId: user.techId,
+      active: user.active,
+    })))
+  }
+
+  async disableAccount(id: string) {
+    if (authPlan().mode !== 'local') throw new AccessError(503, 'Sign-in is not turned on.')
+    officeOnly()
+    return this.update((data) => {
+      const user = must(data.users.find((entry) => entry.id === id), 'Login not found.')
+      const viewer = currentViewer()
+      if (viewer?.userId && viewer.userId === user.id) throw new HttpError(400, 'You cannot disable your own login.')
+      if (user.role === 'owner' && viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can disable an owner login.')
+      if (user.role === 'owner' && data.users.filter((entry) => entry.role === 'owner' && entry.active).length < 2) {
+        throw new HttpError(400, 'Keep at least one owner login.')
+      }
+      user.active = false
+      data.sessions = data.sessions.filter((session) => session.userId !== user.id)
+      audit(data, 'user_change', `Login ${user.username} disabled.`)
+      return { id: user.id, username: user.username, active: false }
+    })
+  }
+
+  auditLog() {
+    ownerOnly()
+    return this.read((data) => clone(data.auditLog ?? []))
+  }
+
+  exportCsv(kind: string) {
+    ownerOnly()
+    return this.read((data) => {
+      if (kind === 'jobs') return jobsCsv(data)
+      if (kind === 'invoices') return invoicesCsv(data)
+      if (kind === 'payments') return paymentsCsv(data)
+      throw new HttpError(400, 'Export jobs, invoices, or payments.')
+    })
+  }
+
+  crmPreview() {
+    officeOnly()
+    return this.read((data) => crmDryRun(data))
+  }
+
+  calendarPreview() {
+    officeOnly()
+    return this.read((data) => clone(data.calendarOutbox ?? []))
   }
 }

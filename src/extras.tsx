@@ -215,7 +215,7 @@ export function MorePage() {
     <div className="pad stack">
       <section className="card stack">
         <strong>{session?.name}</strong>
-        <p className="muted">{session?.role === 'owner' ? 'Office' : 'Technician'}</p>
+        <p className="muted">{session?.role === 'technician' ? 'Technician' : session?.role === 'office' ? 'Office' : 'Owner'}</p>
         <p>{data.settings.collectOnSite ? 'On-site payment is on.' : 'Invoice link is the first payment step.'}</p>
         <p className="small">{PAYMENT_POLICY}</p>
       </section>
@@ -225,7 +225,7 @@ export function MorePage() {
       </section>
       <Link className="card" to="/money">My money</Link>
       <Link className="card" to="/prices">Price list</Link>
-      {session?.role === 'owner' && <Link className="card" to="/office">Open the office board</Link>}
+      {session?.role !== 'technician' && <Link className="card" to="/office">Open the office board</Link>}
       <ContactLine />
     </div>
   )
@@ -466,9 +466,9 @@ export function Welcome() {
     setError('')
     try {
       const result = await post<{ token: string; viewer: { role: string; techId: string; name: string } }>('/api/auth/login', { username, password })
-      const role = result.viewer.role === 'owner' ? 'owner' : 'technician'
+      const role = result.viewer.role === 'owner' || result.viewer.role === 'office' ? result.viewer.role : 'technician'
       setSession({ role, techId: result.viewer.techId ?? '', name: result.viewer.name, token: result.token })
-      navigate(role === 'owner' ? '/office' : '/today')
+      navigate(role === 'technician' ? '/today' : '/office')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign in.')
       setPending(false)

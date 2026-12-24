@@ -46,7 +46,7 @@ export function JobsHome({ mode }: { mode: 'today' | 'upcoming' | 'past' }) {
           <p className="muted">{shift ? `Since ${formatTimeLabel(shift.inAt)}` : 'Tap to clock in for the day.'}</p>
         </Link>
       )}
-      {session?.role === 'owner' && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
+      {session?.role !== 'technician' && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
       {jobs.length === 0 && (
         <div className="card">
           <h2>{mode === 'today' ? 'Nothing on the list today.' : mode === 'upcoming' ? 'No upcoming jobs.' : 'No past jobs yet.'}</h2>
@@ -195,7 +195,7 @@ export function JobDetail() {
           <Link className="link-row" to={`/jobs/${job.id}/review`}>Ask for a review</Link>
         )}
         {customer && <Link className="link-row" to={`/customers/${customer.id}`}>Customer history</Link>}
-        {session?.role === 'owner' && <Link className="link-row" to={`/office/jobs/${job.id}`}>Office editor</Link>}
+        {session?.role !== 'technician' && <Link className="link-row" to={`/office/jobs/${job.id}`}>Office editor</Link>}
       </section>
       {(job.customerNotes || job.officeNotes) && (
         <section className="card stack">

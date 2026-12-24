@@ -6,6 +6,7 @@ import { AccessError, authPlan, bearerToken, rejectPassword, runAs, verifyAccess
 import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
+import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
 import { HttpError, Store } from './store.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -117,11 +118,50 @@ export function createApp(dataFile: string, existing?: Store) {
   app.post('/api/auth/login', asyncRoute(async (req, res) => {
     const username = String(req.body?.username ?? '')
     const password = String(req.body?.password ?? '')
-    res.json(await store.login(username, password))
+    const key = loginKey(req.ip || 'unknown', username)
+    if (loginBlocked(key)) {
+      res.status(429).json({ error: 'Too many sign-in tries. Wait 15 minutes and try again.' })
+      return
+    }
+    try {
+      const result = await store.login(username, password)
+      clearLoginFailures(key)
+      res.json(result)
+    } catch (error) {
+      if (error instanceof AccessError && error.status === 401) noteLoginFailure(key)
+      throw error
+    }
   }))
 
   app.post('/api/auth/accounts', asyncRoute(async (req, res) => {
     res.json(await store.createAccount(req.body ?? {}))
+  }))
+
+  app.get('/api/auth/accounts', asyncRoute(async (_req, res) => {
+    res.json(await store.listAccounts())
+  }))
+
+  app.post('/api/auth/accounts/:id/disable', asyncRoute(async (req, res) => {
+    res.json(await store.disableAccount(req.params.id))
+  }))
+
+  app.get('/api/audit', asyncRoute(async (_req, res) => {
+    res.json(await store.auditLog())
+  }))
+
+  app.get('/api/export/:kind', asyncRoute(async (req, res) => {
+    const csv = await store.exportCsv(req.params.kind.replace(/\.csv$/, ''))
+    res.setHeader('content-type', 'text/csv; charset=utf-8')
+    res.setHeader('content-disposition', `attachment; filename="${req.params.kind.replace(/\.csv$/, '')}.csv"`)
+    res.send(csv)
+  }))
+
+  app.get('/api/crm/dry-run', asyncRoute(async (_req, res) => {
+    res.json(await store.crmPreview())
+  }))
+
+  app.get('/api/calendar/dry-run', asyncRoute(async (_req, res) => {
+    res.json(await store.calendarPreview())
   }))
 
   app.get('/api/integrations', (_req, res) => {

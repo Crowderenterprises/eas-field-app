@@ -1,4 +1,4 @@
-export type Role = 'owner' | 'technician'
+export type Role = 'owner' | 'office' | 'technician'
 
 export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
 
@@ -234,6 +234,27 @@ export type AuthSession = {
   expiresAt: string
 }
 
+export type AuditEntry = {
+  id: string
+  at: string
+  actor: string
+  role: string
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change'
+  detail: string
+}
+
+export type CalendarDryRun = {
+  id: string
+  jobId: string
+  action: 'create' | 'update'
+  title: string
+  date: string
+  start: string
+  end: string
+  mode: 'dry_run' | 'sent'
+  createdAt: string
+}
+
 export type StoreData = {
   anchorDate: string
   settings: Settings
@@ -253,6 +274,8 @@ export type StoreData = {
   photos: Photo[]
   invoices: Invoice[]
   crmOutbox: CrmEvent[]
+  auditLog: AuditEntry[]
+  calendarOutbox: CalendarDryRun[]
   users: AppUser[]
   sessions: AuthSession[]
 }
