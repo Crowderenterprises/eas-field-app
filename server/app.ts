@@ -186,6 +186,14 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.auditLog())
   }))
 
+  app.get('/api/tap-test', asyncRoute(async (_req, res) => {
+    res.json(await store.tapTestState())
+  }))
+
+  app.post('/api/tap-test', asyncRoute(async (req, res) => {
+    res.json(await store.recordTapTest(String(req.body?.optionId ?? ''), String(req.body?.actor ?? '')))
+  }))
+
   app.get('/api/export/:kind', asyncRoute(async (req, res) => {
     const csv = await store.exportCsv(req.params.kind.replace(/\.csv$/, ''))
     res.setHeader('content-type', 'text/csv; charset=utf-8')

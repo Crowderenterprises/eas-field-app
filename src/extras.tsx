@@ -9,6 +9,7 @@ import type { CatalogItem, Job } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
+import { takeTapTestReturn } from './tapTest.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { ContactLine, Logo, PayChip, usePage } from './ui.tsx'
@@ -524,7 +525,7 @@ export function Welcome() {
       const result = await post<{ token: string; viewer: { role: string; techId: string; name: string } }>('/api/auth/login', { username, password })
       const role = result.viewer.role === 'owner' || result.viewer.role === 'office' ? result.viewer.role : 'technician'
       setSession({ role, techId: result.viewer.techId ?? '', name: result.viewer.name, token: result.token })
-      navigate(role === 'technician' ? '/today' : '/office')
+      navigate(takeTapTestReturn() ?? (role === 'technician' ? '/today' : '/office'))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign in.')
       setPending(false)
@@ -566,7 +567,7 @@ export function Welcome() {
               data-testid="welcome-office"
               onClick={() => {
                 setSession({ role: 'owner', techId: '', name: BRAND.owner })
-                navigate('/office')
+                navigate(takeTapTestReturn() ?? '/office')
               }}
             >
               <span className="dot" style={{ background: 'var(--navy)' }} />
@@ -580,7 +581,7 @@ export function Welcome() {
                 data-testid={`welcome-${tech.id}`}
                 onClick={() => {
                   setSession({ role: 'technician', techId: tech.id, name: tech.name })
-                  navigate('/today')
+                  navigate(takeTapTestReturn() ?? '/today')
                 }}
               >
                 <span className="dot" style={{ background: tech.color }} />

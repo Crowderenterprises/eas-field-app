@@ -373,7 +373,7 @@ export type AuditEntry = {
   at: string
   actor: string
   role: string
-  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order'
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test'
   detail: string
   userId: string | null
 }
@@ -449,6 +449,14 @@ export type SyncPlanRow = {
   createdAt: string
 }
 
+export type TapTestRecord = {
+  optionId: string
+  label: string
+  href: string
+  at: string
+  actor: string
+}
+
 export type StoreData = {
   anchorDate: string
   settings: Settings
@@ -484,6 +492,7 @@ export type StoreData = {
   syncPlan: SyncPlanRow[]
   documentSends: DocumentSend[]
   changeOrders: ChangeOrder[]
+  tapTestLog?: TapTestRecord[]
 }
 
 export type JobMoney = {

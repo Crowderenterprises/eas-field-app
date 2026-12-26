@@ -10,6 +10,7 @@ import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shar
 import { isDnd, jobMoney, jobPrice } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
+import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
 import { shiftStore } from '../shared/shift.ts'
 import type {
   CatalogItem,
@@ -19,6 +20,7 @@ import type {
   Estimate,
   Invoice,
   UnmatchedPayment,
+  TapTestRecord,
   Job,
   JobLine,
   JobSource,
@@ -352,6 +354,10 @@ function ensureCollections(data: StoreData): boolean {
     data.auditLog = []
     changed = true
   }
+  if (!Array.isArray(data.tapTestLog)) {
+    data.tapTestLog = []
+    changed = true
+  }
   if (!Array.isArray(data.calendarOutbox)) {
     data.calendarOutbox = []
     changed = true
@@ -523,6 +529,12 @@ function withoutSecrets(data: StoreData): StoreData {
     auditLog: !viewer || viewer.role === 'owner' ? (data.auditLog ?? []) : [],
     tapAttempts: [],
   }
+}
+
+function requireTapTestAccess() {
+  const plan = authPlan()
+  if (plan.mode === 'demo' || currentViewer()) return
+  throw new AccessError(401, 'Sign in is required.')
 }
 
 function audit(data: StoreData, action: AuditEntry['action'], detail: string) {
@@ -2905,6 +2917,36 @@ export class Store {
   auditLog() {
     ownerOnly()
     return this.read((data) => clone(data.auditLog ?? []))
+  }
+
+  tapTestState() {
+    requireTapTestAccess()
+    return this.read((data) => ({
+      options: TAP_TEST_OPTIONS,
+      records: clone(data.tapTestLog ?? []),
+    }))
+  }
+
+  recordTapTest(optionId: string, actorName = '') {
+    requireTapTestAccess()
+    const option = tapTestOption(optionId)
+    if (!option) throw new HttpError(400, 'That tap option is not on the list.')
+    return this.update((data) => {
+      if (!Array.isArray(data.tapTestLog)) data.tapTestLog = []
+      const viewer = currentViewer()
+      const named = actorName.trim().slice(0, 80)
+      const record: TapTestRecord = {
+        optionId: option.id,
+        label: option.label,
+        href: option.href,
+        at: new Date().toISOString(),
+        actor: viewer?.name || named || 'Sample demo',
+      }
+      data.tapTestLog.push(record)
+      if (data.tapTestLog.length > 40) data.tapTestLog = data.tapTestLog.slice(-40)
+      audit(data, 'tap_test', `${record.actor} tapped ${record.label}.`)
+      return { record: clone(record), records: clone(data.tapTestLog) }
+    })
   }
 
   exportCsv(kind: string) {
