@@ -13,7 +13,11 @@ Mr. Crowder has to approve each remaining connection before it can leave test mo
 | Shared Postgres storage | Code is ready. No database is created here. | `DATABASE_URL` | About 30 minutes after he approves a database. This branch does not buy one. |
 | Nightly database backup | Command is ready. Not scheduled on the free host. | `DATABASE_URL` already set on that server | About 10 minutes to add a nightly cron on a machine that can reach the database |
 | Google Calendar | Dry-run only. Booked jobs are logged. Google is not called. | Later, only if he approves: `GOOGLE_CALENDAR_ID`, `GOOGLE_CALENDAR_CLIENT_EMAIL`, `GOOGLE_CALENDAR_PRIVATE_KEY`, `GOOGLE_CALENDAR_SEND=1` | About 30 minutes after he creates the calendar login. Do not set these yet. |
-| HighLevel CRM | Dry-run screen only. Nothing is sent. | Later: `HIGHLEVEL_TOKEN`, and `HIGHLEVEL_SEND=1` only after the sample day is gone | About 20 minutes after he creates the token. Do not turn send on yet. |
+| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and optionally `GOOGLE_ALLOWED_EMAILS` | About 30 minutes after he creates the Google login. Do not set these yet. |
+| Local usernames | Still available as the fallback sign-in. | `AUTH_MODE=local`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD` | About 20 minutes if he prefers usernames instead of Google. |
+| Office admin and price book | Built. Sample prices are labeled sample. | None | Ready in the sample demo. A real price list can be imported later. |
+| Google review button | Built. The button opens the review page. Nothing is sent. | None | Ready. Mister Brush jobs do not show the button. |
+| HighLevel CRM | Two-way sync is built and stays dry-run. Nothing is sent. | Later: `HIGHLEVEL_TOKEN`, `HIGHLEVEL_LOCATION_ID`, `HIGHLEVEL_WEBHOOK_SECRET`, and `HIGHLEVEL_SEND=1` only after the sample day is gone | About 30 minutes after he creates the token. Do not turn send on yet. |
 | Stripe test Checkout | Prepared. Not connected. Live keys are refused. | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` | About 30 minutes after a Stripe test account exists. This branch does not create one. |
 | Live card charges | Off | A live Stripe decision, plus live keys | Waits for his decision |
 | Always-on hosting | Free plan still sleeps | A paid plan decision | Waits for his decision |
@@ -45,6 +49,56 @@ Passwords are stored with bcrypt. An older hash is accepted once and replaced on
 The audit log records payments, price changes, Zelle confirmations, and login changes. Only the owner can open it.
 
 An outside login service is optional. If he already has one and prefers it, set `AUTH_MODE=accounts` plus `AUTH_ISSUER`, `AUTH_AUDIENCE`, and `AUTH_JWKS_URL`. The token needs `role` (`owner`, `office`, or `technician`) and, for a technician, `techId`.
+
+## Google sign-in
+
+Google sign-in is built and stays off. The sample welcome list is still what the demo uses. Do not set these values until he asks to turn Google sign-in on.
+
+When he wants Google sign-in, these server names are used. Do not put the values in the repo, a screenshot, or a chat:
+
+1. `AUTH_MODE=google`
+2. `GOOGLE_CLIENT_ID` — the client id from the Google screen below.
+3. `GOOGLE_CLIENT_SECRET` — the client secret from that same screen.
+4. `GOOGLE_ALLOWED_EMAILS` — optional. A comma-separated list of Google emails. If this is set, the email must be on this list and on the office list.
+
+The office list is the one that matters day to day. Only a Google account the office has added on Admin can sign in. The office picks the role: owner, office, or technician. A technician types their full name the first time they sign in. After that, each job, payment, photo, invoice, and audit entry keeps that name and the user id.
+
+Local usernames stay available. To use them instead, set `AUTH_MODE=local` and leave Google sign-in off.
+
+### Google setup, written for someone who does not write code
+
+Do these steps in a browser. Have the website address of the app ready. For the current demo that address is the Render site he already uses. Do not change the live demo while doing this unless he asks.
+
+1. Open [https://console.cloud.google.com/](https://console.cloud.google.com/) and sign in with the Google account that should own this login.
+2. At the top, open the project menu and choose **New project**. Name it `Express Air sign-in`. Click **Create**, then make sure that project is selected.
+3. In the search bar, type **Google Auth Platform** or **OAuth consent screen** and open it.
+4. Choose **Get started** if Google asks. Set the app name to `Express Air Solutions`. Set the support email to `support@expressairsolutions.com`. Do not use a personal Gmail address on this screen.
+5. For the audience, choose **External** if the crew uses ordinary Google accounts. Save.
+6. Open **Clients** or **Credentials**, then **Create client**. Choose **Web application**. Name it `Express Air field app`.
+7. Under **Authorized JavaScript origins**, add the website address with `https://` and no path. Example shape: `https://your-app-address`.
+8. Under **Authorized redirect URIs**, add the same address plus `/api/auth/google/callback`. Example shape: `https://your-app-address/api/auth/google/callback`.
+9. Click **Create**. Google shows a client id and a client secret. Copy them somewhere private. Do not paste them into email, chat, or this repo.
+10. On the app server, set `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. Restart the app. The sample demo should stay unchanged until those values are set.
+11. Sign in as the owner or office, open **Admin**, and add each person’s Google email with the right role. A person who is not on that list cannot sign in.
+12. Ask one technician to sign in and type their full name. Confirm a job they touch shows that name.
+
+If Google says the app is in testing, add each person’s Google email under the audience’s test users before they try to sign in.
+
+## Office admin, pay, and the price book
+
+Owner and office can open **Admin**. A technician cannot.
+
+Each technician has a commission percent, or a flat amount for each job type. Tips can be on or off, and the office chooses whether the tech keeps the tip, the house keeps it, or they split it. Service areas are ZIP codes or named areas, and the office can reassign them at any time. Each change is logged with the effective date. A job that was already completed keeps the pay rule from the day it was done.
+
+A technician can open Money and see only their own pay summary.
+
+The price book has a category, item, unit, price, active flag, and sort order. Owner and office edit it. A new job starts from the current book. A technician can add a custom line, or change a price or quantity, on that job only. The standard book does not change. The office sees a “changed from standard” flag on those lines.
+
+The sample items are labeled sample. When the real list is ready, import a CSV with the columns `category`, `item`, `unit`, `recommended_price`. Importing updates the book. Jobs already booked keep the prices they already have.
+
+## Google review button
+
+The invoice and the job-complete screen show **Leave us a review**. The button opens `https://g.page/r/CT6yCU38fsPUEAI/review`. The app does not text or email the customer. Mister Brush jobs do not show the button.
 
 ## Durable storage and a smooth day
 
@@ -111,14 +165,41 @@ There is no Cash App and no checks. Mister Brush jobs stay do-not-disturb: no cu
 
 HighLevel location `Dbs7UaJZQxQa9Id1tniu` is recorded. The office can open Settings → CRM dry-run and see the contact, note, tags, and invoice with photos that would be written. Nothing is sent from that screen.
 
+Two-way sync is built and stays in dry-run. From the app toward HighLevel, a send would include contacts, opportunities and pipeline stage, appointments, notes, tags, invoices with photos, products from the price book, and payments. From HighLevel toward the app, workflows can post contact, appointment, and opportunity changes to `POST /api/highlevel/webhook`. A periodic pull can also catch anything the webhook missed. Ids are mapped both ways. If both sides changed, the newer write wins and the audit log records it. The same webhook event is ignored the second time. Mister Brush contacts stay do-not-disturb. No customer message is ever sent. Conversation and message permissions are not used.
+
 The adapter does not call HighLevel unless both of these are set:
 
 1. `HIGHLEVEL_TOKEN` — a private integration token he creates in HighLevel.
 2. `HIGHLEVEL_SEND=1` — only after he says the sample Atlanta jobs are gone and a CRM write is allowed.
 
-Until then every completed job, recorded payment, owner Zelle confirmation, note, and signed estimate is stored in the office queue as “Not sent.” Customers are not texted or emailed. Mister Brush rows are marked do-not-disturb, the customer phone and email stay blank on the dry-run, and no customer message is included.
+Also document these, and do not set them yet:
+
+3. `HIGHLEVEL_LOCATION_ID` — `Dbs7UaJZQxQa9Id1tniu`.
+4. `HIGHLEVEL_WEBHOOK_SECRET` — a shared secret. HighLevel workflows send it in the `x-highlevel-secret` header. If this is unset, the webhook refuses the post.
+5. `HIGHLEVEL_PULL_MINUTES` — optional. How often the pull runs after send is turned on. The default is 15. The pull does not start while send is off.
+
+Until send is on, every completed job, recorded payment, owner Zelle confirmation, note, and signed estimate is stored in the office queue as “Not sent.” Customers are not texted or emailed. Mister Brush rows are marked do-not-disturb, the customer phone and email stay blank on the dry-run, and no customer message is included.
 
 Do not turn on `HIGHLEVEL_SEND` while the fictional sample day is still the data. Those names would be written into the live CRM.
+
+### HighLevel private integration scopes
+
+In HighLevel, open the sub-account, then Settings → Private Integrations → Create new Integration. Turn on only these scopes:
+
+- `contacts.readonly` and `contacts.write` — contacts, notes, and tags
+- `opportunities.readonly` and `opportunities.write` — opportunities and pipeline stage
+- `calendars.readonly` — find the calendar
+- `calendars/events.readonly` and `calendars/events.write` — appointments
+- `invoices.readonly` and `invoices.write` — invoices and recorded payments
+- `products.readonly` and `products.write` — price book products
+- `products/prices.readonly` and `products/prices.write` — product prices
+- `payments/transactions.readonly` — read payments already in HighLevel
+
+Do not turn on conversation or message scopes. Those are the ones that can text or email a customer.
+
+After the token is created, put it in `HIGHLEVEL_TOKEN` on the server only. Leave `HIGHLEVEL_SEND` off until he says the sample jobs are gone.
+
+A HighLevel workflow can post to `https://<your-host>/api/highlevel/webhook` with header `x-highlevel-secret` and a JSON body that includes `type` (`contact`, `appointment`, or `opportunity`), `id`, and `updatedAt`.
 
 ## Google Calendar
 

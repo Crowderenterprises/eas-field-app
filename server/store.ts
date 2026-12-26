@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { cardSurchargeAmount, clampSurchargePercent } from '../shared/billing.ts'
-import { BRAND, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
+import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { shiftStore } from '../shared/shift.ts'
@@ -20,9 +20,11 @@ import type {
   Payment,
   AppUser,
   AuditEntry,
+  PayTerms,
   Role,
   Settings,
   StoreData,
+  Tech,
 } from '../shared/types.ts'
 import { AccessError, authPlan, currentViewer, officeOnly, ownerOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
@@ -33,6 +35,9 @@ import { hashPassword, hashToken, newSessionToken, passwordMatches, passwordNeed
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
+import { finishGoogleLogin, googleAllowedEmails, googleStartUrl } from './googleAuth.ts'
+import { highlevelSendOn, outboundPlan, parseInbound, sendWrites, webhookSecretOk } from './highlevelSync.ts'
+import { parsePriceCsv } from './priceBook.ts'
 
 export class HttpError extends Error {
   status: number
@@ -104,6 +109,7 @@ function issueInvoice(data: StoreData, payment: Payment) {
     delivery: dnd ? 'suppressed' : 'would_send',
     preview,
     createdAt: new Date().toISOString(),
+    ...actorStamp(),
   }
   data.invoices.push(invoice)
   data.activity.push({
@@ -199,6 +205,75 @@ function ensureCollections(data: StoreData): boolean {
       payment.surchargePercent = 0
       changed = true
     }
+    if (typeof payment.recordedByName !== 'string') {
+      payment.recordedByName = 'Sample demo'
+      payment.recordedByUserId = null
+      changed = true
+    }
+  }
+  if (!Array.isArray(data.googleAllowlist)) { data.googleAllowlist = []; changed = true }
+  if (!Array.isArray(data.payRuleLog)) { data.payRuleLog = []; changed = true }
+  if (!Array.isArray(data.crmLinks)) { data.crmLinks = []; changed = true }
+  if (!Array.isArray(data.processedWebhooks)) { data.processedWebhooks = []; changed = true }
+  if (!Array.isArray(data.syncPlan)) { data.syncPlan = []; changed = true }
+  for (const [index, item] of data.catalog.entries()) {
+    if (!item.unit) { item.unit = 'job'; changed = true }
+    if (!item.sortOrder) { item.sortOrder = index + 1; changed = true }
+    if (typeof item.sample !== 'boolean') { item.sample = true; changed = true }
+  }
+  for (const tech of data.techs) {
+    if (tech.payMode !== 'flat' && tech.payMode !== 'percent') { tech.payMode = 'percent'; changed = true }
+    if (!tech.flatByItem) { tech.flatByItem = {}; changed = true }
+    if (typeof tech.tipsEnabled !== 'boolean') { tech.tipsEnabled = true; changed = true }
+    if (!tech.tipSplit) { tech.tipSplit = 'tech'; changed = true }
+    if (typeof tech.tipTechShare !== 'number') { tech.tipTechShare = 1; changed = true }
+    if (!Array.isArray(tech.areas)) { tech.areas = []; changed = true }
+  }
+  for (const job of data.jobs) {
+    if (typeof job.recordedByName !== 'string') {
+      job.recordedByName = 'Sample demo'
+      job.recordedByUserId = null
+      changed = true
+    }
+    if (!job.updatedAt) { job.updatedAt = job.createdAt; changed = true }
+    if (job.payTerms === undefined) { job.payTerms = null; changed = true }
+    if (job.status === 'completed' && job.techId && !job.payTerms) {
+      const tech = data.techs.find((entry) => entry.id === job.techId)
+      if (tech) { job.payTerms = termsFor(tech, job.date); changed = true }
+    }
+    for (const line of job.lines) {
+      if (typeof line.quantity !== 'number') { line.quantity = 1; changed = true }
+      if (!line.unit) { line.unit = 'job'; changed = true }
+      if (line.standardPrice === undefined) { line.standardPrice = line.catalogId ? line.price : null; changed = true }
+      if (typeof line.changedFromStandard !== 'boolean') {
+        line.changedFromStandard = !line.catalogId || (line.standardPrice != null && line.price !== line.standardPrice)
+        changed = true
+      }
+    }
+  }
+  for (const photo of data.photos) {
+    if (typeof photo.recordedByName !== 'string') {
+      photo.recordedByName = 'Sample demo'
+      photo.recordedByUserId = null
+      changed = true
+    }
+  }
+  for (const invoice of data.invoices ?? []) {
+    if (typeof invoice.recordedByName !== 'string') {
+      invoice.recordedByName = 'Sample demo'
+      invoice.recordedByUserId = null
+      changed = true
+    }
+  }
+  for (const entry of data.auditLog) {
+    if (entry.userId === undefined) { entry.userId = null; changed = true }
+  }
+  for (const user of data.users) {
+    if (user.nameConfirmed === undefined) { user.nameConfirmed = true; changed = true }
+  }
+  if (!data.settings.reviewUrl || data.settings.reviewUrl.includes('example.com')) {
+    data.settings.reviewUrl = REVIEW_URL
+    changed = true
   }
   return changed
 }
@@ -223,7 +298,28 @@ function audit(data: StoreData, action: AuditEntry['action'], detail: string) {
     role: viewer?.role ?? 'demo',
     action,
     detail,
+    userId: viewer?.userId ?? null,
   })
+}
+
+function actorStamp() {
+  const viewer = currentViewer()
+  return {
+    recordedByName: viewer?.name?.trim() || (viewer ? 'Signed in' : 'Sample demo'),
+    recordedByUserId: viewer?.userId ?? null,
+  }
+}
+
+function termsFor(tech: Tech, effectiveDate: string): PayTerms {
+  return {
+    mode: tech.payMode === 'flat' ? 'flat' : 'percent',
+    commissionRate: tech.commissionRate,
+    flatByItem: { ...(tech.flatByItem ?? {}) },
+    tipsEnabled: tech.tipsEnabled !== false,
+    tipSplit: tech.tipSplit ?? 'tech',
+    tipTechShare: tech.tipTechShare ?? 1,
+    effectiveDate,
+  }
 }
 
 async function noteCalendar(data: StoreData, job: { id: string; date: string; start: string; end: string; customerId: string }, action: 'create' | 'update') {
@@ -437,6 +533,8 @@ export class Store {
         item.price = price
         item.checklist = checklist
         if (typeof input.active === 'boolean') item.active = input.active
+        if (input.unit) item.unit = text(input.unit, 20) || item.unit
+        if (input.sortOrder != null && Number.isFinite(Number(input.sortOrder))) item.sortOrder = Number(input.sortOrder)
         if (previous !== price) audit(data, 'price_change', `Catalog price for ${item.name} changed from $${previous.toFixed(2)} to $${price.toFixed(2)}.`)
         return clone(item)
       }
@@ -448,6 +546,9 @@ export class Store {
         price,
         checklist,
         active: true,
+        unit: text(input.unit, 20) || 'job',
+        sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : data.catalog.length + 1,
+        sample: input.sample !== false,
       }
       data.catalog.push(item)
       return clone(item)
@@ -463,6 +564,18 @@ export class Store {
     return this.update((data) => {
       const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
       tech.commissionRate = round2(percent / 100)
+      tech.payMode = 'percent'
+      const viewer = currentViewer()
+      data.payRuleLog.push({
+        id: uid('payrule'),
+        techId: tech.id,
+        at: new Date().toISOString(),
+        effectiveDate: nyDateISO(),
+        actor: viewer?.name ?? 'Sample demo',
+        actorUserId: viewer?.userId ?? null,
+        detail: `Commission set to ${percent}% starting ${nyDateISO()}. Past completed jobs keep the earlier rate.`,
+      })
+      audit(data, 'pay_rule', `Pay rule for ${tech.name} changed. Effective ${nyDateISO()}.`)
       return clone(tech)
     })
   }
@@ -532,6 +645,10 @@ export class Store {
           catalogId,
           name: item.name,
           price: item.price,
+          quantity: 1,
+          unit: item.unit || 'job',
+          standardPrice: item.price,
+          changedFromStandard: false,
           checklist: checklistFrom(item.checklist),
         }
         return line
@@ -541,11 +658,18 @@ export class Store {
       lines = (input.lines as { id?: string; name?: string; price?: number; catalogId?: string | null }[]).map((line) => {
         const previous = existing?.lines.find((item) => item.id === line.id)
         const price = amountOf(line.price, 'Line price')
+        const catalogId = previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null)
+        const standard = catalogId ? data.catalog.find((entry) => entry.id === catalogId)?.price ?? previous?.standardPrice ?? null : null
+        const quantity = Number((line as { quantity?: number }).quantity ?? previous?.quantity ?? 1)
         return {
           id: previous?.id ?? uid('line'),
-          catalogId: previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null),
+          catalogId,
           name: text(line.name, 80) || previous?.name || 'Service',
           price,
+          quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+          unit: previous?.unit || 'job',
+          standardPrice: standard,
+          changedFromStandard: !catalogId || (standard != null && price !== standard) || quantity !== 1,
           checklist: previous?.checklist ?? checklistFrom(['Walk the job', 'Before and after photos', 'Customer walkthrough']),
         }
       })
@@ -568,6 +692,10 @@ export class Store {
       paySignName: existing?.paySignName ?? '',
       paySignDataUrl: existing?.paySignDataUrl ?? '',
       paySignedAt: existing?.paySignedAt ?? null,
+      recordedByName: existing?.recordedByName || actorStamp().recordedByName,
+      recordedByUserId: existing?.recordedByUserId ?? actorStamp().recordedByUserId,
+      updatedAt: new Date().toISOString(),
+      payTerms: existing?.payTerms ?? null,
     }
   }
 
@@ -622,6 +750,12 @@ export class Store {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
       job.status = status
+      job.updatedAt = new Date().toISOString()
+      Object.assign(job, actorStamp())
+      if (status === 'completed' && job.techId) {
+        const tech = data.techs.find((entry) => entry.id === job.techId)
+        if (tech) job.payTerms = termsFor(tech, nyDateISO())
+      }
       const note = status === 'on_my_way' ? 'Status set to On my way. No text was sent.' : `Status set to ${status.replaceAll('_', ' ')}.`
       data.activity.push({ id: uid('act'), jobId: id, text: note, createdAt: new Date().toISOString() })
       if (status === 'completed') {
@@ -663,6 +797,7 @@ export class Store {
         label: text(input.label, 40) || (kind === 'before' ? 'Before' : 'After'),
         dataUrl,
         createdAt: new Date().toISOString(),
+        ...actorStamp(),
       }
       data.photos.push(photo)
       return clone(photo)
@@ -694,6 +829,7 @@ export class Store {
         last4: outcome === 'succeeded' ? '4242' : '',
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
       if (outcome === 'succeeded') {
@@ -742,6 +878,7 @@ export class Store {
         last4: '',
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
       audit(data, 'payment', `Zelle ${payment.reference} marked pending for $${payment.amount.toFixed(2)}.`)
@@ -897,6 +1034,8 @@ export class Store {
       email: BRAND.email,
       business: BRAND.name,
       legalName: BRAND.legalName,
+      reviewUrl: data.settings.reviewUrl || REVIEW_URL,
+      showReview: invoice.delivery !== 'suppressed',
     }
   }
 
@@ -931,6 +1070,7 @@ export class Store {
           last4: '',
           createdAt: new Date().toISOString(),
           confirmedAt: null,
+        ...actorStamp(),
         })
         data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer pay page practice decline. No card was charged.', createdAt: new Date().toISOString() })
         return { alreadyPaid: false as const, paid: false as const, view: this.publicPay(data, token) }
@@ -951,6 +1091,7 @@ export class Store {
         last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
       issueInvoice(data, payment)
@@ -988,6 +1129,7 @@ export class Store {
         last4: '',
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
       audit(data, 'payment', `Zelle ${payment.reference} marked pending from the pay link for $${payment.amount.toFixed(2)}.`)
@@ -1148,6 +1290,7 @@ export class Store {
         last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
       issueInvoice(data, payment)
@@ -1323,6 +1466,10 @@ export class Store {
             catalogId: item?.id ?? null,
             name: line.name,
             price: line.price,
+            quantity: 1,
+            unit: item?.unit || 'job',
+            standardPrice: item?.price ?? null,
+            changedFromStandard: !item || line.price !== item.price,
             checklist: checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
           }
         }),
@@ -1332,6 +1479,9 @@ export class Store {
         paySignName: '',
         paySignDataUrl: '',
         paySignedAt: null,
+        ...actorStamp(),
+        updatedAt: new Date().toISOString(),
+        payTerms: null,
       }
       data.jobs.push(job)
       estimate.jobId = job.id
@@ -1394,6 +1544,7 @@ export class Store {
         passwordHash,
         passwordSalt,
         active: true,
+        nameConfirmed: true,
       }
       data.users.push(account)
     })
@@ -1432,7 +1583,7 @@ export class Store {
         createdAt: new Date().toISOString(),
         expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
       })
-      return { token, viewer: { role: user.role, techId: user.techId ?? '', name: user.name } }
+      return { token, viewer: { role: user.role, techId: user.techId ?? '', name: user.name, userId: user.id } }
     })
   }
 
@@ -1463,6 +1614,7 @@ export class Store {
         passwordHash,
         passwordSalt,
         active: true,
+        nameConfirmed: true,
       }
       data.users.push(account)
       audit(data, 'user_change', `Login ${username} added as ${role}.`)
@@ -1523,5 +1675,415 @@ export class Store {
   calendarPreview() {
     officeOnly()
     return this.read((data) => clone(data.calendarOutbox ?? []))
+  }
+
+  async importPriceCsv(csv: string) {
+    officeOnly()
+    let rows
+    try {
+      rows = parsePriceCsv(csv)
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : 'Could not read that CSV.')
+    }
+    return this.update((data) => {
+      let added = 0
+      let updated = 0
+      for (const row of rows) {
+        const existing = data.catalog.find((item) => item.category.toLowerCase() === row.category.toLowerCase() && item.name.toLowerCase() === row.item.toLowerCase())
+        if (existing) {
+          existing.unit = row.unit
+          existing.price = round2(row.recommendedPrice)
+          existing.sample = false
+          updated += 1
+        } else {
+          data.catalog.push({
+            id: uid('cat'),
+            name: row.item,
+            category: row.category,
+            description: 'Imported price book item.',
+            price: round2(row.recommendedPrice),
+            checklist: ['Walk the job', 'Before and after photos', 'Customer walkthrough'],
+            active: true,
+            unit: row.unit,
+            sortOrder: data.catalog.length + 1,
+            sample: false,
+          })
+          added += 1
+        }
+      }
+      audit(data, 'price_change', `Price book import added ${added} and updated ${updated}. Existing jobs were not changed.`)
+      return { added, updated }
+    })
+  }
+
+  async savePayRule(techId: string, input: Record<string, unknown>) {
+    officeOnly()
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const effectiveDate = text(input.effectiveDate, 10) || nyDateISO()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) throw new HttpError(400, 'Pick an effective date.')
+      if (input.payMode === 'flat' || input.payMode === 'percent') tech.payMode = input.payMode
+      if (input.commissionPercent != null) {
+        const percent = Number(input.commissionPercent)
+        if (!Number.isFinite(percent) || percent < 0 || percent > 80) throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+        tech.commissionRate = round2(percent / 100)
+      }
+      if (input.flatByItem && typeof input.flatByItem === 'object') {
+        const next: Record<string, number> = {}
+        for (const [key, value] of Object.entries(input.flatByItem as Record<string, unknown>)) {
+          const amount = Number(value)
+          if (Number.isFinite(amount) && amount >= 0) next[key] = round2(amount)
+        }
+        tech.flatByItem = next
+      }
+      if (typeof input.tipsEnabled === 'boolean') tech.tipsEnabled = input.tipsEnabled
+      if (input.tipSplit === 'tech' || input.tipSplit === 'house' || input.tipSplit === 'split') tech.tipSplit = input.tipSplit
+      if (input.tipTechShare != null) {
+        const share = Number(input.tipTechShare)
+        if (!Number.isFinite(share) || share < 0 || share > 1) throw new HttpError(400, 'Tip share needs to be between 0 and 1.')
+        tech.tipTechShare = round2(share)
+      }
+      if (Array.isArray(input.areas)) {
+        tech.areas = input.areas.map((area) => {
+          const row = area as { kind?: string; value?: string }
+          const value = text(row.value, 40)
+          return { id: uid('area'), kind: row.kind === 'zip' ? 'zip' as const : 'name' as const, value }
+        }).filter((area) => area.value)
+      }
+      const viewer = currentViewer()
+      const detail = `${tech.name}: ${tech.payMode === 'flat' ? 'flat pay' : `${Math.round(tech.commissionRate * 100)}%`}, tips ${tech.tipsEnabled ? tech.tipSplit : 'off'}, areas ${tech.areas.map((area) => area.value).join(', ') || 'none'}. Effective ${effectiveDate}. Past completed jobs keep the earlier rule.`
+      data.payRuleLog.push({
+        id: uid('payrule'),
+        techId: tech.id,
+        at: new Date().toISOString(),
+        effectiveDate,
+        actor: viewer?.name ?? 'Sample demo',
+        actorUserId: viewer?.userId ?? null,
+        detail,
+      })
+      audit(data, 'pay_rule', detail)
+      return clone(tech)
+    })
+  }
+
+  payAdmin() {
+    officeOnly()
+    return this.read((data) => ({
+      techs: clone(data.techs),
+      catalog: clone(data.catalog),
+      payRuleLog: clone(data.payRuleLog ?? []),
+      googleAllowlist: clone(data.googleAllowlist ?? []),
+    }))
+  }
+
+  async updateJobLines(jobId: string, lines: unknown) {
+    if (!Array.isArray(lines) || lines.length === 0) throw new HttpError(400, 'Keep at least one line on the job.')
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      ownJob(data, jobId)
+      const catalogBefore = JSON.stringify(data.catalog)
+      for (const raw of lines) {
+        const line = raw as { id?: string; catalogId?: string | null; name?: string; price?: number; quantity?: number }
+        const previous = line.id ? job.lines.find((entry) => entry.id === line.id) : undefined
+        const quantity = Number(line.quantity ?? previous?.quantity ?? 1)
+        const price = amountOf(line.price ?? previous?.price, 'Line price')
+        const catalogId = previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null)
+        const item = catalogId ? data.catalog.find((entry) => entry.id === catalogId) : undefined
+        const standard = item?.price ?? previous?.standardPrice ?? null
+        const next = {
+          id: previous?.id ?? uid('line'),
+          catalogId,
+          name: text(line.name, 80) || previous?.name || 'Custom line',
+          price,
+          quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+          unit: previous?.unit || item?.unit || 'job',
+          standardPrice: standard,
+          changedFromStandard: !catalogId || (standard != null && price !== standard) || quantity !== 1,
+          checklist: previous?.checklist ?? checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
+        }
+        if (previous) Object.assign(previous, next)
+        else job.lines.push(next)
+      }
+      job.updatedAt = new Date().toISOString()
+      Object.assign(job, actorStamp())
+      if (JSON.stringify(data.catalog) !== catalogBefore) throw new HttpError(500, 'A job line must not change the standard price book.')
+      audit(data, 'price_change', `Job ${job.id} lines were changed on that job only.`)
+      return clone(job)
+    })
+  }
+
+  listGoogleAllowlist() {
+    officeOnly()
+    return this.read((data) => clone(data.googleAllowlist ?? []))
+  }
+
+  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string }) {
+    officeOnly()
+    const email = text(input.email, 120).toLowerCase()
+    if (!email.includes('@') || email.includes(' ')) throw new HttpError(400, 'Enter the Google account email.')
+    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : 'technician'
+    const techId = role === 'technician' ? text(input.techId, 40) : null
+    if (role === 'technician' && !techId) throw new HttpError(400, 'Pick the technician this Google account belongs to.')
+    return this.update((data) => {
+      if (role === 'technician') must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const existing = data.googleAllowlist.find((entry) => entry.email === email)
+      if (existing) {
+        existing.role = role
+        existing.techId = techId
+        existing.active = true
+        if (input.name) existing.name = text(input.name, 80)
+      } else {
+        data.googleAllowlist.push({
+          id: uid('gacc'),
+          email,
+          role,
+          techId,
+          name: text(input.name, 80),
+          active: true,
+        })
+      }
+      audit(data, 'user_change', `Google account ${email} allowed as ${role}.`)
+      return { email, role, techId }
+    })
+  }
+
+  googleStart(redirectUri: string, state: string) {
+    const plan = authPlan()
+    if (plan.mode !== 'google' || !plan.ready) throw new AccessError(503, 'Google sign-in is not turned on.')
+    return { url: googleStartUrl({ clientId: process.env.GOOGLE_CLIENT_ID!.trim(), redirectUri, state }) }
+  }
+
+  async finishGoogle(code: string, redirectUri: string, fetchImpl: typeof fetch = globalThis.fetch) {
+    if (authPlan().mode !== 'google') throw new AccessError(503, 'Google sign-in is not turned on.')
+    const profile = await finishGoogleLogin(code, redirectUri, process.env, fetchImpl)
+    const allowed = googleAllowedEmails()
+    return this.update((data) => {
+      const entry = data.googleAllowlist.find((row) => row.email === profile.email && row.active)
+      if (!entry) throw new AccessError(403, 'The office has not added that Google account.')
+      if (allowed.length > 0 && !allowed.includes(profile.email)) throw new AccessError(403, 'That Google account is not on the allowed list.')
+      let user = data.users.find((row) => row.username === profile.email)
+      if (!user) {
+        user = {
+          id: uid('user'),
+          username: profile.email,
+          name: entry.role === 'technician' ? entry.name : (entry.name || profile.name || entry.email),
+          role: entry.role,
+          techId: entry.techId,
+          passwordHash: '',
+          passwordSalt: '',
+          active: true,
+          nameConfirmed: entry.role !== 'technician',
+        }
+        data.users.push(user)
+      } else {
+        user.role = entry.role
+        user.techId = entry.techId
+        user.active = true
+      }
+      const needsName = user.role === 'technician' && user.nameConfirmed !== true
+      const { token, tokenHash } = newSessionToken()
+      data.sessions.push({
+        id: uid('sess'),
+        userId: user.id,
+        tokenHash,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      })
+      return {
+        token,
+        needsName,
+        viewer: { role: user.role, techId: user.techId ?? '', name: user.name, userId: user.id },
+      }
+    })
+  }
+
+  async saveOwnName(name: string) {
+    const viewer = currentViewer()
+    if (!viewer?.userId) throw new AccessError(401, 'Sign in is required.')
+    const fullName = text(name, 80)
+    if (fullName.split(/\s+/).length < 2) throw new HttpError(400, 'Enter your full name.')
+    return this.update((data) => {
+      const user = must(data.users.find((entry) => entry.id === viewer.userId), 'Login not found.')
+      user.name = fullName
+      user.nameConfirmed = true
+      const allow = data.googleAllowlist.find((entry) => entry.email === user.username)
+      if (allow) allow.name = fullName
+      if (user.techId) {
+        const tech = data.techs.find((entry) => entry.id === user.techId)
+        if (tech) tech.name = fullName
+      }
+      return { name: fullName }
+    })
+  }
+
+  async syncHighLevel(fetchImpl: typeof fetch = globalThis.fetch) {
+    officeOnly()
+    return this.update(async (data) => {
+      const writes = outboundPlan(data)
+      const now = new Date().toISOString()
+      data.syncPlan = writes.map((write) => ({
+        id: uid('sync'),
+        direction: 'out' as const,
+        kind: write.kind,
+        summary: `${write.method} ${write.kind} ${write.localId}. ${write.body.dnd ? 'Mister Brush, do not disturb. ' : ''}No customer message.`,
+        wouldSend: false as const,
+        createdAt: now,
+      }))
+      if (!highlevelSendOn()) {
+        return { mode: 'dry_run' as const, writes: data.syncPlan.length, sent: 0 }
+      }
+      let sent = 0
+      for (const write of outboundPlan(data)) {
+        const kind = write.kind === 'tags' ? 'contact' : write.kind
+        const linked = data.crmLinks.find((link) => link.kind === kind && link.localId === write.localId)
+        if (linked && write.kind !== 'opportunity' && write.kind !== 'appointment') continue
+        const saved = await sendWrites([write], process.env, fetchImpl)
+        const row = saved[0]
+        if (!row) continue
+        sent += 1
+        const existing = data.crmLinks.find((link) => link.kind === kind && link.localId === row.localId)
+        if (existing) {
+          existing.remoteId = row.remoteId
+          existing.updatedAt = now
+        } else {
+          data.crmLinks.push({ kind: kind as StoreData['crmLinks'][number]['kind'], localId: row.localId, remoteId: row.remoteId, updatedAt: now })
+        }
+      }
+      return { mode: 'sent' as const, writes: writes.length, sent }
+    })
+  }
+
+  syncPreview() {
+    officeOnly()
+    return this.read((data) => outboundPlan(data).map((write) => ({
+      kind: write.kind,
+      localId: write.localId,
+      method: write.method,
+      url: write.url,
+      body: write.body,
+      wouldSend: false as const,
+      wouldMessageCustomer: false as const,
+    })))
+  }
+
+  async receiveHighLevel(secret: string, body: Record<string, unknown>, trusted = false) {
+    if (!trusted) {
+      if (!process.env.HIGHLEVEL_WEBHOOK_SECRET?.trim()) throw new HttpError(503, 'HighLevel webhook is not configured.')
+      if (!webhookSecretOk(secret)) throw new AccessError(401, 'HighLevel webhook secret did not match.')
+    }
+    const change = parseInbound(body)
+    return this.update((data) => {
+      if (data.processedWebhooks.includes(change.eventId)) return { ok: true as const, duplicate: true }
+      data.processedWebhooks.push(change.eventId)
+      const link = data.crmLinks.find((entry) => entry.remoteId === change.remoteId)
+      if (change.kind === 'contact') {
+        const customer = link ? data.customers.find((entry) => entry.id === link.localId) : data.customers.find((entry) => entry.name === change.name)
+        if (customer) {
+          const brushJob = data.jobs.some((job) => job.customerId === customer.id && isDnd(job))
+          const brush = brushJob || Boolean(change.dnd || change.tags?.some((tag) => /mister brush|do-not-disturb/i.test(tag)))
+          const incoming = Date.parse(change.updatedAt)
+          const local = Date.parse(link?.updatedAt ?? '')
+          if (link && Number.isFinite(local) && Number.isFinite(incoming) && incoming < local) {
+            audit(data, 'crm_sync', `Kept the app contact for ${customer.name}. The HighLevel change was older. No customer message was sent.`)
+          } else {
+            if (change.name) customer.name = change.name
+            if (!brush && change.phone) customer.phone = change.phone
+            if (!brush && change.email?.includes('@') && !change.email.toLowerCase().includes('enterprisescrowder')) customer.email = change.email
+            if (brush && !customer.notes.includes('Mister Brush')) customer.notes = `${customer.notes} Mister Brush. Do not message.`.trim()
+            audit(data, 'crm_sync', `HighLevel contact ${change.remoteId} applied with last-write-wins. No customer message was sent.`)
+          }
+        }
+      }
+      if (change.kind === 'appointment' && link) {
+        const job = data.jobs.find((entry) => entry.id === link.localId)
+        if (job && change.startTime) {
+          const incoming = Date.parse(change.updatedAt)
+          const local = Date.parse(job.updatedAt)
+          if (!Number.isFinite(local) || incoming >= local) {
+            job.start = change.startTime.slice(11, 16) || job.start
+            job.date = change.startTime.slice(0, 10) || job.date
+            job.updatedAt = change.updatedAt
+            audit(data, 'crm_sync', `HighLevel appointment ${change.remoteId} won last-write-wins for job ${job.id}.`)
+          } else {
+            audit(data, 'crm_sync', `Kept the app appointment for job ${job.id}. The HighLevel change was older.`)
+          }
+        }
+      }
+      if (change.kind === 'opportunity' && link) {
+        const job = data.jobs.find((entry) => entry.id === link.localId)
+        if (job) {
+          const incoming = Date.parse(change.updatedAt)
+          const local = Date.parse(job.updatedAt)
+          if (!Number.isFinite(local) || incoming >= local) {
+            if (change.stage === 'Completed') job.status = 'completed'
+            job.updatedAt = change.updatedAt
+            audit(data, 'crm_sync', `HighLevel opportunity ${change.remoteId} won last-write-wins for job ${job.id}.`)
+          } else {
+            audit(data, 'crm_sync', `Kept the app opportunity for job ${job.id}. The HighLevel change was older.`)
+          }
+        }
+      }
+      if (!link && change.remoteId && change.kind === 'contact') {
+        const localId = data.customers.find((entry) => entry.name === change.name)?.id
+        if (localId) {
+          data.crmLinks.push({
+            kind: 'contact',
+            localId,
+            remoteId: change.remoteId,
+            updatedAt: change.updatedAt,
+          })
+        }
+      } else if (link) {
+        const incoming = Date.parse(change.updatedAt)
+        const local = Date.parse(link.updatedAt)
+        if (!Number.isFinite(local) || incoming >= local) link.updatedAt = change.updatedAt
+      }
+      data.syncPlan.push({
+        id: uid('sync'),
+        direction: 'in',
+        kind: change.kind,
+        summary: `Inbound ${change.kind} ${change.remoteId}. No customer message.`,
+        wouldSend: false,
+        createdAt: new Date().toISOString(),
+      })
+      return { ok: true as const, duplicate: false }
+    })
+  }
+
+  async reconcileHighLevel(fetchImpl: typeof fetch = globalThis.fetch) {
+    officeOnly()
+    if (!highlevelSendOn()) {
+      return this.update((data) => {
+        data.syncPlan.push({
+          id: uid('sync'),
+          direction: 'in',
+          kind: 'pull',
+          summary: 'Would pull contacts, appointments, and opportunities from HighLevel. Nothing was requested.',
+          wouldSend: false,
+          createdAt: new Date().toISOString(),
+        })
+        return { mode: 'dry_run' as const, pulled: 0 }
+      })
+    }
+    const token = process.env.HIGHLEVEL_TOKEN!.trim()
+    const location = process.env.HIGHLEVEL_LOCATION_ID?.trim() || 'Dbs7UaJZQxQa9Id1tniu'
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' }
+    const urls = [
+      `https://services.leadconnectorhq.com/contacts/?locationId=${location}`,
+      `https://services.leadconnectorhq.com/opportunities/search?location_id=${location}`,
+      `https://services.leadconnectorhq.com/calendars/events?locationId=${location}`,
+    ]
+    let pulled = 0
+    for (const url of urls) {
+      const response = await fetchImpl(url, { headers })
+      if (!response.ok) continue
+      const body = await response.json() as { contacts?: Record<string, unknown>[]; opportunities?: Record<string, unknown>[]; events?: Record<string, unknown>[] }
+      const rows = body.contacts ?? body.opportunities ?? body.events ?? []
+      for (const row of rows) {
+        await this.receiveHighLevel('', { ...row, type: url.includes('opportunit') ? 'opportunity' : url.includes('calendar') ? 'appointment' : 'contact' }, true)
+        pulled += 1
+      }
+    }
+    return { mode: 'pulled' as const, pulled }
   }
 }

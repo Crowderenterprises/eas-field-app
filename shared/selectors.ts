@@ -45,13 +45,25 @@ export function techStatement(data: StoreData, techId: string) {
   const tech = data.techs.find((t) => t.id === techId)
   if (!tech) return null
   const lines: StatementLine[] = []
+  const flatPaid = new Set<string>()
   for (const payment of data.payments) {
     if (payment.status !== 'succeeded') continue
     const job = data.jobs.find((j) => j.id === payment.jobId)
     if (!job || job.techId !== techId) continue
     const partner = job.source === 'mister_brush' ? moneyMul(payment.amount, data.settings.misterBrushSplit) : 0
     const base = round2(payment.amount - partner)
-    const commission = moneyMul(base, tech.commissionRate)
+    const terms = job.payTerms
+    const rate = terms?.commissionRate ?? tech.commissionRate
+    const flat = (terms?.mode ?? tech.payMode) === 'flat'
+    let commission = moneyMul(base, rate)
+    if (flat) {
+      if (flatPaid.has(job.id)) commission = 0
+      else {
+        flatPaid.add(job.id)
+        const flats = terms?.flatByItem ?? tech.flatByItem ?? {}
+        commission = round2(job.lines.reduce((sum, line) => sum + (line.catalogId ? (flats[line.catalogId] ?? 0) : 0), 0))
+      }
+    }
     lines.push({
       paymentId: payment.id,
       jobId: job.id,
@@ -68,8 +80,17 @@ export function techStatement(data: StoreData, techId: string) {
   lines.sort((a, b) => b.date.localeCompare(a.date) || b.paymentId.localeCompare(a.paymentId))
   const earned = round2(lines.reduce((sum, line) => sum + line.commission, 0))
   const tips = round2(lines.reduce((sum, line) => sum + line.tip, 0))
+  const tipPay = round2(lines.reduce((sum, line) => {
+    const job = data.jobs.find((entry) => entry.id === line.jobId)
+    const terms = job?.payTerms
+    const enabled = terms ? terms.tipsEnabled : tech.tipsEnabled !== false
+    if (!enabled) return sum
+    const split = terms?.tipSplit ?? tech.tipSplit ?? 'tech'
+    const share = split === 'house' ? 0 : split === 'split' ? (terms?.tipTechShare ?? tech.tipTechShare ?? 0.5) : 1
+    return sum + line.tip * share
+  }, 0))
   const paidOut = round2(data.payouts.filter((p) => p.techId === techId).reduce((sum, p) => sum + p.amount, 0))
-  return { tech, lines, earned, tips, paidOut, balance: round2(earned - paidOut) }
+  return { tech, lines, earned, tips, tipPay, paidOut, balance: round2(earned - paidOut) }
 }
 
 export function settlementReport(data: StoreData, start: string, end: string) {

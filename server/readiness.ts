@@ -21,7 +21,9 @@ export function readiness(env: NodeJS.ProcessEnv = process.env) {
         ? 'Workers sign in with a username and password kept in this app. The password is stored only as a hash. A technician sees only their jobs. The office sees every job.'
         : auth.mode === 'accounts'
           ? 'Company login is on. This app does not keep those passwords.'
-          : 'The welcome screen is still the sample switch. Usernames can be turned on later inside this app. No outside login service is required, and no passwords are saved in the demo.',
+          : auth.mode === 'google'
+            ? 'Google sign-in is on. Only a Google account the office has added can sign in. Local usernames stay available by switching back to AUTH_MODE=local.'
+            : 'The welcome screen is still the sample switch. Usernames can be turned on later inside this app. No outside login service is required, and no passwords are saved in the demo.',
     },
     storage: {
       active: database ? 'postgres' as const : 'file' as const,

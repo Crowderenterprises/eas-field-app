@@ -121,6 +121,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         <NavLink to="/office/money" className={({ isActive }) => (isActive ? 'active' : '')}>Money</NavLink>
         <NavLink to="/office/settlement" className={({ isActive }) => (isActive ? 'active' : '')}>Sunday settlement</NavLink>
         <NavLink to="/office/catalog" className={({ isActive }) => (isActive ? 'active' : '')}>Service catalog</NavLink>
+        <NavLink to="/office/admin" className={({ isActive }) => (isActive ? 'active' : '')}>Admin</NavLink>
         <NavLink to="/office/settings" className={({ isActive }) => (isActive ? 'active' : '')}>Settings</NavLink>
         <p className="side-contact">
           {BRAND.legalName}

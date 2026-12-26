@@ -42,6 +42,9 @@ export function PayHub() {
       {data.invoices.filter((invoice) => invoice.jobId === job.id).map((invoice) => (
         <Link key={invoice.id} className="btn secondary" to={`/invoices/${invoice.id}`}>Open invoice</Link>
       ))}
+      {job.status === 'completed' && job.source !== 'mister_brush' && (
+        <a className="btn secondary" href={data.settings.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
+      )}
       {summary.state === 'paid' && latest && (
         <Receipt
           name={customer.name}

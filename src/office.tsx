@@ -289,7 +289,7 @@ export function JobForm() {
         <h2>Services</h2>
         {lines.map((line, index) => (
           <div className="between" key={`${line.name}-${index}`}>
-            <span>{line.name}</span>
+            <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
             <input style={{ maxWidth: 120 }} inputMode="decimal" value={line.price} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, price: Number(event.target.value) } : item))} />
             <button className="btn ghost" type="button" onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
           </div>
@@ -303,7 +303,7 @@ export function JobForm() {
           }}
         >
           <option value="">Add from catalog</option>
-          {data.catalog.map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
+          {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
         </select>
       </div>
       <label className="field">Visit note<textarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
@@ -530,7 +530,7 @@ export function SettingsPage() {
       </form>
       <section className="card stack">
         <h2>Not connected</h2>
-        <p><strong>HighLevel CRM.</strong> Contacts, invoices, and payment links can be pushed later. Nothing is sent now.</p>
+        <p><strong>HighLevel CRM.</strong> Two-way sync is built and stays off. Nothing is sent, and no customer message is sent.</p>
         <p><strong>Google Calendar.</strong> Jobs stay in this app until a calendar adapter is turned on.</p>
         <p><strong>Stripe.</strong> Tap to Pay is a practice flow. A later native app can use Stripe Terminal. Pay links can later be real HighLevel invoice links.</p>
         <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
@@ -563,6 +563,7 @@ export function SettingsPage() {
         <Link to="/office/team">Team</Link>
         <Link to="/office/settlement">Sunday settlement</Link>
         <Link to="/office/catalog">Service catalog</Link>
+        <Link to="/office/admin">Admin</Link>
         <Link to="/office/jobs/new">New job</Link>
       </nav>
     </div>

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,11 +28,22 @@ function publicOrigin(req: Request): string {
   return `${proto}://${host}`
 }
 
+function cookieValue(req: Request, name: string) {
+  const raw = req.headers.cookie ?? ''
+  for (const part of raw.split(';')) {
+    const [key, ...rest] = part.trim().split('=')
+    if (key === name) return decodeURIComponent(rest.join('='))
+  }
+  return ''
+}
+
 function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
   if (req.method === 'POST' && req.path === '/api/stripe/webhook') return true
   if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
   if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
+  if (req.method === 'GET' && (req.path === '/api/auth/google/start' || req.path === '/api/auth/google/callback')) return true
+  if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
   return false
 }
 
@@ -68,7 +80,7 @@ export function createApp(dataFile: string, existing?: Store) {
       return
     }
     const token = bearerToken(req)
-    if (plan.mode === 'local') {
+    if (plan.mode === 'local' || plan.mode === 'google') {
       store.viewerForToken(token).then((viewer) => {
         if (!viewer) {
           next(new AccessError(401, 'Sign in is required.'))
@@ -95,7 +107,7 @@ export function createApp(dataFile: string, existing?: Store) {
       mode: plan.mode,
       accountsReady: plan.ready,
       storesPasswords: plan.storesPasswords,
-      missing: plan.mode === 'demo' ? ['AUTH_MODE=local', 'LOCAL_ADMIN_USERNAME', 'LOCAL_ADMIN_PASSWORD'] : plan.missing,
+      missing: plan.mode === 'demo' ? [] : plan.missing,
     })
   })
 
@@ -162,6 +174,69 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.get('/api/calendar/dry-run', asyncRoute(async (_req, res) => {
     res.json(await store.calendarPreview())
+  }))
+
+  app.get('/api/auth/google/start', asyncRoute(async (req, res) => {
+    const state = randomBytes(16).toString('hex')
+    res.setHeader('set-cookie', `eas_google_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`)
+    const started = store.googleStart(`${publicOrigin(req)}/api/auth/google/callback`, state)
+    res.redirect(started.url)
+  }))
+
+  app.get('/api/auth/google/callback', asyncRoute(async (req, res) => {
+    const code = String(req.query.code ?? '')
+    const state = String(req.query.state ?? '')
+    if (!state || state !== cookieValue(req, 'eas_google_state')) {
+      throw new AccessError(401, 'Google sign-in state did not match.')
+    }
+    const result = await store.finishGoogle(code, `${publicOrigin(req)}/api/auth/google/callback`)
+    const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' ? '/today' : '/office'
+    res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
+  }))
+
+  app.post('/api/auth/name', asyncRoute(async (req, res) => {
+    res.json(await store.saveOwnName(String(req.body?.name ?? '')))
+  }))
+
+  app.get('/api/auth/google/allowlist', asyncRoute(async (_req, res) => {
+    res.json(await store.listGoogleAllowlist())
+  }))
+
+  app.post('/api/auth/google/allowlist', asyncRoute(async (req, res) => {
+    res.json(await store.saveGoogleAllow(req.body ?? {}))
+  }))
+
+  app.get('/api/pay-admin', asyncRoute(async (_req, res) => {
+    res.json(await store.payAdmin())
+  }))
+
+  app.patch('/api/pay-admin/:techId', asyncRoute(async (req, res) => {
+    res.json(await store.savePayRule(req.params.techId, req.body ?? {}))
+  }))
+
+  app.post('/api/catalog/import', asyncRoute(async (req, res) => {
+    res.json(await store.importPriceCsv(String(req.body?.csv ?? '')))
+  }))
+
+  app.post('/api/jobs/:id/lines', asyncRoute(async (req, res) => {
+    res.json(await store.updateJobLines(req.params.id, req.body?.lines))
+  }))
+
+  app.get('/api/highlevel/dry-run', asyncRoute(async (_req, res) => {
+    res.json(await store.syncPreview())
+  }))
+
+  app.post('/api/highlevel/sync', asyncRoute(async (_req, res) => {
+    res.json(await store.syncHighLevel())
+  }))
+
+  app.post('/api/highlevel/reconcile', asyncRoute(async (_req, res) => {
+    res.json(await store.reconcileHighLevel())
+  }))
+
+  app.post('/api/highlevel/webhook', asyncRoute(async (req, res) => {
+    const secret = req.get('x-highlevel-secret') || String(req.body?.secret ?? '')
+    res.json(await store.receiveHighLevel(secret, req.body ?? {}))
   }))
 
   app.get('/api/integrations', (_req, res) => {

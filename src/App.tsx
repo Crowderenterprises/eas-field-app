@@ -4,6 +4,8 @@ import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, 
 import { LinkFlow, PayHub, PayPage, TapFlow, ZelleFlow } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
 import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
+import { AdminPage } from './admin.tsx'
+import { GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
 import { StaffInvoicePage } from './invoice.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance } from './office.tsx'
 import { useSession } from './session.tsx'
@@ -58,6 +60,8 @@ export function App() {
       <Route path="/pay/:token" element={<PayPage />} />
       <Route path="/pay/:token/invoice" element={<PayPage />} />
       <Route path="/welcome" element={<Welcome />} />
+      <Route path="/google-sign-in" element={<GoogleSignInPage />} />
+      <Route path="/google-name" element={<GoogleNamePage />} />
       <Route path="/" element={<Home />} />
       <Route element={<RequireSession />}>
         <Route element={<DataGate />}>
@@ -102,6 +106,7 @@ export function App() {
             <Route path="/office/users" element={<UsersPage />} />
             <Route path="/office/audit" element={<AuditPage />} />
             <Route path="/office/export" element={<ExportPage />} />
+            <Route path="/office/admin" element={<AdminPage />} />
             <Route path="/office/techs/:id" element={<TechBalance />} />
           </Route>
         </Route>

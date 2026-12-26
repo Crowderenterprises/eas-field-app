@@ -4,10 +4,46 @@ import { BRAND, PHOTO_LABELS } from '../shared/brand.ts'
 import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, NEXT_STATUS, PREV_STATUS } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
 import { isDnd, jobMoney, openShift } from '../shared/selectors.ts'
-import type { Job } from '../shared/types.ts'
+import type { Job, JobLine } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ContactLine, PayChip, StatusChip, usePage } from './ui.tsx'
+
+function JobLineEdit({ jobId, line }: { jobId: string; line: JobLine }) {
+  const save = useSave()
+  const [price, setPrice] = useState(String(line.price))
+  const [quantity, setQuantity] = useState(String(line.quantity ?? 1))
+  return (
+    <form className="row" style={{ margin: '6px 0 10px' }} onSubmit={(event) => {
+      event.preventDefault()
+      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ id: line.id, price: Number(price), quantity: Number(quantity) }] }))
+    }}>
+      <input aria-label={`${line.name} quantity`} value={quantity} onChange={(event) => setQuantity(event.target.value)} style={{ width: 64 }} />
+      <input aria-label={`${line.name} price`} value={price} onChange={(event) => setPrice(event.target.value)} style={{ width: 88 }} />
+      <button className="btn secondary" type="submit" disabled={save.pending}>Update this job only</button>
+    </form>
+  )
+}
+
+function CustomLine({ jobId }: { jobId: string }) {
+  const save = useSave()
+  const [name, setName] = useState('')
+  const [price, setPrice] = useState('')
+  return (
+    <form className="stack" style={{ marginTop: 12 }} onSubmit={(event) => {
+      event.preventDefault()
+      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ name, price: Number(price), quantity: 1 }] })).then(() => {
+        setName('')
+        setPrice('')
+      })
+    }}>
+      <p className="small muted">A custom line stays on this job only. The standard price book does not change.</p>
+      <input placeholder="Custom line" value={name} onChange={(event) => setName(event.target.value)} />
+      <input placeholder="Price" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} />
+      <button className="btn secondary" type="submit" disabled={save.pending || !name || !price}>Add custom line</button>
+    </form>
+  )
+}
 
 function useCrewJobs(mode: 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -139,6 +175,9 @@ export function JobDetail() {
         )}
         {next === 'on_my_way' && <p className="small muted">On my way is a status only. No text is sent.</p>}
         {dnd && <p className="small">Mister Brush job. Do not text this customer.</p>}
+        {job.status === 'completed' && !dnd && (
+          <a className="btn secondary" href={data.settings.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
+        )}
         {prev && (
           <button className="btn ghost" type="button" disabled={save.pending} onClick={() => setStatus(prev)}>
             Step status back
@@ -165,9 +204,10 @@ export function JobDetail() {
         {job.lines.map((line) => (
           <div key={line.id}>
             <div className="between" style={{ paddingTop: 10 }}>
-              <strong>{line.name}</strong>
+              <strong>{line.name}{line.changedFromStandard ? ' · changed from standard' : ''}</strong>
               <span className="money">{money(line.price)}</span>
             </div>
+            <JobLineEdit jobId={job.id} line={line} />
             {line.checklist.map((item) => (
               <button
                 key={item.id}
@@ -181,6 +221,7 @@ export function JobDetail() {
             ))}
           </div>
         ))}
+        <CustomLine jobId={job.id} />
       </section>
 
       <section className="card">

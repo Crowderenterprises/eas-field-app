@@ -33,7 +33,7 @@ export function currentViewer(): Viewer | null {
 }
 
 export type AuthPlan = {
-  mode: 'demo' | 'local' | 'accounts'
+  mode: 'demo' | 'local' | 'accounts' | 'google'
   ready: boolean
   missing: string[]
   issuer: string
@@ -43,7 +43,7 @@ export type AuthPlan = {
 }
 
 export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
-  const mode = env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : 'demo'
+  const mode = env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : env.AUTH_MODE === 'google' ? 'google' : 'demo'
   const issuer = env.AUTH_ISSUER?.trim() ?? ''
   const audience = env.AUTH_AUDIENCE?.trim() ?? ''
   const jwksUrl = env.AUTH_JWKS_URL?.trim() ?? ''
@@ -56,6 +56,10 @@ export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
     if (!issuer) missing.push('AUTH_ISSUER')
     if (!audience) missing.push('AUTH_AUDIENCE')
     if (!jwksUrl) missing.push('AUTH_JWKS_URL')
+  }
+  if (mode === 'google') {
+    if (!env.GOOGLE_CLIENT_ID?.trim()) missing.push('GOOGLE_CLIENT_ID')
+    if (!env.GOOGLE_CLIENT_SECRET?.trim()) missing.push('GOOGLE_CLIENT_SECRET')
   }
   return {
     mode,
@@ -175,6 +179,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
       users: [],
       sessions: [],
       auditLog: viewer.role === 'owner' ? (data.auditLog ?? []) : [],
+      googleAllowlist: data.googleAllowlist ?? [],
     }
   }
   const jobs = data.jobs.filter((job) => job.techId === viewer.techId)
@@ -206,5 +211,10 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     calendarOutbox: (data.calendarOutbox ?? []).filter((entry) => jobIds.has(entry.jobId)),
     users: [],
     sessions: [],
+    googleAllowlist: [],
+    payRuleLog: (data.payRuleLog ?? []).filter((entry) => entry.techId === viewer.techId),
+    crmLinks: [],
+    processedWebhooks: [],
+    syncPlan: [],
   }
 }

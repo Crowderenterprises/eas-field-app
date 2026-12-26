@@ -11,6 +11,8 @@ export const BRAND = {
 
 export const PAYMENT_POLICY = 'Card, Apple Pay, Google Pay, and Zelle only. No cash, checks, or Cash App.'
 
+export const REVIEW_URL = 'https://g.page/r/CT6yCU38fsPUEAI/review'
+
 export const ZELLE = {
   name: 'CROWDER AIR SOLUTIONS LLC',
   tag: 'expressairsolutions',
