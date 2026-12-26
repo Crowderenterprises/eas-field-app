@@ -323,19 +323,18 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const prepaidInvoice = await j(`${base}/api/pay/demo-hope/invoice`)
       assert.equal(prepaidInvoice.body.surcharge, 0)
 
-      const achLink = await j(`${base}/api/jobs/job_jordan/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
-      const achToken = String(achLink.body.token)
-      await sign(base, achToken, 'Jordan Ellis')
-      const ach = await j(`${base}/api/pay/${achToken}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'ach', outcome: 'succeeded', tip: 0 }),
-      })
-      assert.equal(ach.status, 200)
-      assert.equal((ach.body.view as { state: string; held: boolean }).state, 'pending')
-      assert.equal((ach.body.view as { held: boolean }).held, true)
-      const achInvoice = await j(`${base}/api/pay/${achToken}/invoice`)
-      assert.equal(achInvoice.status, 404)
+      const droppedLink = await j(`${base}/api/jobs/job_jordan/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const droppedToken = String(droppedLink.body.token)
+      await sign(base, droppedToken, 'Jordan Ellis')
+      for (const method of ['ach', 'crypto', 'cash_app']) {
+        const dropped = await j(`${base}/api/pay/${droppedToken}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ method, outcome: 'succeeded', tip: 0 }),
+        })
+        assert.equal(dropped.status, 400)
+        assert.match(String(dropped.body.error), /not offered/)
+      }
 
       const klarnaLink = await j(`${base}/api/jobs/job_priya/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const klarnaToken = String(klarnaLink.body.token)
@@ -361,7 +360,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     }
   })
 
-  test('a processing bank payment is not invoiced until it succeeds', async () => {
+  test('a processing payment is not invoiced until it succeeds', async () => {
     const previousWebhook = process.env.STRIPE_WEBHOOK_SECRET
     const webhookSecret = 'whsec_test_not_a_real_secret'
     process.env.STRIPE_WEBHOOK_SECRET = webhookSecret

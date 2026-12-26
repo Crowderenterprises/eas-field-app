@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
 import { createApp } from './app.ts'
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 
@@ -44,6 +45,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
   test('a live key is refused and a missing key stays local', async () => {
     assert.equal(stripeKeyKind(''), 'missing')
     assert.equal(stripeKeyKind(liveKey), 'live')
+    assert.deepEqual([...STRIPE_PAYMENT_METHOD_ORDER], ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay', 'link'])
+    assert.deepEqual([...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES], ['us_bank_account', 'crypto', 'cashapp'])
     assert.equal(stripeKeyKind(testKey), 'test')
     assert.equal(publishableKeyKind(livePublishable), 'live')
     assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey }).mode, 'local')
@@ -109,6 +112,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(fields.get('line_items[1][price_data][product_data][name]'), null)
     assert.equal(fields.get('payment_method_types[0]'), null)
     assert.equal([...fields.keys()].some((key) => key.startsWith('payment_method_types')), false)
+    assert.equal(fields.get('excluded_payment_method_types[0]'), 'us_bank_account')
+    assert.equal(fields.get('excluded_payment_method_types[1]'), 'crypto')
+    assert.equal(fields.get('excluded_payment_method_types[2]'), 'cashapp')
     assert.equal(fields.get('metadata[payToken]'), 'demo-ivy')
     assert.match(fields.get('success_url') ?? '', /\{CHECKOUT_SESSION_ID\}/)
     const badHost = await createStripeTestCheckout({
@@ -403,11 +409,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ confirmationTokenId: 'ctoken_ach', tip: 0 }),
       })
-      assert.equal(ach.status, 200)
-      assert.equal(ach.body.method, 'ach')
-      assert.equal(ach.body.surcharge, 0)
-      assert.equal(intents.some((raw) => raw.includes('payment_method_types')), false)
+      assert.equal(ach.status, 400)
+      assert.match(String(ach.body.error), /not offered/)
+      assert.equal(intents.some((raw) => [...new URLSearchParams(raw).keys()].some((key) => key.startsWith('payment_method_types'))), false)
       assert.equal(intents.some((raw) => new URLSearchParams(raw).get('automatic_payment_methods[enabled]') === 'true'), true)
+      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[0]') === 'us_bank_account'), true)
+      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[2]') === 'cashapp'), true)
       assert.equal(JSON.stringify(credit.body).includes(testKey), false)
     } finally {
       globalThis.fetch = original

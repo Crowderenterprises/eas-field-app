@@ -403,6 +403,7 @@ export function OfficeMoney() {
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Money</h1>
       <p className="muted">{PAYMENT_POLICY}</p>
+      <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
       <h2>Zelle waiting on the bank</h2>
       <p className="muted">Only the owner confirms a Zelle deposit. The invoice is created after that confirmation.</p>
       {pending.length === 0 && <p className="muted">No Zelle payments are waiting.</p>}
@@ -429,6 +430,66 @@ export function OfficeMoney() {
         </Link>
       ))}
       <Link className="btn secondary" to="/office/settlement">Sunday settlement</Link>
+      {save.error && <p className="error">{save.error}</p>}
+    </div>
+  )
+}
+
+export function UnmatchedPage() {
+  usePage('Unmatched payments')
+  const { data, reload } = useData()
+  const save = useSave()
+  const unmatched = data.unmatchedPayments ?? []
+  const openJobs = data.jobs.filter((job) => jobMoney(data, job).balance > 0)
+  const [jobByPayment, setJobByPayment] = useState<Record<string, string>>({})
+  const [fallbackJob, setFallbackJob] = useState(openJobs[0]?.id ?? '')
+  const [stripePaymentId, setStripePaymentId] = useState('')
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>Unmatched payments</h1>
+      <p className="muted">Tap to Pay from the Stripe app lands here when the job reference is missing and the amount does not match exactly one open job.</p>
+      {unmatched.length === 0 && <p className="muted">No unmatched payments.</p>}
+      {unmatched.map((row) => (
+        <article key={row.id} className="card stack" data-testid="unmatched-row">
+          <div className="between"><strong>{money(row.amount)}</strong><span className="muted">{row.stripePaymentId}</span></div>
+          <p>{row.description || 'No description'}</p>
+          <p className="muted">{row.reason}</p>
+          {row.reference && <p className="muted">Reference {row.reference}</p>}
+          <label className="field">Attach to job
+            <select value={jobByPayment[row.id] ?? ''} onChange={(event) => setJobByPayment({ ...jobByPayment, [row.id]: event.target.value })}>
+              <option value="">Pick a job</option>
+              {openJobs.map((job) => {
+                const customer = data.customers.find((item) => item.id === job.customerId)
+                return <option key={job.id} value={job.id}>{customer?.name ?? job.id} · {money(jobMoney(data, job).balance)}</option>
+              })}
+            </select>
+          </label>
+          <button className="btn" type="button" disabled={save.pending || !jobByPayment[row.id]} onClick={() => save.run(async () => {
+            await save.post(`/api/unmatched/${row.id}/attach`, { jobId: jobByPayment[row.id] })
+            await reload()
+          })}>Attach to job</button>
+        </article>
+      ))}
+      <section className="card stack">
+        <h2>Mark a job paid by Tap to Pay</h2>
+        <p className="muted">Use this when the webhook did not match and you have the Stripe payment id.</p>
+        <label className="field">Job
+          <select value={fallbackJob} onChange={(event) => setFallbackJob(event.target.value)}>
+            {openJobs.map((job) => {
+              const customer = data.customers.find((item) => item.id === job.customerId)
+              return <option key={job.id} value={job.id}>{customer?.name ?? job.id} · {money(jobMoney(data, job).balance)}</option>
+            })}
+          </select>
+        </label>
+        <label className="field">Stripe payment id
+          <input value={stripePaymentId} onChange={(event) => setStripePaymentId(event.target.value)} placeholder="pi_…" />
+        </label>
+        <button className="btn" type="button" disabled={save.pending || !fallbackJob || !stripePaymentId} onClick={() => save.run(async () => {
+          await save.post(`/api/jobs/${fallbackJob}/payments/tap-office`, { stripePaymentId })
+          setStripePaymentId('')
+          await reload()
+        })}>Mark paid</button>
+      </section>
       {save.error && <p className="error">{save.error}</p>}
     </div>
   )
@@ -553,7 +614,8 @@ export function SettingsPage() {
         <h2>Not connected</h2>
         <p><strong>HighLevel CRM.</strong> Two-way sync is built and stays off. Nothing is sent, and no customer message is sent.</p>
         <p><strong>Google Calendar.</strong> Jobs stay in this app until a calendar adapter is turned on.</p>
-        <p><strong>Stripe.</strong> Tap to Pay is a practice flow. A later native app can use Stripe Terminal. Pay links can later be real HighLevel invoice links.</p>
+        <p><strong>Stripe.</strong> Techs take Tap to Pay in the Stripe Dashboard mobile app. This app matches that payment to the job. The practice tap is still on the phone.</p>
+        <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
         <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
         <Link className="btn secondary" to="/office/crm">CRM dry-run</Link>
         <Link className="btn secondary" to="/office/calendar">Calendar dry-run</Link>

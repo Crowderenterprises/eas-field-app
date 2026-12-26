@@ -5,7 +5,9 @@ import { clampSurchargePercent, payOverTimeAvailable, surchargeForFunding, type 
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
+import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { shiftStore } from '../shared/shift.ts'
 import type {
   CatalogItem,
@@ -13,6 +15,7 @@ import type {
   Customer,
   Estimate,
   Invoice,
+  UnmatchedPayment,
   Job,
   JobLine,
   JobSource,
@@ -100,7 +103,7 @@ function methodLabel(method: PayMethod): string {
   return 'Card (test)'
 }
 
-const LINK_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay', 'zelle', 'ach', 'klarna', 'affirm', 'cash_app', 'amazon_pay', 'crypto', 'link']
+const LINK_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay', 'zelle', 'affirm', 'klarna', 'amazon_pay', 'link']
 const CARD_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay']
 
 function fundingOf(value: unknown): CardFunding {
@@ -221,6 +224,14 @@ function ensureCollections(data: StoreData): boolean {
   }
   if (!Array.isArray(data.invoices)) {
     data.invoices = []
+    changed = true
+  }
+  if (!Array.isArray(data.unmatchedPayments)) {
+    data.unmatchedPayments = []
+    changed = true
+  }
+  if (!Array.isArray(data.processedStripeIds)) {
+    data.processedStripeIds = []
     changed = true
   }
   if (typeof data.settings.cardSurchargePercent !== 'number') {
@@ -1153,6 +1164,9 @@ export class Store {
     assertNoCardFields(body)
     const method = body.method
     if (method === 'check' || method === 'cheque') throw new HttpError(400, 'Checks are not accepted.')
+    if (typeof method === 'string' && isDroppedPayMethod(method)) {
+      throw new HttpError(400, 'That payment method is not offered.')
+    }
     if (!LINK_METHODS.includes(method as PayMethod)) {
       throw new HttpError(400, 'Choose a payment method on this page, or Zelle.')
     }
@@ -1194,17 +1208,14 @@ export class Store {
         card: 'Visa',
         apple_pay: 'Apple Pay',
         google_pay: 'Google Pay',
-        ach: 'US bank account',
         klarna: 'Klarna',
         affirm: 'Affirm',
-        cash_app: 'Cash App Pay',
         amazon_pay: 'Amazon Pay',
-        crypto: 'Crypto',
         link: 'Link',
       }
       const percent = cardPercent(data)
       const fee = feeFor(view.balance, percent, method as PayMethod, funding)
-      const settlesLater = method === 'ach'
+      const settlesLater = false
       const payment: Payment = {
         id: uid('pay'),
         jobId: view.jobId,
@@ -1382,6 +1393,7 @@ export class Store {
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
     if (!read.ok) throw new HttpError(read.reason === 'live_key' || read.reason === 'live_session' ? 400 : 502, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    if (isDroppedPayMethod(read.method)) throw new HttpError(400, 'That payment method is not offered.')
     const fee = feeFor(view.balance, view.surchargePercent, read.method, read.funding)
     const amountCents = Math.round(round2(view.balance + fee.surcharge + tip) * 100)
     const started = await createStripeTestIntent({
@@ -1425,6 +1437,7 @@ export class Store {
     if (!quoted.ok || quoted.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
     const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
     if (!read.ok) throw new HttpError(400, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    if (isDroppedPayMethod(read.method)) throw new HttpError(400, 'That payment method is not offered.')
     const fee = feeFor(view.balance, view.surchargePercent, read.method, read.funding)
     const expected = Math.round(round2(view.balance + fee.surcharge + quoted.tipCents / 100) * 100)
     if (quoted.amountCents !== expected || quoted.surchargeCents !== Math.round(fee.surcharge * 100)) {
@@ -1466,7 +1479,12 @@ export class Store {
           client_reference_id?: string
           payment_intent?: string | { id?: string }
           payment_method?: string | { id?: string }
-          metadata?: { payToken?: string; surchargeCents?: string; tipCents?: string }
+          metadata?: Record<string, string> & { payToken?: string; surchargeCents?: string; tipCents?: string }
+          amount_received?: number
+          created?: number
+          description?: string | null
+          payment_method_details?: { type?: string; card_present?: { brand?: string; last4?: string; funding?: string }; interac_present?: { brand?: string; last4?: string; funding?: string } }
+          charges?: { data?: { payment_method_details?: { type?: string } }[] }
         }
       }
     }
@@ -1474,11 +1492,16 @@ export class Store {
       return { ignored: true as const, reason: 'live' }
     }
     const object = body.data?.object
+    if (body.type === 'payment_intent.succeeded' || body.type === 'charge.succeeded') {
+      const inPerson = this.inPersonEvent(body.type, object)
+      if (inPerson) return this.recordInPersonPayment(inPerson)
+    }
     if (body.type === 'payment_intent.processing' || body.type === 'payment_intent.succeeded' || body.type === 'payment_intent.payment_failed') {
       const token = object?.metadata?.payToken ?? ''
       const intentId = object?.id ?? ''
       const amountCents = object?.amount
-      if (!token || !intentId.startsWith('pi_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
+      if (!token) return { ignored: true as const, reason: 'no_pay_link' }
+      if (!intentId.startsWith('pi_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
         throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
       }
       const method = await this.webhookMethod(object?.payment_method)
@@ -1505,6 +1528,217 @@ export class Store {
       return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }, 'pending')
     }
     return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }, 'succeeded')
+  }
+
+  private inPersonEvent(type: string, object: {
+    id?: string
+    amount?: number
+    amount_received?: number
+    created?: number
+    description?: string | null
+    metadata?: Record<string, string> | { payToken?: string }
+    payment_intent?: string | { id?: string }
+    payment_method_details?: { type?: string; card_present?: { brand?: string; last4?: string; funding?: string }; interac_present?: { brand?: string; last4?: string; funding?: string } }
+    charges?: { data?: { payment_method_details?: { type?: string } }[] }
+  } | undefined) {
+    if (!object) return null
+    const metadata = object.metadata ?? {}
+    if (metadata.payToken) return null
+    const details = object.payment_method_details
+    const present = details?.type === 'card_present' || details?.type === 'interac_present'
+      || object.charges?.data?.some((charge) => charge.payment_method_details?.type === 'card_present' || charge.payment_method_details?.type === 'interac_present')
+    const checkoutSession = 'checkout_session' in object || 'session' in object
+    const noted = Boolean(readTapReference(`${object.description ?? ''} ${Object.values(metadata).join(' ')}`))
+    if (!present && checkoutSession) return null
+    if (!present && type === 'charge.succeeded') {
+      const online = Boolean(details?.type && details.type !== 'card_present' && details.type !== 'interac_present')
+      if (online && !noted) return null
+    }
+    const intentId = type === 'payment_intent.succeeded'
+      ? object.id ?? ''
+      : typeof object.payment_intent === 'string' ? object.payment_intent : object.payment_intent?.id ?? ''
+    const chargeId = type === 'charge.succeeded' ? object.id ?? '' : ''
+    const paymentId = intentId.startsWith('pi_') ? intentId : chargeId
+    const amountCents = typeof object.amount_received === 'number' ? object.amount_received : object.amount
+    if (!paymentId || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) return null
+    const card = details?.card_present ?? details?.interac_present
+    const created = typeof object.created === 'number' ? new Date(object.created * 1000) : new Date()
+    return {
+      paymentId,
+      chargeId,
+      amount: round2(amountCents / 100),
+      description: object.description ?? '',
+      metadata,
+      funding: card?.funding ?? '',
+      last4: card?.last4 && /^\d{4}$/.test(card.last4) ? card.last4 : '',
+      brand: card?.brand?.slice(0, 20) || 'Card',
+      day: nyDateISO(created),
+    }
+  }
+
+  private async recordInPersonPayment(input: {
+    paymentId: string
+    chargeId: string
+    amount: number
+    description: string
+    metadata: Record<string, string>
+    funding: string
+    last4: string
+    brand: string
+    day: string
+  }) {
+    return this.update(async (data) => {
+      if (!Array.isArray(data.processedStripeIds)) data.processedStripeIds = []
+      if (!Array.isArray(data.unmatchedPayments)) data.unmatchedPayments = []
+      const ids = [input.paymentId, input.chargeId].filter(Boolean)
+      if (ids.some((id) => data.processedStripeIds.includes(id) || data.payments.some((payment) => payment.reference === id) || data.unmatchedPayments.some((row) => row.stripePaymentId === id || row.chargeId === id))) {
+        return { ignored: true as const, reason: 'duplicate' }
+      }
+      const haystack = `${input.description} ${Object.values(input.metadata).join(' ')}`
+      const reference = readTapReference(haystack) ?? ''
+      const percent = cardPercent(data)
+      let jobId: string | null = null
+      let reason = ''
+      if (reference) {
+        jobId = jobIdForTapReference(data.jobs.map((job) => job.id), reference)
+        const job = jobId ? data.jobs.find((entry) => entry.id === jobId) : undefined
+        if (!job) {
+          jobId = null
+          reason = `Reference ${tapReference(reference)} did not match a job.`
+        } else if (jobMoney(data, job).balance <= 0) {
+          jobId = null
+          reason = `Reference ${tapReference(job.id)} is already paid.`
+        } else if (input.amount + 0.001 < jobMoney(data, job).balance) {
+          jobId = null
+          reason = `Reference ${tapReference(job.id)} was found, but the amount is less than the balance.`
+        }
+      } else {
+        const candidates = data.jobs.filter((job) => {
+          if (!job.techId || job.date !== input.day) return false
+          const balance = jobMoney(data, job).balance
+          return balance > 0 && tapAmountMatches(balance, input.amount, percent)
+        })
+        if (candidates.length === 1) jobId = candidates[0].id
+        else reason = candidates.length === 0
+          ? 'No EAS reference, and the amount did not match an open job for that day.'
+          : 'No EAS reference, and more than one open job matched that amount.'
+      }
+      for (const id of ids) data.processedStripeIds.push(id)
+      if (!jobId) {
+        const row: UnmatchedPayment = {
+          id: uid('unmatched'),
+          stripePaymentId: input.paymentId,
+          chargeId: input.chargeId,
+          amount: input.amount,
+          description: input.description,
+          reference,
+          funding: input.funding,
+          last4: input.last4,
+          brand: input.brand,
+          createdAt: new Date().toISOString(),
+          reason: reason || 'Could not match this Tap to Pay payment.',
+        }
+        data.unmatchedPayments.push(row)
+        audit(data, 'payment', `Unmatched Tap to Pay ${row.stripePaymentId} for $${row.amount.toFixed(2)}. ${row.reason}`)
+        return { matched: false as const, unmatchedId: row.id }
+      }
+      const payment = await this.attachTapPayment(data, jobId, input)
+      return { matched: true as const, jobId, paymentId: payment.id }
+    })
+  }
+
+  private async attachTapPayment(data: StoreData, jobId: string, input: { paymentId: string; amount: number; funding: string; last4: string; brand: string }) {
+    const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+    const balance = jobMoney(data, job).balance
+    if (balance <= 0) throw new HttpError(400, 'That job is already paid.')
+    if (input.amount + 0.001 < balance) throw new HttpError(400, 'That Tap to Pay amount is less than the balance.')
+    const percent = cardPercent(data)
+    const split = tapChargeSplit(balance, input.amount, percent)
+    const funding = fundingOf(input.funding)
+    const surcharge = funding === 'debit' || funding === 'prepaid' ? 0 : split.surcharge
+    const payment: Payment = {
+      id: uid('pay'),
+      jobId,
+      method: 'tap_to_pay',
+      status: 'succeeded',
+      amount: split.amount,
+      tip: surcharge > 0 ? split.tip : round2(split.tip + split.surcharge),
+      surcharge,
+      surchargePercent: surcharge > 0 ? percent : 0,
+      reference: input.paymentId,
+      brand: input.brand || 'Card',
+      last4: input.last4,
+      createdAt: new Date().toISOString(),
+      confirmedAt: null,
+      ...actorStamp(),
+    }
+    if (payment.amount - balance > 0.001) throw new HttpError(400, 'That Tap to Pay amount is higher than the balance.')
+    data.payments.push(payment)
+    issueInvoice(data, payment)
+    audit(data, 'payment', `Tap to Pay ${payment.reference} matched to ${job.id} for $${payment.amount.toFixed(2)}.`)
+    data.activity.push({
+      id: uid('act'),
+      jobId,
+      text: `Tap to Pay from the Stripe app matched ${payment.reference}. No customer message was sent.`,
+      createdAt: new Date().toISOString(),
+    })
+    await queueCrm(data, {
+      kind: 'payment_recorded',
+      jobId,
+      summary: `Tap to Pay ${payment.reference} matched to the job. No customer message was sent.`,
+      customerContact: customerContactFor(job),
+    })
+    return payment
+  }
+
+  listUnmatched() {
+    officeOnly()
+    return this.read((data) => clone(data.unmatchedPayments ?? []))
+  }
+
+  async attachUnmatched(id: string, jobId: string) {
+    officeOnly()
+    return this.update(async (data) => {
+      const row = must((data.unmatchedPayments ?? []).find((entry) => entry.id === id), 'That unmatched payment is not in the list.')
+      if (data.payments.some((payment) => payment.reference === row.stripePaymentId)) {
+        throw new HttpError(409, 'That Stripe payment is already attached.')
+      }
+      const payment = await this.attachTapPayment(data, jobId, {
+        paymentId: row.stripePaymentId,
+        amount: row.amount,
+        funding: row.funding,
+        last4: row.last4,
+        brand: row.brand,
+      })
+      data.unmatchedPayments = data.unmatchedPayments.filter((entry) => entry.id !== id)
+      audit(data, 'payment', `Office attached Tap to Pay ${row.stripePaymentId} to ${jobId}.`)
+      return { payment: clone(payment) }
+    })
+  }
+
+  async markTapPaid(jobId: string, input: { stripePaymentId?: string; amount?: number; funding?: string }) {
+    officeOnly()
+    const stripePaymentId = text(input.stripePaymentId, 80)
+    if (!/^((pi|ch)_[A-Za-z0-9_]+)$/.test(stripePaymentId)) throw new HttpError(400, 'Enter the Stripe payment id.')
+    return this.update(async (data) => {
+      if (!Array.isArray(data.processedStripeIds)) data.processedStripeIds = []
+      const existing = data.payments.find((payment) => payment.reference === stripePaymentId)
+      if (existing) return { payment: clone(existing), already: true as const }
+      const unmatched = (data.unmatchedPayments ?? []).find((row) => row.stripePaymentId === stripePaymentId || row.chargeId === stripePaymentId)
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      const amount = unmatched?.amount ?? (input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount))
+      const payment = await this.attachTapPayment(data, jobId, {
+        paymentId: unmatched?.stripePaymentId ?? stripePaymentId,
+        amount,
+        funding: unmatched?.funding || String(input.funding ?? ''),
+        last4: unmatched?.last4 ?? '',
+        brand: unmatched?.brand ?? 'Card',
+      })
+      if (unmatched) data.unmatchedPayments = data.unmatchedPayments.filter((row) => row.id !== unmatched.id)
+      if (!data.processedStripeIds.includes(payment.reference)) data.processedStripeIds.push(payment.reference)
+      audit(data, 'payment', `Office marked ${jobId} paid by Tap to Pay ${payment.reference}.`)
+      return { payment: clone(payment), already: false as const }
+    })
   }
 
   private requireStripeTest() {

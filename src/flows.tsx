@@ -6,6 +6,7 @@ import { BRAND, PAYMENT_POLICY, normalizeZelleSettings } from '../shared/brand.t
 import { formatWhen, METHOD_LABEL, money, round2 } from '../shared/format.ts'
 import { buildPreviews } from '../shared/preview.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { tapReference } from '../shared/tapPay.ts'
 import type { PayLink, Payment } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -75,9 +76,14 @@ function methodName(payment: Payment): string {
 }
 
 function PayChoices({ jobId, linkFirst = false }: { jobId: string; linkFirst?: boolean }) {
+  const stripeTap = (
+    <Link className="btn" to={`/jobs/${jobId}/tap-stripe`} data-testid="pay-tap-stripe">
+      Tap to Pay (Stripe app)
+    </Link>
+  )
   const tap = (
-    <Link className="btn" to={`/jobs/${jobId}/tap`} data-testid="pay-tap">
-      Tap to Pay
+    <Link className="btn secondary" to={`/jobs/${jobId}/tap`} data-testid="pay-tap">
+      Practice Tap to Pay
     </Link>
   )
   const link = (
@@ -92,9 +98,11 @@ function PayChoices({ jobId, linkFirst = false }: { jobId: string; linkFirst?: b
   )
   return (
     <div className="stack">
-      {linkFirst ? link : tap}
-      <p className="small muted">{linkFirst ? 'Customer opens the link. More ways to pay at checkout, including pay over time with Klarna or Affirm. Zelle stays available. Still a test page.' : 'Contactless card, Apple Pay, or Google Pay on this phone. Practice mode.'}</p>
-      {linkFirst ? tap : link}
+      {linkFirst ? link : stripeTap}
+      <p className="small muted">{linkFirst ? 'Customer opens the link. Pay over time with Affirm or Klarna. Zelle stays available. Still a test page.' : 'Take the tap in the Stripe Dashboard app. This screen shows the amount and the job reference.'}</p>
+      {linkFirst ? stripeTap : link}
+      {tap}
+      <p className="small muted">Practice Tap to Pay stays on this phone. It does not use the Stripe app.</p>
       {zelle}
       <p className="small muted">Zelle stays pending until the office checks the bank.</p>
     </div>
@@ -117,6 +125,53 @@ function PendingCard({ payment }: { payment: Payment }) {
 }
 
 const TIPS = [0, 10, 15, 20]
+
+export function TapStripeFlow() {
+  usePage('Tap to Pay', true)
+  const { job, customer, summary, data } = useJob()
+  const [card, setCard] = useState<'debit' | 'credit'>('debit')
+  if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
+  const percent = data.settings.cardSurchargePercent
+  const fee = surchargeForFunding(summary.balance, percent, 'credit')
+  const debitAmount = summary.balance
+  const creditAmount = round2(summary.balance + fee)
+  const enter = card === 'credit' ? creditAmount : debitAmount
+  const reference = tapReference(job.id)
+  return (
+    <div className="pad stack">
+      <h2>{customer.name}</h2>
+      <p className="muted">Enter this total in the Stripe Dashboard app. Debit and prepaid cards use the balance. A credit card uses the balance plus the {percent}% fee.</p>
+      <div className="btn-row">
+        <button className={card === 'debit' ? 'btn' : 'btn secondary'} type="button" onClick={() => setCard('debit')}>Debit or prepaid</button>
+        <button className={card === 'credit' ? 'btn' : 'btn secondary'} type="button" onClick={() => setCard('credit')}>Credit card</button>
+      </div>
+      <section className="card stack">
+        <p className="muted">Amount to enter</p>
+        <p className="money" data-testid="tap-stripe-amount" style={{ fontSize: '2rem', fontWeight: 750 }}>{money(enter)}</p>
+        <p>Debit or prepaid: <strong>{money(debitAmount)}</strong></p>
+        <p>Credit card, including the {percent}% fee: <strong>{money(creditAmount)}</strong></p>
+        {fee <= 0 && <p className="muted">The card fee is off, so both amounts are the balance.</p>}
+      </section>
+      <section className="card stack">
+        <p className="muted">Job reference</p>
+        <p data-testid="tap-stripe-ref" style={{ fontSize: '1.4rem', fontWeight: 750 }}>{reference}</p>
+        <p className="muted">Put this in the Stripe app description or note so the payment can match this job.</p>
+      </section>
+      <section className="card stack">
+        <strong>In the Stripe Dashboard app</strong>
+        <ol className="plain">
+          <li>Open the Stripe Dashboard app on this phone, signed in to the same Stripe account.</li>
+          <li>Tap +, then Charge a card or send an invoice.</li>
+          <li>Enter {money(enter)}.</li>
+          <li>Add {reference} in the description or note.</li>
+          <li>Choose Tap to Pay, then have the customer tap their card or phone.</li>
+        </ol>
+        <p className="small muted">Stripe does not publish a link that opens Tap to Pay, so these steps are the way in. This app matches the payment when Stripe sends the webhook. Nothing is charged from this screen.</p>
+      </section>
+      <Link className="btn secondary" to={`/jobs/${job.id}/pay`}>Back to payment</Link>
+    </div>
+  )
+}
 
 export function TapFlow() {
   usePage('Tap to Pay', true)
@@ -249,7 +304,7 @@ export function LinkFlow() {
 
   return (
     <div className="pad stack">
-      <p className="tiny">Payment link · more ways to pay at checkout, including pay over time with Klarna or Affirm. Zelle stays available.</p>
+      <p className="tiny">Payment link · Pay over time with Affirm or Klarna. Zelle stays available.</p>
       {summary.balance >= (data.settings.payOverTimeMinimum ?? 500) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
       <p className="small muted">The customer opens this link. This app does not text or email them.</p>
       {loadError && <p className="error">{loadError}</p>}
@@ -354,7 +409,7 @@ export function ZelleFlow() {
   )
 }
 
-type PayChoice = 'card' | 'apple_pay' | 'google_pay' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
+type PayChoice = 'card' | 'apple_pay' | 'google_pay' | 'affirm' | 'klarna' | 'amazon_pay' | 'link'
 
 type PayView = {
   customerName: string
@@ -378,13 +433,10 @@ type PayView = {
   zelle?: { name: string; tag: string; memo: string }
 }
 
-const NON_CARD: { method: PayChoice; label: string }[] = [
-  { method: 'ach', label: 'US bank account (test)' },
-  { method: 'klarna', label: 'Klarna (test)' },
+const LATER_METHODS: { method: PayChoice; label: string }[] = [
   { method: 'affirm', label: 'Affirm (test)' },
-  { method: 'cash_app', label: 'Cash App Pay (test)' },
+  { method: 'klarna', label: 'Klarna (test)' },
   { method: 'amazon_pay', label: 'Amazon Pay (test)' },
-  { method: 'crypto', label: 'Crypto (test)' },
   { method: 'link', label: 'Link (test)' },
 ]
 
@@ -494,24 +546,10 @@ export function PayPage() {
         setDone(true)
         void loadInvoice()
       } else if (method === 'zelle') setNotice('Zelle is marked pending. The office confirms it after the deposit shows in the bank.')
-      else if (method === 'ach') setNotice('This bank payment is processing. The invoice is ready after it settles.')
       else if (outcome === 'failed') setError('That test card was declined. Nothing was charged.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not record the test payment.')
     } finally {
-      setPending(false)
-    }
-  }
-
-  async function startStripe() {
-    if (!view) return
-    setPending(true)
-    setError(null)
-    try {
-      const result = await post<{ url?: string }>(`/api/pay/${token}/checkout`, { tip: tipAmount() })
-      if (result.url) window.location.assign(result.url)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Stripe test checkout did not start.')
       setPending(false)
     }
   }
@@ -569,41 +607,33 @@ export function PayPage() {
             <button className="btn" type="button" data-testid="save-signature" disabled={pending || !signName.trim() || !signData.startsWith('data:image/')} onClick={() => void sign()}>
               Save signature
             </button>
-            <button className="btn secondary" type="button" disabled>More ways to pay at checkout</button>
+            <button className="btn secondary" type="button" disabled>Pay over time with Affirm or Klarna</button>
             <button className="btn secondary" type="button" disabled>Zelle</button>
             {error && <p className="error">{error}</p>}
           </section>
         ) : (
           <>
             <p className="muted">Signed by {view.signatureName}.</p>
-            <p data-testid="pay-methods-copy">More ways to pay at checkout, including pay over time with Klarna or Affirm.</p>
+            <p data-testid="pay-methods-copy">Pay over time with Affirm or Klarna.</p>
             <div className="chips">
               {TIPS.map((pct) => (
                 <button key={pct} className={tipPct === pct ? 'chip selected' : 'chip'} type="button" onClick={() => setTipPct(pct)}>{pct === 0 ? 'No tip' : `${pct}% tip`}</button>
               ))}
             </div>
             {view.stripe?.mode === 'stripe_test' && view.stripe.publishableKey ? (
-              <>
-                <StripePay
-                  token={token}
-                  publishableKey={view.stripe.publishableKey}
-                  tip={tipAmount()}
-                  view={view}
-                  onPaid={() => { setDone(true); void loadInvoice(); void api<PayView>(`/api/pay/${token}`).then(setView) }}
-                  onProcessing={() => { setNotice('This payment is processing. The invoice is ready after it settles.'); void api<PayView>(`/api/pay/${token}`).then(setView) }}
-                />
-                <button className="btn secondary" type="button" data-testid="choose-card" disabled={pending} onClick={() => void startStripe()}>
-                  Continue to Stripe test checkout
-                </button>
-              </>
+              <StripePay
+                token={token}
+                publishableKey={view.stripe.publishableKey}
+                tip={tipAmount()}
+                view={view}
+                onPaid={() => { setDone(true); void loadInvoice(); void api<PayView>(`/api/pay/${token}`).then(setView) }}
+                onProcessing={() => { setNotice('This payment is processing. The invoice is ready after it settles.'); void api<PayView>(`/api/pay/${token}`).then(setView) }}
+              />
             ) : (
               <>
+                <button className="btn" type="button" data-testid="choose-card" onClick={() => { setChoice('card'); setFunding(null) }}>Card (credit/debit)</button>
                 <button className="wallet apple" type="button" data-testid="wallet-apple" onClick={() => { setChoice('apple_pay'); setFunding(null) }}>Apple Pay (test)</button>
                 <button className="wallet google" type="button" data-testid="wallet-google" onClick={() => { setChoice('google_pay'); setFunding(null) }}>Google Pay (test)</button>
-                <button className="btn" type="button" data-testid="choose-card" onClick={() => { setChoice('card'); setFunding(null) }}>Card (test)</button>
-                {NON_CARD.map((item) => (
-                  <button key={item.method} className="btn secondary" type="button" data-testid={`pay-${item.method}`} onClick={() => { setChoice(item.method); setFunding(null) }}>{item.label}</button>
-                ))}
               </>
             )}
             {choice && choice !== 'card' && choice !== 'stripe' && (
@@ -621,7 +651,7 @@ export function PayPage() {
                 )}
                 <div className="between"><span>Tip</span><span className="money">{money(totals.tip)}</span></div>
                 <div className="between"><strong>Total to pay</strong><strong className="money">{money(totals.total)}</strong></div>
-                <p className="small muted">The fee is on a credit card only, and only on the job balance. Debit, prepaid, bank, and pay-over-time methods have no fee. Tips are not charged a fee.</p>
+                <p className="small muted">The fee is on a credit card only, and only on the job balance. Debit, prepaid, and pay-over-time methods have no fee. Tips are not charged a fee.</p>
                 <button className="btn" type="button" disabled={pending || ((choice === 'apple_pay' || choice === 'google_pay') && !funding)} onClick={() => void pay(choice, 'succeeded', '', funding ?? undefined)}>Pay (test)</button>
               </section>
             )}
@@ -646,14 +676,9 @@ export function PayPage() {
                 {funding && <CardForm pending={pending} onPay={(outcome, last4) => pay('card', outcome, last4, funding)} />}
               </>
             )}
-            <p className="small muted">
-              {view.stripe?.mode === 'stripe_test'
-                ? 'Stripe test mode. Checkout shows the payment methods turned on for that Stripe account. A live card is not charged. Checks are not accepted.'
-                : 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved. Checks are not accepted.'}
-            </p>
             {view.zelle && (
-              <section className="zelle-pay">
-                <p className="tiny">Or send with Zelle — no card surcharge</p>
+              <section className="zelle-pay" data-testid="pay-zelle">
+                <p className="tiny">Zelle — no card surcharge</p>
                 <strong className="zelle-name">{view.zelle.name}</strong>
                 <p className="zelle-tag">
                   <span className="tiny">Zelle tag</span>
@@ -668,6 +693,14 @@ export function PayPage() {
                 </button>
               </section>
             )}
+            {!(view.stripe?.mode === 'stripe_test' && view.stripe.publishableKey) && LATER_METHODS.map((item) => (
+              <button key={item.method} className="btn secondary" type="button" data-testid={`pay-${item.method}`} onClick={() => { setChoice(item.method); setFunding(null) }}>{item.label}</button>
+            ))}
+            <p className="small muted">
+              {view.stripe?.mode === 'stripe_test'
+                ? 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, and Link are offered in that order. A live card is not charged. Checks are not accepted.'
+                : 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved. Checks are not accepted.'}
+            </p>
             {notice && <p>{notice}</p>}
             {error && <p className="error">{error}</p>}
           </>

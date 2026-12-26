@@ -518,6 +518,22 @@ export function createSeed(today: string): StoreData {
     zipMoves: [],
     crmLinks: [],
     processedWebhooks: [],
+    processedStripeIds: [],
+    unmatchedPayments: [
+      {
+        id: 'unmatched_sample',
+        stripePaymentId: 'pi_test_unmatched_sample',
+        chargeId: 'ch_test_unmatched_sample',
+        amount: 12.34,
+        description: 'Sample Tap to Pay with no job reference',
+        reference: '',
+        funding: 'credit',
+        last4: '4242',
+        brand: 'Visa',
+        createdAt: timestampNY(today, 12, 10),
+        reason: 'No EAS reference, and the amount did not match exactly one open job.',
+      },
+    ],
     syncPlan: [],
   }
   for (const [index, item] of data.catalog.entries()) {

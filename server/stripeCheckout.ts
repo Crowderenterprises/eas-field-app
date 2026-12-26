@@ -2,12 +2,13 @@
  * Stripe test payments for the customer pay link.
  * A missing key leaves the page on the built-in test buttons.
  * A live key is refused and never sent to Stripe.
- * Checkout does not pass payment_method_types, so Stripe shows the methods turned on for the account.
- * The credit-card fee is decided from card.funding before the customer confirms.
+ * The pay page uses the Payment Element with a deferred intent and automatic payment methods.
+ * ACH, crypto, and Cash App Pay are excluded. The credit-card fee is decided from card.funding before the customer confirms.
  */
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CardFunding } from '../shared/billing.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES } from '../shared/payMethods.ts'
 import type { PayMethod } from '../shared/types.ts'
 
 const CHECKOUT_URL = 'https://api.stripe.com/v1/checkout/sessions'
@@ -166,6 +167,9 @@ export async function createStripeTestCheckout(
     'payment_intent_data[metadata][payToken]': input.token,
     'payment_intent_data[metadata][jobId]': input.jobId,
   }
+  EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
+    fields[`excluded_payment_method_types[${index}]`] = type
+  })
   lines.forEach((line, index) => {
     fields[`line_items[${index}][quantity]`] = '1'
     fields[`line_items[${index}][price_data][currency]`] = 'usd'
@@ -297,6 +301,9 @@ export async function createStripeTestIntent(
     'metadata[balanceCents]': String(input.balanceCents),
     'metadata[surchargeCents]': String(input.surchargeCents),
   }
+  EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
+    fields[`excluded_payment_method_types[${index}]`] = type
+  })
   if (input.surchargeCents > 0) {
     fields['amount_details[surcharge][amount]'] = String(input.surchargeCents)
     fields['amount_details[surcharge][enforce_validation]'] = 'enabled'

@@ -24,7 +24,7 @@ Open http://localhost:3000. Pick Office or a technician on the welcome screen. T
 
 ## What is a placeholder
 
-- The customer pay link says more ways to pay at checkout, including pay over time with Klarna or Affirm. Zelle stays available. Checks are not accepted. Until a Stripe test key is added, the page uses test buttons. A credit card shows the fee before confirm. Debit, prepaid, and non-card methods have no fee. A card starting with `4242` succeeds. One starting with `4000` declines. No full card number is stored. A live Stripe key is refused.
+- The customer pay link says “Pay over time with Affirm or Klarna.” Zelle stays available. Checks are not accepted. ACH, crypto, and Cash App Pay are not offered. Until a Stripe test key is added, the page uses test buttons in this order: Card, Apple Pay, Google Pay, Zelle, Affirm, Klarna, Amazon Pay, Link. A credit card shows the fee before confirm. Debit, prepaid, and non-card methods have no fee. A card starting with `4242` succeeds. One starting with `4000` declines. No full card number is stored. A live Stripe key is refused.
 - Text and email only show a preview, then the app records that a demo message was "sent."
 - The route map is a sketch of the day's stops, not live traffic.
 - HighLevel, Google Calendar, and Stripe adapters return "not configured" until the approvals in `GO-LIVE.md`. Nothing in this build charges a card or writes to the live CRM.

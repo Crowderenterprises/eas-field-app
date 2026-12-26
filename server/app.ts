@@ -322,6 +322,18 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.recordTap(req.params.id, req.body ?? {}))
   }))
 
+  app.post('/api/jobs/:id/payments/tap-office', asyncRoute(async (req, res) => {
+    res.json(await store.markTapPaid(req.params.id, req.body ?? {}))
+  }))
+
+  app.get('/api/unmatched', asyncRoute(async (_req, res) => {
+    res.json(await store.listUnmatched())
+  }))
+
+  app.post('/api/unmatched/:id/attach', asyncRoute(async (req, res) => {
+    res.json(await store.attachUnmatched(req.params.id, String(req.body?.jobId ?? '')))
+  }))
+
   app.post('/api/jobs/:id/payments/zelle', asyncRoute(async (req, res) => {
     res.json(await store.recordZelle(req.params.id, req.body ?? {}))
   }))

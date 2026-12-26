@@ -1,13 +1,13 @@
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useDataState } from './data.tsx'
 import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
-import { LinkFlow, PayHub, PayPage, TapFlow, ZelleFlow } from './flows.tsx'
+import { LinkFlow, PayHub, PayPage, TapFlow, TapStripeFlow, ZelleFlow } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
 import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
 import { AdminPage } from './admin.tsx'
 import { GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
 import { StaffInvoicePage } from './invoice.tsx'
-import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance } from './office.tsx'
+import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
 import { useSession } from './session.tsx'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
 
@@ -73,6 +73,7 @@ export function App() {
             <Route path="/jobs/:id/pay" element={<PayHub />} />
             <Route path="/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/jobs/:id/tap" element={<TapFlow />} />
+            <Route path="/jobs/:id/tap-stripe" element={<TapStripeFlow />} />
             <Route path="/jobs/:id/link" element={<LinkFlow />} />
             <Route path="/jobs/:id/zelle" element={<ZelleFlow />} />
             <Route path="/jobs/:id/photos" element={<PhotosPage />} />
@@ -96,6 +97,7 @@ export function App() {
             <Route path="/office/jobs/:id" element={<JobForm />} />
             <Route path="/office/team" element={<TeamPage />} />
             <Route path="/office/money" element={<OfficeMoney />} />
+            <Route path="/office/unmatched" element={<UnmatchedPage />} />
             <Route path="/office/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/office/settlement" element={<SettlementPage />} />
             <Route path="/office/catalog" element={<CatalogScreen />} />

@@ -207,6 +207,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
+    unmatchedPayments: [],
     auditLog: [],
     calendarOutbox: (data.calendarOutbox ?? []).filter((entry) => jobIds.has(entry.jobId)),
     users: [],
@@ -216,6 +217,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     zipMoves: [],
     crmLinks: [],
     processedWebhooks: [],
+    processedStripeIds: [],
     syncPlan: [],
   }
 }

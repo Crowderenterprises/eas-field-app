@@ -149,21 +149,33 @@ Live charges are off. No Stripe account is connected.
 | Card | Test result on the customer pay link. 4242 succeeds, 4000 declines. A full card number is rejected. The customer signs first, then chooses credit, debit, or prepaid. The credit-card fee is shown before they confirm. | `STRIPE_SECRET_KEY` (`sk_test_` or `rk_test_`) and `STRIPE_PUBLISHABLE_KEY` (`pk_test_`). Live keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused. |
 | Apple Pay | Test button on the customer pay link. It does not talk to Apple. The fee applies only if that wallet card is credit. | The same two test keys, with Apple Pay turned on in that Stripe test account. |
 | Google Pay | Test button on the customer pay link. It does not talk to Google. The fee applies only if that wallet card is credit. | The same two test keys, with Google Pay turned on in that Stripe test account. |
-| Payment link | The worker copies or opens a link. The customer signs, then sees more ways to pay at checkout, including pay over time with Klarna or Affirm. Zelle stays on the page. Nothing is texted or emailed. | Stripe test Checkout replaces the local test buttons when both test keys are set. Checkout does not pass `payment_method_types`, so Stripe shows the methods turned on for that account. Zelle stays. |
+| Payment link | The worker copies or opens a link. The customer signs, then pays. The page says “Pay over time with Affirm or Klarna.” Test buttons are ordered Card, Apple Pay, Google Pay, Zelle, Affirm, Klarna, Amazon Pay, Link. Nothing is texted or emailed. | With both test keys, the pay page uses the Stripe Payment Element, a deferred intent, and automatic payment methods. `paymentMethodOrder` is card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, Link. ACH, crypto, and Cash App Pay are excluded. Zelle stays on the page after the Stripe methods, because Zelle is not a Stripe method. |
 | Zelle | Ready. QR, payee CROWDER AIR SOLUTIONS LLC, tag `expressairsolutions`. No fee. Pending until the owner confirms the deposit. | No processor. Only the owner confirms the bank deposit. The invoice is created after that confirmation. |
-| Tap to Pay | Practice flow only. Stripe Terminal is not used. The fee is recorded only when the practice tap is marked credit. | A later native app and a Stripe Terminal test account. This website cannot take a real tap. |
+| Tap to Pay | The job pay screen has Tap to Pay (Stripe app). It shows the debit or prepaid amount, the credit-card total with the 3% fee, and the EAS job reference. The tech takes the tap in the Stripe Dashboard mobile app. The practice tap is still available. | The same Stripe test account, with the Dashboard mobile app signed in. Stripe does not document a deep link that opens Tap to Pay, so the screen gives the steps. |
 
-The credit-card fee defaults to 3% and cannot be set above 3%. Set `CARD_SURCHARGE_PERCENT` on the server, or change it in office Settings. `0` turns the fee off. The fee applies only to a credit card, and only to the job balance. Debit cards, prepaid cards, ACH, Klarna, Affirm, Cash App Pay, Amazon Pay, crypto, Link bank, and Zelle have no fee. Tips are not charged a fee. The fee is shown before the customer confirms, stored on the payment, and shown on the receipt and invoice. It is not counted as payment of the job balance.
+The credit-card fee defaults to 3% and cannot be set above 3%. Set `CARD_SURCHARGE_PERCENT` on the server, or change it in office Settings. `0` turns the fee off. The fee applies only to a credit card, and only to the job balance. Debit cards, prepaid cards, Affirm, Klarna, Amazon Pay, Link, and Zelle have no fee. Tips are not charged a fee. The fee is shown before the customer confirms, stored on the payment, and shown on the receipt and invoice. It is not counted as payment of the job balance. US bank account (ACH), crypto, and Cash App Pay are not offered.
 
-With Stripe test keys, the pay page collects the payment method first, checks `card.funding` on the server, and adds the fee only when funding is `credit`. The customer sees that fee before confirming. Estimates and pay links at or over the pay-over-time amount show “Pay over time available.” The default is $500, and office Settings can change it.
+With Stripe test keys, the pay page collects the payment method first, checks `card.funding` on the server, and adds the fee only when funding is `credit`. The customer sees that fee before confirming. Estimates and pay links at or over the pay-over-time amount show “Pay over time available.” The default is $500, and office Settings can change it. A payment that is still processing does not create an invoice until it succeeds.
 
-Stripe test Checkout needs all three of these server variables. Do not put the values in the repo:
+Stripe test mode on Render needs these environment variables. Do not put the values in the repo:
 
 1. `STRIPE_SECRET_KEY` — a test secret (`sk_test_` or `rk_test_`).
 2. `STRIPE_PUBLISHABLE_KEY` — the matching test publishable key (`pk_test_`).
-3. `STRIPE_WEBHOOK_SECRET` — the signing secret for `POST /api/stripe/webhook`.
+3. `STRIPE_WEBHOOK_SECRET` — the signing secret for the webhook.
 
-Point the Stripe test webhook at `https://<your-host>/api/stripe/webhook` and subscribe to `checkout.session.completed`, `payment_intent.processing`, `payment_intent.succeeded`, and `payment_intent.payment_failed`. A bank payment can stay in processing. The invoice is final only when the payment succeeds. A failed payment does not create an invoice. A live event does not mark anything paid. Without both test keys, the page stays on the built-in test buttons. Without the webhook secret, the webhook endpoint refuses the event.
+The webhook URL path is `/api/stripe/webhook`. On Render that is `https://<your-host>/api/stripe/webhook`.
+
+Subscribe the Stripe test webhook to these events:
+
+- `checkout.session.completed`
+- `checkout.session.async_payment_succeeded`
+- `checkout.session.async_payment_failed`
+- `payment_intent.processing`
+- `payment_intent.succeeded`
+- `payment_intent.payment_failed`
+- `charge.succeeded`
+
+A bank payment can stay in processing. The invoice is final only when the payment succeeds. A failed payment does not create an invoice. A live event does not mark anything paid. An in-person Tap to Pay from the Stripe Dashboard app is matched by the EAS reference, or by one exact amount on the same day for a tech’s open job. If that is not unique, the payment goes to the office Unmatched payments list. A repeated event for the same Stripe payment id is ignored. Without both test keys, the page stays on the built-in test buttons. Without the webhook secret, the webhook endpoint refuses the event.
 
 After a succeeded card or other Stripe test payment, or after the owner confirms Zelle, the app creates an invoice with the line items, fee, tip, payment method, signature, and job photos. In this demo the invoice is only a preview: “Would be texted and emailed to the customer.” Nothing is sent. Mister Brush invoices stay held and would not be sent. Customer contact on the invoice is (470) 470-4078 and support@expressairsolutions.com.
 

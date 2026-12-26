@@ -44,8 +44,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'A worker can copy or open a link. The customer signs first. More ways to pay at checkout, including pay over time with Klarna or Affirm. The credit-card fee is shown before confirm. Zelle has no surcharge. Nothing is texted or emailed.',
-    needs: 'Stripe test Checkout uses the payment methods turned on in that Stripe account. The fee is added only for a credit card, after the card type is known. Zelle stays on the page either way. Mister Brush jobs are never marked sent.',
+    now: 'A worker can copy or open a link. The customer signs first. The page says pay over time with Affirm or Klarna. The credit-card fee is shown before confirm. Zelle has no surcharge. Nothing is texted or emailed.',
+    needs: 'With Stripe test keys, the Payment Element offers card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, and Link in that order. ACH, crypto, and Cash App Pay are not offered. The fee is added only for a credit card, after the card type is known. Zelle stays on the page. Mister Brush jobs are never marked sent.',
   },
   {
     id: 'zelle',
@@ -62,8 +62,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'blocked',
-    now: 'The phone flow is practice only. The server’s Stripe Terminal connection returns not configured and is not used.',
-    needs: 'Real Tap to Pay needs a later native app and a Stripe Terminal test account he approves. This web demo cannot take a tap from a card.',
+    now: 'The job pay screen shows Tap to Pay (Stripe app). The tech enters the amount and the EAS job reference in the Stripe Dashboard app. A webhook match marks the job paid. The old practice tap is still on the phone.',
+    needs: 'The same Stripe test account, with Tap to Pay turned on in the Stripe Dashboard mobile app. No separate Express Air app is published. Live charges stay off until he approves them.',
   },
 ]
 

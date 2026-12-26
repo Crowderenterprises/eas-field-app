@@ -311,6 +311,20 @@ export type GoogleAllowEntry = {
   active: boolean
 }
 
+export type UnmatchedPayment = {
+  id: string
+  stripePaymentId: string
+  chargeId: string
+  amount: number
+  description: string
+  reference: string
+  funding: string
+  last4: string
+  brand: string
+  createdAt: string
+  reason: string
+}
+
 export type PayRuleChange = {
   id: string
   techId: string
@@ -375,6 +389,8 @@ export type StoreData = {
   zipMoves: ZipMove[]
   crmLinks: CrmLink[]
   processedWebhooks: string[]
+  processedStripeIds: string[]
+  unmatchedPayments: UnmatchedPayment[]
   syncPlan: SyncPlanRow[]
 }
 

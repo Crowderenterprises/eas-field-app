@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { money, round2 } from '../shared/format.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
 import { post } from './api.ts'
 
 type PayView = {
@@ -21,7 +22,7 @@ type Quote = {
 
 type StripeElements = {
   submit: () => Promise<{ error?: { message?: string } }>
-  create: (kind: 'payment') => { mount: (node: HTMLElement) => void; unmount: () => void }
+  create: (kind: 'payment', options?: { paymentMethodOrder?: string[]; excludedPaymentMethodTypes?: string[] }) => { mount: (node: HTMLElement) => void; unmount: () => void }
 }
 
 type StripeLike = {
@@ -85,8 +86,15 @@ export function StripePay({
     loadStripe().then(() => {
       if (cancel || !window.Stripe || !mountRef.current) return
       const stripe = window.Stripe(publishableKey)
-      const elements = stripe.elements({ mode: 'payment', amount, currency: 'usd' })
-      const payment = elements.create('payment')
+      const elements = stripe.elements({
+        mode: 'payment',
+        amount,
+        currency: 'usd',
+        excludedPaymentMethodTypes: [...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES],
+      })
+      const payment = elements.create('payment', {
+        paymentMethodOrder: [...STRIPE_PAYMENT_METHOD_ORDER],
+      })
       payment.mount(mountRef.current)
       stripeRef.current = stripe
       elementsRef.current = elements
@@ -148,7 +156,7 @@ export function StripePay({
   return (
     <section className="card stack" data-testid="stripe-element">
       <strong>Stripe test checkout</strong>
-      <p className="small muted">More ways to pay at checkout, including pay over time with Klarna or Affirm. The credit-card fee is shown after the card type is known, and before you confirm.</p>
+      <p className="small muted">Pay over time with Affirm or Klarna. The credit-card fee is shown after the card type is known, and before you confirm.</p>
       <div ref={mountRef} />
       {!quote && (
         <button className="btn" type="button" data-testid="stripe-review" disabled={!ready || pending} onClick={() => void review()}>
