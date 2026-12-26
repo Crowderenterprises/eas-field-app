@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createPublicKey, createVerify } from 'node:crypto'
 import type { Request } from 'express'
+import { nyDateISO, pilotWeekBounds } from '../shared/format.ts'
 import type { StoreData } from '../shared/types.ts'
+import { sampleDataOn } from './sampleData.ts'
 
 export type Viewer = {
   role: 'owner' | 'office' | 'technician'
@@ -190,7 +192,8 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
       surchargeRefunds: data.surchargeRefunds ?? [],
     }
   }
-  const jobs = data.jobs.filter((job) => job.techId === viewer.techId)
+  const window = sampleDataOn() ? null : pilotWeekBounds(nyDateISO())
+  const jobs = data.jobs.filter((job) => job.techId === viewer.techId && (!window || (job.date >= window.start && job.date <= window.end)))
   const jobIds = new Set(jobs.map((job) => job.id))
   const estimates = data.estimates.filter((estimate) => estimate.techId === viewer.techId)
   const customerIds = new Set<string>([

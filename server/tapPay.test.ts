@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { jobMoney } from '../shared/selectors.ts'
-import { tapReference } from '../shared/tapPay.ts'
+import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, terminalIosUrl } from '../shared/stripeApps.ts'
+import { tapDescription, tapReference } from '../shared/tapPay.ts'
 import type { Job, StoreData } from '../shared/types.ts'
 import { createApp } from './app.ts'
 
@@ -85,6 +86,32 @@ function balanceOf(boot: Record<string, unknown>, jobId: string) {
   return jobMoney(data, job).balance
 }
 
+describe('stripe terminal open links and description', () => {
+  test('builds a short description and keeps the iPhone link configurable', () => {
+    const description = tapDescription({
+      jobId: 'job_helen',
+      customerName: 'Helen Cho',
+      services: ['Air duct cleaning', 'Dryer vent'],
+      date: '2026-12-26',
+    })
+    assert.equal(description, 'EAS-helen | Helen Cho | Air duct cleaning, Dryer vent | 12/26')
+    assert.equal(description.includes('470'), false)
+    assert.ok(description.length <= 200)
+    const long = tapDescription({
+      jobId: 'job_helen',
+      customerName: 'Helen Cho',
+      services: ['Air duct cleaning', 'Dryer vent cleaning', 'UV light', 'AC coil cleaning', 'Chimney cap', 'Chimney sweep', 'Dryer vent brush', 'Return vent cleaning', 'Supply vent cleaning', 'Extra one', 'Extra two'],
+      date: '2026-12-26',
+    })
+    assert.ok(long.length <= 200)
+    assert.match(long, /\+\d+ more/)
+    assert.equal(androidTerminalIntent(), 'intent://#Intent;package=com.stripe.standalonepos.android;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.stripe.standalonepos.android;end')
+    assert.equal(terminalIosUrl(''), STRIPE_TERMINAL_APP_STORE)
+    assert.equal(terminalIosUrl('stripe://'), 'stripe://')
+    assert.equal(terminalIosUrl('javascript:alert(1)'), STRIPE_TERMINAL_APP_STORE)
+  })
+})
+
 describe('stripe app tap to pay matching', { concurrency: false }, () => {
   test('an EAS reference matches the open job and finalizes the invoice', async () => {
     await withWebhook(async (base, send) => {
@@ -93,12 +120,19 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
       const before = await j(`${base}/api/bootstrap`)
       const balance = balanceOf(before.body, 'job_helen')
       assert.equal(balance, 478)
-      const matched = await send(presentIntent({ id: 'pi_tap_ref_helen', amount: balance, description: 'On site EAS-helen', funding: 'debit' }))
+      const waiting = await j(`${base}/api/jobs/job_helen/tap/status`)
+      assert.equal(waiting.status, 200)
+      assert.equal(waiting.body.paid, false)
+      assert.equal(waiting.body.status, 'waiting')
+      const matched = await send(presentIntent({ id: 'pi_tap_ref_helen', amount: balance, description: 'EAS-helen | Helen Cho | Air duct cleaning, Dryer vent | 12/26', funding: 'debit' }))
       assert.equal(matched.status, 200)
       assert.equal(matched.body.matched, true)
       assert.equal(matched.body.jobId, 'job_helen')
       const after = await j(`${base}/api/bootstrap`)
       assert.equal(balanceOf(after.body, 'job_helen'), 0)
+      const paid = await j(`${base}/api/jobs/job_helen/tap/status`)
+      assert.equal(paid.body.paid, true)
+      assert.equal(paid.body.status, 'paid')
       const payment = (after.body.payments as { jobId: string; reference: string; method: string; surcharge: number }[]).find((row) => row.reference === 'pi_tap_ref_helen')
       assert.equal(payment?.jobId, 'job_helen')
       assert.equal(payment?.method, 'tap_to_pay')

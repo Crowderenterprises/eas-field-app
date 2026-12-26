@@ -81,6 +81,7 @@ export function App() {
       <Route element={<RequireSession />}>
         <Route element={<DataGate />}>
           <Route element={<TechLayout />}>
+            <Route path="/week" element={<JobsHome mode="week" />} />
             <Route path="/today" element={<JobsHome mode="today" />} />
             <Route path="/upcoming" element={<JobsHome mode="upcoming" />} />
             <Route path="/past" element={<JobsHome mode="past" />} />

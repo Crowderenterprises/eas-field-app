@@ -11,6 +11,7 @@ import { isDnd, jobMoney, jobPrice } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
+import { terminalIosUrl } from '../shared/stripeApps.ts'
 import { shiftStore } from '../shared/shift.ts'
 import type {
   CatalogItem,
@@ -85,7 +86,11 @@ function pilotMemory() {
 }
 
 function liveStripeReady() {
-  return livePaymentsOn() && stripeKeyKind(process.env.STRIPE_SECRET_KEY) === 'live'
+  if (!livePaymentsOn()) return false
+  const dedicated = process.env.STRIPE_LIVE_SECRET_KEY?.trim() ?? ''
+  const liveHook = process.env.STRIPE_LIVE_WEBHOOK_SECRET?.trim() ?? ''
+  if (stripeKeyKind(dedicated) === 'live' && liveHook) return true
+  return stripeKeyKind(process.env.STRIPE_SECRET_KEY) === 'live'
 }
 
 function stripeKeyRefused(kind: ReturnType<typeof stripeKeyKind>) {
@@ -786,6 +791,7 @@ export class Store {
         tapApp: tapAppFromEnv() === 'stripe_terminal' && data.settings.tapToPayProvider !== 'stripe_terminal' && !process.env.TAP_APP
           ? data.settings.tapToPayProvider
           : tapAppFromEnv(),
+        stripeTerminalIosUrl: terminalIosUrl(process.env.STRIPE_TERMINAL_IOS_URL),
       }
     })
   }
@@ -2220,6 +2226,20 @@ export class Store {
       customerContact: customerContactFor(job),
     })
     return payment
+  }
+
+  tapPayStatus(jobId: string) {
+    return this.read((data) => {
+      ownJob(data, jobId)
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      const balance = jobMoney(data, job).balance
+      return {
+        jobId: job.id,
+        paid: balance <= 0,
+        balance,
+        status: balance <= 0 ? 'paid' as const : 'waiting' as const,
+      }
+    })
   }
 
   prepareStripeTap(jobId: string, input: { tip?: unknown; cardChoice?: unknown }) {

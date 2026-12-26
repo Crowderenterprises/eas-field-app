@@ -139,4 +139,74 @@ describe('document send and pilot store', { concurrency: false }, () => {
       restore(previous)
     }
   })
+
+  test('a contact with no email is sent the invoice by text only', async () => {
+    const previous = {
+      SAMPLE_DATA: process.env.SAMPLE_DATA,
+      HIGHLEVEL_SEND: process.env.HIGHLEVEL_SEND,
+      HIGHLEVEL_TOKEN: process.env.HIGHLEVEL_TOKEN,
+      HIGHLEVEL_LOCATION_ID: process.env.HIGHLEVEL_LOCATION_ID,
+      DATABASE_URL: process.env.DATABASE_URL,
+    }
+    process.env.SAMPLE_DATA = 'off'
+    delete process.env.DATABASE_URL
+    process.env.HIGHLEVEL_TOKEN = 'hl-token-test'
+    process.env.HIGHLEVEL_LOCATION_ID = 'Dbs7UaJZQxQa9Id1tniu'
+    process.env.HIGHLEVEL_SEND = '1'
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-send-text-'))
+    const store = new Store(path.join(dir, 'store.json'))
+    const messages: { type?: string; fromNumber?: string; emailTo?: string }[] = []
+    const notes: string[] = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/contacts/contact_text') && !url.includes('/notes') && !url.includes('/tags')) {
+        return new Response(JSON.stringify({ contact: { id: 'contact_text', name: 'TEST Text', phone: '4045550188', email: '', tags: [] } }), { status: 200 })
+      }
+      if (url.includes('/medias/files')) return new Response(JSON.stringify({ files: [] }), { status: 200 })
+      if (url.includes('/medias/folder')) return new Response(JSON.stringify({ id: 'folder_1' }), { status: 200 })
+      if (url.includes('/medias/upload-file')) return new Response(JSON.stringify({ fileId: 'file_1', url: 'https://files.example/invoice.pdf' }), { status: 200 })
+      if (url.includes('/notes')) {
+        notes.push(String(init?.body ?? ''))
+        return new Response(JSON.stringify({ note: { id: 'note_1' } }), { status: 201 })
+      }
+      if (url.includes('/conversations/messages')) {
+        messages.push(JSON.parse(String(init?.body ?? '{}')) as { type?: string })
+        return new Response(JSON.stringify({ messageId: 'msg_text', status: 'pending' }), { status: 201 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+    try {
+      const start = new Date(Date.now() + 60 * 60 * 1000).toISOString()
+      await store.importHighLevel(async (input) => {
+        const url = String(input)
+        if (url.includes('/calendars/events')) {
+          const calendarId = new URL(url).searchParams.get('calendarId')
+          if (calendarId === 'CNxLh9BFTMyTKqOI1mZh') {
+            return new Response(JSON.stringify({ events: [{ id: 'appt_text', calendarId, contactId: 'contact_text', startTime: start, endTime: start, title: 'TEST Text' }] }), { status: 200 })
+          }
+          return new Response(JSON.stringify({ events: [] }), { status: 200 })
+        }
+        if (url.includes('/contacts/contact_text/notes')) return new Response(JSON.stringify({ notes: [] }), { status: 200 })
+        if (url.includes('/contacts/contact_text')) {
+          return new Response(JSON.stringify({ contact: { id: 'contact_text', name: 'TEST Text', phone: '4045550188', email: '', tags: [] } }), { status: 200 })
+        }
+        return new Response('{}', { status: 404 })
+      })
+      const boot = await store.bootstrap()
+      const job = (boot.jobs as { id: string }[]).find((row) => row.id.startsWith('job_hl_'))
+      assert.ok(job)
+      const sent = await store.sendCustomerDocument(job.id, { kind: 'invoice' })
+      assert.equal(sent.sends.length, 1)
+      assert.equal(sent.sends[0]?.channel, 'sms')
+      assert.equal(messages.length, 1)
+      assert.equal(messages[0]?.type, 'SMS')
+      assert.equal(messages[0]?.fromNumber, '+14704704078')
+      assert.equal(messages.some((row) => row.type === 'Email'), false)
+      assert.match(notes.join('\n'), /by text/)
+    } finally {
+      globalThis.fetch = original
+      restore(previous)
+    }
+  })
 })

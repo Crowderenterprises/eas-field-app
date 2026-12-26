@@ -1,4 +1,4 @@
-import { addDays, nyDateISO, nyDateTime, timestampNY, weekRange } from '../shared/format.ts'
+import { nyDateISO, nyDateTime, pilotWeekBounds, timestampNY } from '../shared/format.ts'
 import type { CatalogItem, Customer, Job, StoreData } from '../shared/types.ts'
 import { techIdForHighLevelUser } from './officeConfig.ts'
 import { OWNER_TECH_ID, sampleDataOn } from './sampleData.ts'
@@ -104,14 +104,13 @@ function lineFor(catalog: CatalogItem[], catalogId: string, price: number | null
 }
 
 export function pilotJobWindow(now = new Date()) {
-  const today = nyDateISO(now)
-  const thisWeek = weekRange(today)
-  const startDate = addDays(thisWeek.start, -7)
+  const bounds = pilotWeekBounds(nyDateISO(now))
+  const startDate = bounds.start
   return {
     startDate,
-    endDate: thisWeek.end,
+    endDate: bounds.end,
     startMs: Date.parse(timestampNY(startDate, 0, 0)),
-    endMs: Date.parse(timestampNY(thisWeek.end, 23, 59)) + 59_999,
+    endMs: Date.parse(timestampNY(bounds.end, 23, 59)) + 59_999,
   }
 }
 

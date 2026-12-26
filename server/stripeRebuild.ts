@@ -30,7 +30,8 @@ async function search(secret: string, query: string, fetchImpl: typeof fetch): P
 }
 
 export async function rebuildPaymentsFromStripe(data: StoreData, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch) {
-  const secret = env.STRIPE_SECRET_KEY?.trim() ?? ''
+  const dedicated = env.STRIPE_LIVE_SECRET_KEY?.trim() ?? ''
+  const secret = stripeKeyKind(dedicated) === 'live' && livePaymentsOn(env) ? dedicated : (env.STRIPE_SECRET_KEY?.trim() ?? '')
   const kind = stripeKeyKind(secret)
   if (kind !== 'test' && !(kind === 'live' && livePaymentsOn(env))) return 0
   let added = 0

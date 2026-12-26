@@ -68,6 +68,11 @@ export function timestampNY(isoDate: string, hour: number, minute: number): stri
   throw new Error(`Could not place ${isoDate} ${hour}:${minute} in New York time`)
 }
 
+export function pilotWeekBounds(today: string): { start: string; end: string } {
+  const thisWeek = weekRange(today)
+  return { start: addDays(thisWeek.start, -7), end: thisWeek.end }
+}
+
 export function weekRange(isoDate: string): { start: string; end: string } {
   const [y, m, d] = isoDate.split('-').map(Number)
   const weekday = new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay()

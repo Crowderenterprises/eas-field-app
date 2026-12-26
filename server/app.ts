@@ -73,14 +73,16 @@ export function createApp(dataFile: string, existing?: Store) {
   const app = express()
   app.disable('x-powered-by')
   app.post('/api/stripe/webhook', express.raw({ type: 'application/json', limit: '1mb' }), asyncRoute(async (req, res) => {
-    const secret = process.env.STRIPE_WEBHOOK_SECRET?.trim() ?? ''
-    if (!secret) {
+    const secrets = [process.env.STRIPE_WEBHOOK_SECRET, process.env.STRIPE_LIVE_WEBHOOK_SECRET]
+      .map((value) => value?.trim() ?? '')
+      .filter(Boolean)
+    if (secrets.length === 0) {
       res.status(503).json({ error: 'Stripe webhook is not configured.' })
       return
     }
     const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : ''
     const header = req.get('stripe-signature') ?? ''
-    if (!verifyStripeWebhook(raw, header, secret)) {
+    if (!secrets.some((secret) => verifyStripeWebhook(raw, header, secret))) {
       res.status(400).json({ error: 'Webhook signature did not match.' })
       return
     }
@@ -371,6 +373,10 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/tap/prepare', asyncRoute(async (req, res) => {
     res.json(await store.prepareStripeTap(req.params.id, req.body ?? {}))
+  }))
+
+  app.get('/api/jobs/:id/tap/status', asyncRoute(async (req, res) => {
+    res.json(await store.tapPayStatus(req.params.id))
   }))
 
   app.post('/api/tap/return', asyncRoute(async (req, res) => {

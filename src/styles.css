@@ -246,7 +246,7 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600;
 
 .seg { display: flex; background: var(--card); border-radius: 12px; padding: 4px; border: 1px solid var(--line); }
 .seg a, .seg button { flex: 1; }
-.seg a, .seg button { text-align: center; text-decoration: none; color: var(--muted); font-weight: 700; min-height: 40px; display: grid; place-items: center; border-radius: 9px; border: 0; background: transparent; }
+.seg a, .seg button { text-align: center; text-decoration: none; color: var(--muted); font-weight: 700; font-size: 0.92rem; min-height: 44px; display: grid; place-items: center; border-radius: 9px; border: 0; background: transparent; }
 .seg a.active, .seg button.active { background: var(--fill); color: var(--on-fill); }
 
 .job-card {

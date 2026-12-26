@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PHOTO_LABELS } from '../shared/brand.ts'
-import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, NEXT_STATUS, PREV_STATUS } from '../shared/format.ts'
+import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, NEXT_STATUS, PREV_STATUS, pilotWeekBounds, round2 } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
 import { changeOrderDue, pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney, openShift } from '../shared/selectors.ts'
@@ -12,11 +12,15 @@ import { useSession } from './session.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { ContactLine, PayChip, StatusChip, usePage } from './ui.tsx'
 
-function useCrewJobs(mode: 'today' | 'upcoming' | 'past') {
+function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
   const { session } = useSession()
   let jobs = data.jobs.slice()
   if (session?.role === 'technician') jobs = jobs.filter((job) => job.techId === session.techId)
+  if (mode === 'week') {
+    const window = pilotWeekBounds(data.today)
+    jobs = jobs.filter((job) => job.date >= window.start && job.date <= window.end)
+  }
   if (mode === 'today') jobs = jobs.filter((job) => job.date === data.today)
   if (mode === 'upcoming') jobs = jobs.filter((job) => job.date > data.today)
   if (mode === 'past') jobs = jobs.filter((job) => job.date < data.today)
@@ -24,9 +28,10 @@ function useCrewJobs(mode: 'today' | 'upcoming' | 'past') {
   return { data, jobs, session }
 }
 
-export function JobsHome({ mode }: { mode: 'today' | 'upcoming' | 'past' }) {
-  const title = mode === 'today' ? 'Today' : mode === 'upcoming' ? 'Upcoming' : 'Past'
+export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past' }) {
+  const title = mode === 'week' ? 'Week' : mode === 'today' ? 'Today' : mode === 'upcoming' ? 'Upcoming' : 'Past'
   usePage(title)
+  const navigate = useNavigate()
   const { data, jobs, session } = useCrewJobs(mode)
   const shift = session?.role === 'technician' ? openShift(data, session.techId) : null
   const groups = new Map<string, Job[]>()
@@ -36,13 +41,19 @@ export function JobsHome({ mode }: { mode: 'today' | 'upcoming' | 'past' }) {
     groups.set(job.date, list)
   }
 
+  useEffect(() => {
+    if (data.sampleData === false && mode === 'today') navigate('/week', { replace: true })
+  }, [data.sampleData, mode, navigate])
+
   return (
     <div className="pad stack">
       <nav className="seg" aria-label="Job days">
+        <Link to="/week" className={mode === 'week' ? 'active' : ''}>Week</Link>
         <Link to="/today" className={mode === 'today' ? 'active' : ''}>Today</Link>
         <Link to="/upcoming" className={mode === 'upcoming' ? 'active' : ''}>Upcoming</Link>
         <Link to="/past" className={mode === 'past' ? 'active' : ''}>Past</Link>
       </nav>
+      {mode === 'week' && <p className="muted">Monday to Sunday, this week and last week.</p>}
       {mode === 'today' && session?.role === 'technician' && (
         <Link to="/clock" className="card" data-testid="clock-strip">
           <strong>{shift ? 'Clocked in' : 'Not clocked in'}</strong>
@@ -52,7 +63,7 @@ export function JobsHome({ mode }: { mode: 'today' | 'upcoming' | 'past' }) {
       {session?.role !== 'technician' && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
       {jobs.length === 0 && (
         <div className="card">
-          <h2>{mode === 'today' ? 'Nothing on the list today.' : mode === 'upcoming' ? 'No upcoming jobs.' : 'No past jobs yet.'}</h2>
+          <h2>{mode === 'week' ? 'No jobs this week or last week.' : mode === 'today' ? 'Nothing on the list today.' : mode === 'upcoming' ? 'No upcoming jobs.' : 'No past jobs yet.'}</h2>
           <p className="muted">The office can add one from the dispatch board.</p>
         </div>
       )}
@@ -122,8 +133,8 @@ export function JobDetail() {
   const done = job.lines.reduce((sum, line) => sum + line.checklist.filter((item) => item.done).length, 0)
   const signed = Boolean((job.paySignedAt && job.paySignName) || data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId)))
   const pendingOrder = pendingChangeOrder(data, job.id)
-  const due = pendingOrder ? changeOrderDue(data, job) : summary.balance
-  const lockedAdd = pendingOrder ? Math.max(0, due - summary.balance) : 0
+  const payable = summary.balance
+  const lockedAdd = pendingOrder ? Math.max(0, round2(changeOrderDue(data, job) - payable)) : 0
 
   async function setStatus(status: Job['status']) {
     const result = await save.run(() => save.post(`/api/jobs/${job!.id}/status`, { status }))
@@ -143,8 +154,8 @@ export function JobDetail() {
         <h2>{customer?.name}</h2>
         <p>{address}</p>
         <p className="muted">{formatDay(job.date)} · {formatWindow(job.start, job.end)}</p>
-        <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(due > 0 ? due : summary.price)}</p>
-        <p className="muted">{due > 0 ? `${money(due)} still open` : 'Paid'}</p>
+        <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(payable > 0 ? payable : summary.price)}</p>
+        <p className="muted">{payable > 0 ? `${money(payable)} still open` : 'Paid'}</p>
         <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="add-or-edit-items">Add or edit items</Link>
         {pendingOrder && (
           <section className="card stack" data-testid="change-order-pending">

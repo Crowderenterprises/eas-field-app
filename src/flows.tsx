@@ -5,14 +5,15 @@ import { type CardFunding } from '../shared/billing.ts'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { formatWhen, METHOD_LABEL, money, round2 } from '../shared/format.ts'
 import { buildPreviews } from '../shared/preview.ts'
-import { changeOrderDue, pendingChangeOrder } from '../shared/changeOrders.ts'
+import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
-import { stripeAppLinks } from '../shared/stripeApps.ts'
-import { tapReference } from '../shared/tapPay.ts'
+import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, stripeAppLinks, terminalIosUrl } from '../shared/stripeApps.ts'
+import { tapDescription, tapReference } from '../shared/tapPay.ts'
 import type { PayLink, Payment } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
+import { useSession } from './session.tsx'
 import { InvoiceDocument, type InvoiceView } from './invoice.tsx'
 import { getTapToPayDriver } from './payments/tapToPay.ts'
 import { SignaturePad } from './signPad.tsx'
@@ -55,7 +56,7 @@ export function PayHub() {
   const latest = [...data.payments].reverse().find((payment) => payment.jobId === job.id && payment.status === 'succeeded')
   const pending = data.payments.find((payment) => payment.jobId === job.id && payment.status === 'pending')
   const pendingOrder = pendingChangeOrder(data, job.id)
-  const due = pendingOrder ? changeOrderDue(data, job) : summary.balance
+  const due = summary.balance
   const tapMessage = params.get('tap')
   return (
     <div className="pad stack">
@@ -275,15 +276,63 @@ function PaymentForStripeTap() {
 
 function StripeAppTapFlow() {
   const { job, customer, summary, data } = useJob()
+  const { session } = useSession()
+  const { reload } = useData()
   const save = useSave()
   const [copied, setCopied] = useState('')
+  const [payState, setPayState] = useState<'idle' | 'waiting' | 'paid'>('idle')
+  const [officeId, setOfficeId] = useState('')
+  const description = job && customer ? tapDescription({
+    jobId: job.id,
+    customerName: customer.name,
+    services: job.lines.map((line) => line.name),
+    date: job.date,
+  }) : ''
+
+  useEffect(() => {
+    if (!description || !jobSigned(data, job ?? { id: '', customerId: '', paySignedAt: null, paySignName: '' })) return
+    void navigator.clipboard.writeText(description).then(() => setCopied('description')).catch(() => setCopied(''))
+  }, [description, data, job])
+
+  useEffect(() => {
+    if (!job) return
+    const jobId = job.id
+    let cancelled = false
+    async function check() {
+      try {
+        const status = await api<{ paid: boolean }>(`/api/jobs/${jobId}/tap/status`)
+        if (cancelled) return
+        setPayState(status.paid ? 'paid' : 'waiting')
+        if (status.paid) await reload()
+      } catch {
+        if (!cancelled) setPayState('waiting')
+      }
+    }
+    function onVisible() {
+      if (document.visibilityState === 'visible') void check()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    void check()
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void check()
+    }, 4000)
+    return () => {
+      cancelled = true
+      document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(timer)
+    }
+  }, [job, reload])
+
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
   const app = (data.tapApp ?? data.settings.tapToPayProvider) === 'stripe_dashboard' ? 'stripe_dashboard' : 'stripe_terminal'
   const links = stripeAppLinks(app)
   const enter = summary.balance
   const reference = tapReference(job.id)
-  const storeHref = /android/i.test(navigator.userAgent) ? links.playStore : links.appStore
+  const android = /android/i.test(navigator.userAgent)
+  const iosUrl = terminalIosUrl(data.stripeTerminalIosUrl)
+  const office = session?.role === 'owner' || session?.role === 'office'
+  const openLabel = app === 'stripe_dashboard' ? 'Open Stripe Dashboard' : 'Open Stripe Terminal'
 
   async function copy(label: string, value: string) {
     try {
@@ -295,35 +344,62 @@ function StripeAppTapFlow() {
   }
 
   async function openApp() {
-    await save.run(() => save.post(`/api/jobs/${job!.id}/tap/prepare`, { tip: 0, cardChoice: 'unknown' }))
-    window.location.href = storeHref
+    const prepared = await save.run(() => save.post(`/api/jobs/${job!.id}/tap/prepare`, { tip: 0, cardChoice: 'unknown' }))
+    if (!prepared) return
+    setPayState('waiting')
+    await copy('description', description)
+    if (android) {
+      window.location.href = androidTerminalIntent(links.playStore)
+      return
+    }
+    window.location.href = iosUrl
+    if (!iosUrl.startsWith('https://apps.apple.com/')) {
+      window.setTimeout(() => {
+        if (document.visibilityState === 'visible') window.location.href = STRIPE_TERMINAL_APP_STORE
+      }, 1500)
+    }
   }
 
   return (
     <div className="pad stack">
       <h2>{customer.name}</h2>
-      <p className="muted">Type this amount in the {links.name} app. There is no amount prefill.{data.surchargePlan.disclosureVisible ? ' Tap to Pay charges the job price with no card surcharge.' : ' Tap to Pay charges the job price.'}</p>
-      <section className="card stack">
-        <p className="muted">Amount to enter</p>
-        <p className="money" data-testid="tap-stripe-amount" style={{ fontSize: '2.6rem', fontWeight: 750 }}>{money(enter)}</p>
-        <button className="btn secondary" type="button" data-testid="tap-copy-amount" onClick={() => void copy('amount', enter.toFixed(2))}>Copy amount</button>
-        {copied === 'amount' && <p className="small">Copied the amount.</p>}
-        {data.surchargePlan.disclosureVisible && <p className="muted">No card surcharge on Tap to Pay.</p>}
-      </section>
-      <section className="card stack">
-        <p className="muted">Job code</p>
-        <p data-testid="tap-stripe-ref" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{reference}</p>
-        <button className="btn secondary" type="button" data-testid="tap-copy-code" onClick={() => void copy('code', reference)}>Copy job code</button>
-        {copied === 'code' && <p className="small">Copied the job code.</p>}
-        <p className="muted">Type {reference} in the payment description.</p>
-      </section>
+      <p className="money" data-testid="tap-stripe-amount" style={{ fontSize: '2.6rem', fontWeight: 750 }}>{money(enter)}</p>
+      <p data-testid="tap-stripe-ref" style={{ fontSize: '1.4rem', fontWeight: 750 }}>{reference}</p>
+      <p className="small" data-testid="tap-stripe-description">{description}</p>
+      <button className="btn tap-launch" type="button" data-testid="tap-copy-description" onClick={() => void copy('description', description)}>Copy description</button>
+      {copied === 'description' && <p className="small">Copied the description.</p>}
+      <button className="btn tap-launch" type="button" data-testid="tap-copy-amount" onClick={() => void copy('amount', enter.toFixed(2))}>Copy amount</button>
+      {copied === 'amount' && <p className="small">Copied the amount.</p>}
+      {data.surchargePlan.disclosureVisible && <p className="muted">No card surcharge on Tap to Pay.</p>}
       {save.error && <p className="error">{save.error}</p>}
       <button className="btn tap-launch" type="button" data-testid="tap-open-stripe-app" disabled={save.pending} onClick={() => void openApp()}>
-        Open {links.name}
+        {openLabel}
       </button>
-      <p className="small muted">Stripe does not publish a link that opens this app with the amount filled in. Install the app if it is not on this phone, then enter the amount and job code.</p>
-      <a className="btn secondary" href={links.appStore} target="_blank" rel="noreferrer">App Store</a>
-      <a className="btn secondary" href={links.playStore} target="_blank" rel="noreferrer">Google Play</a>
+      <p className="small" data-testid="tap-terminal-hint">In Terminal: type the amount, paste into Description, then Charge.</p>
+      {payState === 'paid' && <p data-testid="tap-paid">Paid ✓</p>}
+      {payState === 'waiting' && <p data-testid="tap-waiting">Waiting for payment…</p>}
+      {office && payState !== 'paid' && (
+        <section className="card stack" data-testid="tap-office-paid">
+          <strong>It’s paid</strong>
+          <input value={officeId} onChange={(event) => setOfficeId(event.target.value)} placeholder="pi_ or ch_" data-testid="tap-office-id" />
+          <button
+            className="btn secondary"
+            type="button"
+            data-testid="tap-office-confirm"
+            disabled={save.pending || !officeId.trim()}
+            onClick={() => {
+              void save.run(() => save.post(`/api/jobs/${job.id}/payments/tap-office`, { stripePaymentId: officeId.trim() })).then((result) => {
+                if (result) {
+                  setPayState('paid')
+                  void reload()
+                }
+              })
+            }}
+          >
+            It’s paid
+          </button>
+        </section>
+      )}
       <Link className="btn secondary" to={`/jobs/${job.id}/link`} data-testid="tap-text-pay-link">{data.surchargePlan.disclosureVisible ? 'Text pay link instead (card fee applies to credit cards)' : 'Text pay link instead'}</Link>
       <Link className="btn secondary" to={`/jobs/${job.id}/pay`}>Back to payment</Link>
     </div>

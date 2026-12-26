@@ -93,6 +93,7 @@ function Ribbon() {
 
 export function TechChrome({ children }: { children: ReactNode }) {
   const page = useContext(PageCtx)
+  const { data } = useData()
   return (
     <div className="stage">
       <div className="phone">
@@ -105,7 +106,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
         <Ribbon />
         <div className="scroll">{children}</div>
         <nav className="tabbar" aria-label="Technician">
-          <Tab to="/today" label="Jobs" icon="jobs" />
+          <Tab to={data.sampleData === false ? '/week' : '/today'} label="Jobs" icon="jobs" />
           <Tab to="/route" label="Route" icon="route" />
           <Tab to="/clock" label="Clock" icon="clock" />
           <Tab to="/more" label="More" icon="more" />

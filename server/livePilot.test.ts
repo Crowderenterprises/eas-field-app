@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
+import { scopeStore } from './access.ts'
+import { nyDateISO, pilotWeekBounds } from '../shared/format.ts'
 import { applyImportedAppointments, BLOCKED_CALENDAR_ID, fetchUpcomingAppointments, IMPORT_CALENDARS } from './highlevelImport.ts'
 import { createLiveStore, createSeed } from './seed.ts'
 import { createApp } from './app.ts'
@@ -188,6 +190,78 @@ describe('live pilot', { concurrency: false }, () => {
     } finally {
       restore(previous)
       await close()
+    }
+  })
+
+  test('live restricted key and live webhook secret match a card_present payment', async () => {
+    const previous = {
+      LIVE_PAYMENTS: process.env.LIVE_PAYMENTS,
+      STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
+      STRIPE_LIVE_SECRET_KEY: process.env.STRIPE_LIVE_SECRET_KEY,
+      STRIPE_LIVE_WEBHOOK_SECRET: process.env.STRIPE_LIVE_WEBHOOK_SECRET,
+      STRIPE_WEBHOOK_SECRET: process.env.STRIPE_WEBHOOK_SECRET,
+    }
+    process.env.LIVE_PAYMENTS = '1'
+    delete process.env.STRIPE_SECRET_KEY
+    process.env.STRIPE_LIVE_SECRET_KEY = 'rk_live_not_real'
+    process.env.STRIPE_LIVE_WEBHOOK_SECRET = 'whsec_live_dedicated_not_real'
+    delete process.env.STRIPE_WEBHOOK_SECRET
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-live-dedicated-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    try {
+      await j(`http://127.0.0.1:${port}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
+      const event = {
+        type: 'payment_intent.succeeded',
+        livemode: true,
+        data: {
+          object: {
+            id: 'pi_live_dedicated',
+            livemode: true,
+            amount: 47800,
+            amount_received: 47800,
+            created: Math.floor(Date.now() / 1000),
+            description: 'EAS-helen | Helen Cho | Air duct cleaning | 12/26',
+            metadata: {},
+            payment_method_details: { type: 'card_present', card_present: { brand: 'visa', last4: '4242', funding: 'credit' } },
+          },
+        },
+      }
+      const payload = JSON.stringify(event)
+      const timestamp = Math.floor(Date.now() / 1000)
+      const signature = createHmac('sha256', 'whsec_live_dedicated_not_real').update(`${timestamp}.${payload}`).digest('hex')
+      const sent = await j(`http://127.0.0.1:${port}/api/stripe/webhook`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'stripe-signature': `t=${timestamp},v1=${signature}` },
+        body: payload,
+      })
+      assert.equal(sent.status, 200)
+      assert.equal(sent.body.matched, true)
+      assert.equal(sent.body.jobId, 'job_helen')
+    } finally {
+      restore(previous)
+      await close()
+    }
+  })
+
+  test('sample off keeps a technician on this week and last week', () => {
+    const previous = process.env.SAMPLE_DATA
+    process.env.SAMPLE_DATA = 'off'
+    try {
+      const today = nyDateISO()
+      const bounds = pilotWeekBounds(today)
+      assert.equal(pilotWeekBounds('2026-12-26').start, '2026-12-14')
+      assert.equal(pilotWeekBounds('2026-12-26').end, '2026-12-27')
+      const data = createSeed(today)
+      const mine = data.jobs.find((job) => job.techId === 'tech_devin')
+      assert.ok(mine)
+      const outside = { ...mine, id: 'job_old', date: '2020-01-06' }
+      data.jobs.push(outside)
+      const scoped = scopeStore(data, { role: 'technician', techId: 'tech_devin', name: 'Devin Brooks' })
+      assert.equal(scoped.jobs.some((job) => job.id === 'job_old'), false)
+      assert.equal(scoped.jobs.every((job) => job.techId === 'tech_devin' && job.date >= bounds.start && job.date <= bounds.end), true)
+    } finally {
+      if (previous == null) delete process.env.SAMPLE_DATA
+      else process.env.SAMPLE_DATA = previous
     }
   })
 
