@@ -1,11 +1,12 @@
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useDataState } from './data.tsx'
 import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
-import { LinkFlow, PayHub, PayPage, TapFlow, TapReturnPage, TapStripeFlow, ZelleFlow } from './flows.tsx'
-import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
+import { LinkFlow, PayHub, PayPage, TapFlow, TapReturnPage, TapStripeFlow, ZelleFlow, ZelleQrPage } from './flows.tsx'
+import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage, SendDocumentPage, SignJobPage } from './job.tsx'
 import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
 import { AdminPage } from './admin.tsx'
 import { GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
+import { ChangeOrderSignPage, JobItemsPage, PublicChangeOrderPage } from './changeOrder.tsx'
 import { StaffInvoicePage } from './invoice.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
 import { useSession } from './session.tsx'
@@ -28,7 +29,7 @@ function RequireSession() {
 function DataGate() {
   const { data, loading, error, reload } = useDataState()
   if (loading && !data) return <Loading />
-  if (!data) return <LoadError message={error ?? 'Could not load the demo.'} onRetry={() => void reload()} />
+  if (!data) return <LoadError message={error?.includes('Sign-in not configured') ? 'Sign-in not configured' : (error ?? 'Could not load the demo.')} onRetry={() => void reload()} />
   return <Outlet />
 }
 
@@ -59,6 +60,7 @@ export function App() {
     <Routes>
       <Route path="/pay/:token" element={<PayPage />} />
       <Route path="/pay/:token/invoice" element={<PayPage />} />
+      <Route path="/change-order/:token" element={<PublicChangeOrderPage />} />
       <Route path="/tap/return" element={<TapReturnPage />} />
       <Route path="/welcome" element={<Welcome />} />
       <Route path="/google-sign-in" element={<GoogleSignInPage />} />
@@ -72,12 +74,17 @@ export function App() {
             <Route path="/past" element={<JobsHome mode="past" />} />
             <Route path="/jobs/:id" element={<JobDetail />} />
             <Route path="/jobs/:id/pay" element={<PayHub />} />
+            <Route path="/jobs/:id/sign" element={<SignJobPage />} />
+            <Route path="/jobs/:id/items" element={<JobItemsPage />} />
+            <Route path="/jobs/:id/change-order" element={<ChangeOrderSignPage />} />
             <Route path="/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/jobs/:id/tap" element={<TapFlow />} />
             <Route path="/jobs/:id/tap-stripe" element={<TapStripeFlow />} />
             <Route path="/jobs/:id/link" element={<LinkFlow />} />
             <Route path="/jobs/:id/zelle" element={<ZelleFlow />} />
+            <Route path="/jobs/:id/zelle-qr" element={<ZelleQrPage />} />
             <Route path="/jobs/:id/photos" element={<PhotosPage />} />
+            <Route path="/jobs/:id/send" element={<SendDocumentPage />} />
             <Route path="/jobs/:id/notes" element={<NotesPage />} />
             <Route path="/jobs/:id/chat" element={<ChatPage />} />
             <Route path="/jobs/:id/review" element={<ReviewPage />} />

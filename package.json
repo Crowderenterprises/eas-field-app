@@ -11,7 +11,8 @@
     "build": "vite build",
     "start": "tsx server/index.ts",
     "typecheck": "tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.server.json --noEmit",
-    "test": "tsx --test server/*.test.ts"
+    "test": "tsx --test server/*.test.ts",
+    "highlevel:write-test": "tsx scripts/highlevel-write-test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

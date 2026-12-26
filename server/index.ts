@@ -16,8 +16,10 @@ app.listen(port, '0.0.0.0', () => {
 })
 
 const pullMinutes = Number(process.env.HIGHLEVEL_PULL_MINUTES || 15)
-if (process.env.HIGHLEVEL_SEND === '1' && process.env.HIGHLEVEL_TOKEN && Number.isFinite(pullMinutes) && pullMinutes > 0) {
+if (process.env.HIGHLEVEL_TOKEN && process.env.HIGHLEVEL_LOCATION_ID && Number.isFinite(pullMinutes) && pullMinutes > 0) {
+  store.importHighLevel().catch(() => undefined)
   setInterval(() => {
-    store.reconcileHighLevel().catch(() => undefined)
+    store.importHighLevel().catch(() => undefined)
+    if (process.env.HIGHLEVEL_SEND === '1') store.reconcileHighLevel().catch(() => undefined)
   }, pullMinutes * 60 * 1000).unref()
 }

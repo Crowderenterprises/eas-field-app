@@ -58,6 +58,7 @@ function cookieValue(req: Request, name: string) {
 
 function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
+  if (req.path.startsWith('/api/change-orders/')) return true
   if (req.method === 'POST' && req.path === '/api/stripe/webhook') return true
   if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
   if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
@@ -95,6 +96,10 @@ export function createApp(dataFile: string, existing?: Store) {
   app.use(express.json({ limit: '8mb' }))
   app.use((req, _res, next) => {
     const plan = authPlan()
+    if (plan.mode === 'unconfigured' && req.path.startsWith('/api') && !isOpenApi(req)) {
+      next(new AccessError(503, 'Sign-in not configured'))
+      return
+    }
     if (!req.path.startsWith('/api') || plan.mode === 'demo' || isOpenApi(req)) {
       runAs(null, () => next())
       return
@@ -210,7 +215,7 @@ export function createApp(dataFile: string, existing?: Store) {
       throw new AccessError(401, 'Google sign-in state did not match.')
     }
     const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
-    const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' ? '/today' : '/office'
+    const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' || result.viewer.techId ? '/today' : '/office'
     res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
   }))
 
@@ -244,6 +249,26 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/lines', asyncRoute(async (req, res) => {
     res.json(await store.updateJobLines(req.params.id, req.body?.lines))
+  }))
+
+  app.post('/api/jobs/:id/items', asyncRoute(async (req, res) => {
+    res.json(await store.saveJobItems(String(req.params.id), req.body?.lines))
+  }))
+
+  app.post('/api/jobs/:id/change-orders/:orderId/sign', asyncRoute(async (req, res) => {
+    res.json(await store.signChangeOrder(String(req.params.id), String(req.params.orderId), req.body ?? {}))
+  }))
+
+  app.post('/api/jobs/:id/change-orders/:orderId/send-link', asyncRoute(async (req, res) => {
+    res.json(await store.sendChangeOrderLink(String(req.params.id), String(req.params.orderId), appBaseUrl(req)))
+  }))
+
+  app.get('/api/change-orders/:token', asyncRoute(async (req, res) => {
+    res.json(await store.changeOrderView(String(req.params.token)))
+  }))
+
+  app.post('/api/change-orders/:token/sign', asyncRoute(async (req, res) => {
+    res.json(await store.signChangeOrderToken(String(req.params.token), req.body ?? {}))
   }))
 
   app.get('/api/highlevel/dry-run', asyncRoute(async (_req, res) => {
@@ -319,12 +344,25 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.addPhoto(req.params.id, req.body ?? {}))
   }))
 
+  app.get('/api/jobs/:id/document', asyncRoute(async (req, res) => {
+    const kind = req.query.kind === 'estimate' ? 'estimate' : 'invoice'
+    res.json(await store.previewDocument(req.params.id, kind, String(req.query.estimateId ?? '')))
+  }))
+
+  app.post('/api/jobs/:id/document/send', asyncRoute(async (req, res) => {
+    res.json(await store.sendCustomerDocument(req.params.id, req.body ?? {}))
+  }))
+
   app.post('/api/jobs/:id/payments/tap', asyncRoute(async (req, res) => {
     res.json(await store.recordTap(req.params.id, req.body ?? {}))
   }))
 
   app.post('/api/jobs/:id/tap/start', asyncRoute(async (req, res) => {
     res.json(await store.startTapLaunch(req.params.id, req.body ?? {}, appBaseUrl(req)))
+  }))
+
+  app.post('/api/jobs/:id/tap/prepare', asyncRoute(async (req, res) => {
+    res.json(await store.prepareStripeTap(req.params.id, req.body ?? {}))
   }))
 
   app.post('/api/tap/return', asyncRoute(async (req, res) => {
@@ -347,6 +385,14 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.recordZelle(req.params.id, req.body ?? {}))
   }))
 
+  app.post('/api/jobs/:id/payments/zelle-received', asyncRoute(async (req, res) => {
+    res.json(await store.receiveZelle(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/jobs/:id/pay-link/send', asyncRoute(async (req, res) => {
+    res.json(await store.sendPayLink(req.params.id, publicOrigin(req)))
+  }))
+
   app.post('/api/payments/:id/refund', asyncRoute(async (req, res) => {
     res.json(await store.refundPayment(req.params.id, req.body?.amount))
   }))
@@ -357,6 +403,10 @@ export function createApp(dataFile: string, existing?: Store) {
       throw new AccessError(403, 'Only the office can confirm a Zelle deposit.')
     }
     res.json(await store.resolvePayment(req.params.id, action))
+  }))
+
+  app.post('/api/jobs/:id/sign', asyncRoute(async (req, res) => {
+    res.json(await store.signJob(String(req.params.id), req.body ?? {}))
   }))
 
   app.post('/api/jobs/:id/links', asyncRoute(async (req, res) => {
@@ -453,6 +503,10 @@ export function createApp(dataFile: string, existing?: Store) {
     app.use(express.static(dist))
     app.use((req, res, next) => {
       if (req.method !== 'GET' || req.path.startsWith('/api')) return next()
+      if (authPlan().mode === 'unconfigured' && !req.path.startsWith('/pay/') && req.path !== '/tap/return') {
+        res.status(503).type('html').send('<!doctype html><html><head><meta charset="utf-8"><title>Sign-in not configured</title></head><body><h1>Sign-in not configured</h1><p>This app is not open. Google sign-in has to be set before real jobs can be shown.</p></body></html>')
+        return
+      }
       res.sendFile(indexHtml)
     })
   }

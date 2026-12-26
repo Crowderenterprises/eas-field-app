@@ -19,9 +19,49 @@ Mr. Crowder has to approve each remaining connection before it can leave test mo
 | Google review button | Built. The button opens the review page. Nothing is sent. | None | Ready. Mister Brush jobs do not show the button. |
 | HighLevel CRM | Two-way sync is built and stays dry-run. Nothing is sent. | Later: `HIGHLEVEL_TOKEN`, `HIGHLEVEL_LOCATION_ID`, `HIGHLEVEL_WEBHOOK_SECRET`, and `HIGHLEVEL_SEND=1` only after the sample day is gone | About 30 minutes after he creates the token. Do not turn send on yet. |
 | Stripe test Checkout | Prepared. Not connected. Live keys are refused. | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` | About 30 minutes after a Stripe test account exists. This branch does not create one. |
-| Live card charges | Off | A live Stripe decision, plus live keys | Waits for his decision |
+| Live card charges | Off until `LIVE_PAYMENTS=1` | `LIVE_PAYMENTS=1`, `STRIPE_SECRET_KEY` (`sk_live_` or `rk_live_`), `STRIPE_PUBLISHABLE_KEY` (`pk_live_`), and the live `STRIPE_WEBHOOK_SECRET` | Waits for his decision. Leave `LIVE_PAYMENTS` unset until then. |
 | Always-on hosting | Free plan still sleeps | A paid plan decision | Waits for his decision |
 | Real customer messages | Off. Mister Brush stays do-not-disturb. | A later messaging decision | Waits for his decision |
+
+## Live pilot
+
+Everything stays in test mode until he approves going live. The sample demo stays the default.
+
+1. `SAMPLE_DATA` — leave unset or `on` for the sample day. `off` starts with no sample technicians, customers, jobs, or payments. The only account is Mr. Crowder, who can open the office and work jobs as the technician.
+2. `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` — when both are set, sign-in is required. `GOOGLE_ALLOWED_EMAILS` is the allowlist. If `SAMPLE_DATA=off` and those Google values are missing, the app refuses app pages and shows “Sign-in not configured.”
+3. `LIVE_PAYMENTS=1` — allows `sk_live_` and `rk_live_` keys, plus the matching `pk_live_` key. Without it, live keys are refused. The webhook uses `STRIPE_WEBHOOK_SECRET`, including a live secret.
+4. `TAP_APP` — `stripe_terminal` (default), `stripe_dashboard`, or `payment_for_stripe`. Stripe Terminal and the Dashboard app do not take an amount from this app. The tech copies the amount and types the job code in the payment description.
+5. `HIGHLEVEL_TOKEN` and `HIGHLEVEL_LOCATION_ID` — with `SAMPLE_DATA=off`, jobs for this week and last week (Monday to Sunday, America/New_York) are read from the approved calendars only. The personal calendar `mKxDCIQtDOqqIXfodnEn` is never read or written. The cache is memory only. Import can run again without duplicating jobs. Writes back stay behind `HIGHLEVEL_SEND=1`, which stays off.
+6. `OFFICE_CONFIG` — optional JSON that survives a Render restart. It holds technicians, commission, ZIP areas, HighLevel user ids, and an optional price book. If it is unset, the price book already in the app is the default, and the only technician is Mr. Crowder.
+7. `DATABASE_URL` — optional. The pilot does not need a database.
+8. `GHL_FILE_FIELD_ID` — optional file-upload custom field id. The estimates app uses the same idea with `GHL_SIGNED_PDF_FIELD_ID`, and that name is accepted too.
+9. Payment stays locked until the customer signs. The server refuses a PaymentIntent, the public pay page charge, Tap to Pay, the texted pay link, Zelle instructions, and a manual mark-paid with “The customer needs to sign the estimate first.” There is no office override.
+10. `SURCHARGE_ENABLED` stays off by default. `SURCHARGE_START_DATE` defaults to `2027-01-26`, so a surcharge stays off before that date even if the flag is on. `SURCHARGE_WALLETS` defaults on: Apple Pay, Google Pay, and Amazon Pay use the funding type of the card underneath. Set it to `off` to leave those wallets unsurcharged. `DISCLOSURE_APPROVED` stays off by default. The draft surcharge wording in `shared/surchargeCopy.ts` renders only when `SURCHARGE_ENABLED` is on, the start date has passed, and `DISCLOSURE_APPROVED` is on.
+
+## Where a filed document goes
+
+HighLevel’s public API cannot place a file in the contact Documents tab under Internal/Private. HighLevel closed that request in 2026. The app files each PDF and photo in these places instead, and only when `HIGHLEVEL_SEND=1`:
+
+1. Media Storage folder `Clients/<First Last> - <contactId>`. The parent folder is `Clients`. Endpoints: `GET /medias/files`, `POST /medias/folder`, `POST /medias/upload-file` with `parentId`. Scope: `medias.write` to upload, `medias.readonly` to find the folder.
+2. If `GHL_FILE_FIELD_ID` is set, the same file is uploaded to that contact file field with `POST /forms/upload-custom-files?contactId=&locationId=`. The form field name is `<fieldId>_<uuid>`. Scope: `forms.write`. HighLevel lists form uploads on the contact Documents tab under Received, in the forms folder. That is not the Internal/Private folder the team used by hand.
+3. A contact note with the file name and the media link. Endpoint: `POST /contacts/:contactId/notes`. Scope: `contacts.write`.
+
+File names: `Estimate_<First>_<Last>_<EstimateNo>.pdf`, `Estimate_<First>_<Last>_<EstimateNo>_SIGNED.pdf`, `Estimate_<First>_<Last>_<EstimateNo>_CO1.pdf`, `Invoice_<First>_<Last>_<InvoiceNo>.pdf`, `Invoice_<First>_<Last>_<InvoiceNo>_PAID.pdf`, and `Receipt_<First>_<Last>_<InvoiceNo>.pdf`. Invoice PDFs have the job photos as pages after the invoice, labeled like `Flue BEFORE` and `Flue AFTER`. A change order PDF is filed with a contact note when `HIGHLEVEL_SEND=1`.
+
+Before the estimate is signed, Add or edit items changes the estimate. After signing, the same button creates a change order. The customer signs it on the tech phone or from a texted link. The original signed amount stays payable. Only the added amount stays locked until that change order is signed. After payment or close, adding items reopens the job with a new balance due. The final invoice shows the original items, the change orders, and the payments received.
+
+Job status, line items, totals, tips, payment method, and the Stripe PaymentIntent id are written as a contact note, contact tags (`job-on-my-way`, `job-started`, `job-completed`, `paid-card`, `paid-zelle`, `paid-tap`, `zelle-pending`), and the appointment status (`PUT /calendars/events/appointments/:eventId` with `toNotify: false`). Custom fields are updated only when the location already has `eas_job_status`, `eas_line_items`, `eas_total`, `eas_tip`, `eas_payment_method`, `eas_payment_status`, or `eas_stripe_payment_intent`. Reads used on restart: `GET /calendars/events`, `GET /contacts/:contactId`, `GET /contacts/:contactId/notes`, `GET /locations/:locationId/customFields`. Payment status is also rebuilt from Stripe PaymentIntent search on metadata `job_id`, `jobId`, or `appointment_id`.
+
+The tech sends an invoice or estimate only by pressing Send. The PDF is filed first, then `POST /conversations/messages` sends SMS from `+14704704078` and, if the contact has an email, email from `support@expressairsolutions.com`. Scope: `conversations/message.write`. The message id and status are saved on the job. A Mister Brush or DND contact is blocked until the tech types `SEND`. A second send needs an explicit resend confirm. Nothing is sent automatically.
+
+Manual write check, not run by `npm test`:
+
+```bash
+HIGHLEVEL_SEND=1 npm run highlevel:write-test
+HIGHLEVEL_SEND=1 npm run highlevel:write-test -- --allow-send
+```
+
+The script writes only to one contact whose name starts with `TEST`. `--allow-send` is required before it sends SMS or email, and only to that TEST contact.
 
 Do not put passwords, tokens, or connection strings in the repo, a screenshot, or a chat.
 
@@ -142,18 +182,18 @@ A nightly schedule, on that same machine:
 
 ## Payments
 
-Live charges are off. No Stripe account is connected.
+Live charges stay off until `LIVE_PAYMENTS=1`. Without that flag, live keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused exactly as before, and a live webhook event does not mark a job paid. With `LIVE_PAYMENTS=1`, those live keys are accepted, and the webhook accepts the live signing secret in `STRIPE_WEBHOOK_SECRET`. Test keys keep working when the flag is off. Do not set live keys until he approves live charges.
 
 | Connection | Now | Still needs his approval |
 | --- | --- | --- |
 | Card | Test result on the customer pay link. 4242 succeeds, 4000 declines. A full card number is rejected. The customer signs first, then chooses credit, debit, or prepaid. The credit-card fee is shown before they confirm. | `STRIPE_SECRET_KEY` (`sk_test_` or `rk_test_`) and `STRIPE_PUBLISHABLE_KEY` (`pk_test_`). Live keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused. |
-| Apple Pay | Test button on the customer pay link. It does not talk to Apple. The fee applies only if that wallet card is credit. | The same two test keys, with Apple Pay turned on in that Stripe test account. |
-| Google Pay | Test button on the customer pay link. It does not talk to Google. The fee applies only if that wallet card is credit. | The same two test keys, with Google Pay turned on in that Stripe test account. |
-| Payment link | The worker copies or opens a link. The customer signs, then pays. The page says “Pay over time with Affirm or Klarna.” Test buttons are ordered Card, Apple Pay, Google Pay, Zelle, Affirm, Klarna, Amazon Pay, Link. Nothing is texted or emailed. | With both test keys, the pay page uses the Stripe Payment Element, a deferred intent, and automatic payment methods. `paymentMethodOrder` is card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, Link. ACH, crypto, and Cash App Pay are excluded. Zelle stays on the page after the Stripe methods, because Zelle is not a Stripe method. |
-| Zelle | Ready. QR, payee CROWDER AIR SOLUTIONS LLC, tag `expressairsolutions`. No fee. Pending until the owner confirms the deposit. | No processor. Only the owner confirms the bank deposit. The invoice is created after that confirmation. |
-| Tap to Pay | The job pay screen has a Tap to Pay button. The tech picks a tip, then credit, debit, prepaid, or skip. Credit uses the job total plus the processing-cost surcharge when `SURCHARGE_ENABLED` is on. The button opens Payment for Stripe. The return page marks the job paid only after this app checks the charge with Stripe. The webhook stays as a backup. Office Settings can switch the provider to the Stripe Dashboard app. The practice tap is still available. | Payment for Stripe, signed in to the same Stripe test account. Set `APP_BASE_URL` to the https site address so the callback is `https://<host>/tap/return`. The Dashboard app remains under Other ways. |
+| Apple Pay | The pay page shows Pay with Apple Pay / Google Pay first. With Stripe keys, that is the Express Checkout Element. A credit card underneath is surcharged while `SURCHARGE_WALLETS` is on. Debit and prepaid wallets are not. | The same two test keys, with Apple Pay turned on in that Stripe test account. |
+| Google Pay | Same express button. Funding comes from the card underneath. | The same two test keys, with Google Pay turned on in that Stripe test account. |
+| Payment link | One Send pay link button on the job screen texts `https://<this site>/pay/<id>` after the estimate is signed. The customer needs no account. The amount and the express button are at the top. Card and the other methods are below. After a card, Apple Pay, or Google Pay payment, the webhook marks the job paid and the job screen shows Send invoice with photos. | With both test keys, the pay page uses the Stripe Express Checkout Element and the Payment Element. ACH, crypto, and Cash App Pay are excluded. |
+| Zelle | The pay page keeps Zelle on this site. A collapsed Pay with Zelle instead section shows the QR, tag `expressairsolutions`, payee CROWDER AIR SOLUTIONS LLC, the exact amount, and the job code as the memo, with copy buttons. No outside Zelle link. No surcharge. The tech can show the QR fullscreen and confirm Zelle received with the amount. That confirm marks the job paid and opens the invoice prompt. A customer who only marks Zelle sent still waits for the office. | No processor. |
+| Tap to Pay | Tap to Pay charges the plain job price with no surcharge. The tech screen shows the amount and job code, and Text pay link instead when a card fee may apply to a credit card on the pay page. | Stripe Terminal by default. |
 
-The credit card surcharge is off until `SURCHARGE_ENABLED` is `true`. Leave it off until 30 days after written notice to Stripe. When it is on, each credit card payment is charged the real processing cost, rounded to the cent, and never more than 3% of the job total. Online cards default to 2.9% + $0.30 (`ONLINE_CARD_FEE_PERCENT`, `ONLINE_CARD_FEE_FIXED`). In-person Tap to Pay defaults to 2.7% + $0.15 (`TAP_CARD_FEE_PERCENT`, `TAP_CARD_FEE_FIXED`): Stripe’s 5 cents plus the 10-cent tap fee. `TAP_APP_FEE_PERCENT` defaults to 0. Set it to 1.2 only after Stripe confirms in writing that the Payment for Stripe app fee counts as our cost. The surcharge applies only when the card funding is credit, and only to the job balance. Debit cards, prepaid cards, debit run as credit, Apple Pay or Google Pay backed by debit, Affirm, Klarna, Amazon Pay, Link backed by a bank, Zelle, and cash have no surcharge. If funding is unknown, no surcharge is added. Tips are not surcharged. The price book does not include this fee, and there is no cash discount on top of it. The estimate, pay page, and booking text say a surcharge of up to 3% is added to credit card payments, that this is not greater than our cost of accepting credit cards, and that no surcharge applies to debit cards, cash, Zelle, or financing. Before the customer confirms, the page shows the exact dollar amount. The receipt and invoice show the surcharge as its own line. US bank account (ACH), crypto, and Cash App Pay are not offered.
+The credit card surcharge is off until `SURCHARGE_ENABLED` is `true`, and it stays off before `SURCHARGE_START_DATE` (default `2027-01-26`). When both allow it, each credit-card payment is `floor-to-cent of min(3% of the amount, 2.9% of the amount + $0.30)`. The same rate applies to every card network. Tap to Pay always charges the plain job price. Debit, prepaid, Affirm, Klarna, and Zelle never get a surcharge. `SURCHARGE_WALLETS` defaults on, so Apple Pay, Google Pay, and Amazon Pay use the funding type of the card underneath. The draft wording in `shared/surchargeCopy.ts` stays marked DRAFT. It shows on the pay page, the receipt, and the invoice only when `SURCHARGE_ENABLED` is on, the start date has passed, and `DISCLOSURE_APPROVED` is on. Before card entry, the pay page shows the draft notice. After a US credit card is entered, the customer sees the exact surcharge, the total with surcharge, and the buttons Pay and Choose another payment method. Debit, prepaid, and non-US cards show that no surcharge applies. A refund returns the surcharge in proportion to the amount refunded. The CRM note still records the surcharge amount.
 
 With Stripe test keys, the pay page collects the payment method first, checks `card.funding` on the server, and adds the fee only when funding is `credit`. The charged surcharge is the lowest of our processing cost, 3% of the job, and Stripe’s `maximum_amount` for that card. If Stripe’s maximum is lower, the PaymentIntent and the quote are lowered to that maximum. If the maximum is 0 or the card cannot be surcharged, no fee is added and the payment still goes through. The customer sees that fee before confirming. Estimates and pay links at or over the pay-over-time amount show “Pay over time available.” The default is $500, and office Settings can change it. A payment that is still processing does not create an invoice until it succeeds.
 
@@ -163,10 +203,12 @@ Stripe test mode on Render needs these environment variables. Do not put the val
 2. `STRIPE_PUBLISHABLE_KEY` — the matching test publishable key (`pk_test_`).
 3. `STRIPE_WEBHOOK_SECRET` — the signing secret for the webhook.
 4. `APP_BASE_URL` — the https site address, with no path. Payment for Stripe returns to `/tap/return` on that address.
-5. `SURCHARGE_ENABLED` — leave unset or `false` until 30 days after written notice to Stripe. `true` turns the credit card surcharge on.
-6. `ONLINE_CARD_FEE_PERCENT` and `ONLINE_CARD_FEE_FIXED` — optional. Defaults are `2.9` and `0.30`.
-7. `TAP_CARD_FEE_PERCENT` and `TAP_CARD_FEE_FIXED` — optional. Defaults are `2.7` and `0.15`.
-8. `TAP_APP_FEE_PERCENT` — optional. Default `0`. Use `1.2` only after Stripe confirms in writing that the Payment for Stripe app fee counts as our cost.
+5. `SURCHARGE_ENABLED` — leave unset or `false` until 30 days after written notice to Stripe. `true` turns the credit card surcharge on only on or after `SURCHARGE_START_DATE`.
+6. `SURCHARGE_START_DATE` — optional. Default `2027-01-26`.
+7. `SURCHARGE_WALLETS` — optional. Default on. Set `off` to skip the surcharge on Apple Pay, Google Pay, and Amazon Pay.
+8. `DISCLOSURE_APPROVED` — optional. Default off. Draft surcharge wording stays hidden until this is on, and only then if the surcharge itself is on and the start date has passed.
+9. `ONLINE_CARD_FEE_PERCENT` and `ONLINE_CARD_FEE_FIXED` — the charged formula uses 2.9% + $0.30, floored to the cent, and never more than 3%.
+10. Tap to Pay does not add a surcharge.
 
 The webhook URL path is `/api/stripe/webhook`. On Render that is `https://<your-host>/api/stripe/webhook`.
 

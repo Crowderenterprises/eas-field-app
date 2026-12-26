@@ -4,7 +4,7 @@ import type { StoreData } from '../shared/types.ts'
 import { api, patch, post } from './api.ts'
 import { useSession } from './session.tsx'
 
-export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan }
+export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan; sampleData?: boolean; tapApp?: 'stripe_terminal' | 'stripe_dashboard' | 'payment_for_stripe' }
 
 type DataValue = {
   data: Bootstrap | null

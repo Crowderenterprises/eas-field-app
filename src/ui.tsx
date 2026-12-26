@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
-import { surchargeReceiptLabel } from '../shared/billing.ts'
+import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
 import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
@@ -86,6 +86,11 @@ function Tab({ to, label, icon }: { to: string; label: string; icon: 'jobs' | 'r
   )
 }
 
+function Ribbon() {
+  const { data } = useData()
+  return <div className="ribbon">{data.sampleData === false ? 'Live jobs · nothing is texted' : 'Sample data · nothing is sent or charged'}</div>
+}
+
 export function TechChrome({ children }: { children: ReactNode }) {
   const page = useContext(PageCtx)
   return (
@@ -97,7 +102,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
           <ThemeSwitch />
           <WhoButton />
         </header>
-        <div className="ribbon">Sample data · nothing is sent or charged</div>
+        <Ribbon />
         <div className="scroll">{children}</div>
         <nav className="tabbar" aria-label="Technician">
           <Tab to="/today" label="Jobs" icon="jobs" />
@@ -137,7 +142,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
           <ThemeSwitch />
           <WhoButton />
         </div>
-        <div className="ribbon">Sample data · nothing is sent or charged</div>
+        <Ribbon />
         {children}
       </div>
       <nav className="office-bottom" aria-label="Office">
@@ -234,7 +239,7 @@ export function Receipt({
   amount,
   tip,
   surcharge = 0,
-  surchargePercent = 0,
+  disclosureVisible,
   method,
   when,
   reference,
@@ -246,6 +251,7 @@ export function Receipt({
   tip: number
   surcharge?: number
   surchargePercent?: number
+  disclosureVisible?: boolean
   method: string
   when: string
   reference: string
@@ -262,10 +268,15 @@ export function Receipt({
           <span className="money">${line.price.toFixed(2)}</span>
         </div>
       ))}
-      <div className="between"><span>Job amount</span><span className="money">${amount.toFixed(2)}</span></div>
-      {surcharge > 0 && <div className="between"><span>{surchargeReceiptLabel(surchargePercent, surcharge)}</span></div>}
-      <div className="between"><span>Tip</span><span className="money">${tip.toFixed(2)}</span></div>
-      <div className="between"><strong>Total</strong><strong className="money">${(amount + surcharge + tip).toFixed(2)}</strong></div>
+      {disclosureVisible && surcharge > 0 ? (
+        <ReceiptSurchargeLines visible amount={amount} surcharge={surcharge} total={amount + surcharge + tip} />
+      ) : (
+        <>
+          <div className="between"><span>Job amount</span><span className="money">${amount.toFixed(2)}</span></div>
+          <div className="between"><span>Tip</span><span className="money">${tip.toFixed(2)}</span></div>
+          <div className="between"><strong>Total</strong><strong className="money">${(amount + surcharge + tip).toFixed(2)}</strong></div>
+        </>
+      )}
       <p>{method}</p>
       {last4 ? <p>Sample card ending {last4}</p> : null}
       <p className="muted">{when}</p>

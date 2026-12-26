@@ -79,6 +79,7 @@ export type JobLine = {
   id: string
   catalogId: string | null
   name: string
+  description: string
   price: number
   quantity: number
   unit: string
@@ -104,10 +105,57 @@ export type Job = {
   paySignName: string
   paySignDataUrl: string
   paySignedAt: string | null
+  signedTotal: number | null
+  originalLines: { name: string; description: string; quantity: number; price: number }[]
   recordedByName: string
   recordedByUserId: string | null
   updatedAt: string
   payTerms: PayTerms | null
+}
+
+export type ChangeOrderLine = {
+  id: string
+  catalogId: string | null
+  name: string
+  description: string
+  quantity: number
+  price: number
+}
+
+export type ChangeOrderDiff = {
+  kind: 'added' | 'removed' | 'changed'
+  name: string
+  detail: string
+  price: number
+}
+
+export type ChangeOrderHistory = {
+  at: string
+  actor: string
+  role: string
+  detail: string
+}
+
+export type ChangeOrder = {
+  id: string
+  jobId: string
+  number: number
+  status: 'pending' | 'signed'
+  previousLines: ChangeOrderLine[]
+  lines: ChangeOrderLine[]
+  added: ChangeOrderDiff[]
+  removed: ChangeOrderDiff[]
+  changed: ChangeOrderDiff[]
+  previousTotal: number
+  newTotal: number
+  token: string
+  signatureName: string
+  signatureDataUrl: string
+  signedAt: string | null
+  createdAt: string
+  createdByName: string
+  createdByUserId: string | null
+  history: ChangeOrderHistory[]
 }
 
 export type Payment = {
@@ -234,7 +282,20 @@ export type Settings = {
   misterBrushSplit: number
   cardSurchargePercent: number
   payOverTimeMinimum: number
-  tapToPayProvider: 'payment_for_stripe' | 'stripe_dashboard'
+  tapToPayProvider: 'payment_for_stripe' | 'stripe_dashboard' | 'stripe_terminal'
+  documentMessage: string
+}
+
+export type DocumentSend = {
+  id: string
+  jobId: string
+  estimateId: string | null
+  kind: 'invoice' | 'estimate'
+  channel: 'sms' | 'email'
+  messageId: string
+  status: string
+  createdAt: string
+  recordedByName: string
 }
 
 export type TapAttempt = {
@@ -312,7 +373,7 @@ export type AuditEntry = {
   at: string
   actor: string
   role: string
-  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync'
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order'
   detail: string
   userId: string | null
 }
@@ -421,6 +482,8 @@ export type StoreData = {
   tapAttempts: TapAttempt[]
   surchargeRefunds: SurchargeRefund[]
   syncPlan: SyncPlanRow[]
+  documentSends: DocumentSend[]
+  changeOrders: ChangeOrder[]
 }
 
 export type JobMoney = {

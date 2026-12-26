@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { directionLinks, elapsedLabel, formatAddress, formatDay, formatTime, formatWhen, money, nyDateISO } from '../shared/format.ts'
-import { SURCHARGE_DISCLOSURE, payOverTimeAvailable } from '../shared/billing.ts'
+import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.ts'
 import type { CatalogItem, Job } from '../shared/types.ts'
@@ -259,7 +259,7 @@ export function CustomerPage() {
           <Link key={job.id} to={`/jobs/${job.id}`} className="card">
             <div className="between"><span>{formatDay(job.date, false)}</span><PayChip state={summary.state} /></div>
             <p>{job.lines.map((line) => line.name).join(', ')}</p>
-            {isDnd(job) && <p className="small">Mister Brush · do not text</p>}
+            {isDnd(job) && <p className="small">Mister Brush - do not text</p>}
           </Link>
         )
       })}
@@ -336,7 +336,6 @@ export function EstimatePage() {
         <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(total)}</p>
         {payOverTimeAvailable(total, data.settings.payOverTimeMinimum) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
         <p className="small muted">Sample quote. Not a contract.</p>
-        <p className="small muted" data-testid="surcharge-disclosure">{SURCHARGE_DISCLOSURE}</p>
       </section>
       {existing?.status === 'signed' ? (
         <section className="card stack">
@@ -349,6 +348,11 @@ export function EstimatePage() {
             </button>
           )}
           {existing.jobId && <Link className="btn secondary" to={`/jobs/${existing.jobId}`}>Open the job</Link>}
+          {(existing.jobId || job?.id) && (
+            <Link className="btn" data-testid="send-estimate-with-photos" to={`/jobs/${existing.jobId || job?.id}/send?kind=estimate&estimate=${existing.id}`}>
+              Send estimate with photos
+            </Link>
+          )}
         </section>
       ) : (
         <section className="card stack">
@@ -540,7 +544,12 @@ export function Welcome() {
           <p className="muted">Atlanta customers here are fictional. Nothing is texted, emailed, charged, or sent to HighLevel.</p>
         </div>
         <ContactLine />
-        {mode === 'local' ? (
+        {mode === 'unconfigured' ? (
+          <>
+            <h2>Sign-in not configured</h2>
+            <p>This app is not open. Google sign-in has to be set before real jobs can be shown.</p>
+          </>
+        ) : mode === 'local' ? (
           <form className="stack" onSubmit={(event) => void signIn(event)}>
             <h2>Sign in</h2>
             <input autoComplete="username" placeholder="Username" value={username} onChange={(event) => setUsername(event.target.value)} />
@@ -585,7 +594,7 @@ export function Welcome() {
           <>
             <h2>Sign in</h2>
             <a className="btn" href="/google-sign-in">Continue with Google</a>
-            <p className="muted">Only a Google account the office has added can sign in.</p>
+            <p className="muted">Only a Google email on the allowed list can sign in.</p>
           </>
         ) : mode === 'accounts' ? (
           <p>Ask the office for your login.</p>

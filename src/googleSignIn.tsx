@@ -20,12 +20,12 @@ export function GoogleSignInPage() {
       <div className="welcome-inner">
         <Logo />
         <h1>Google sign-in</h1>
-        <p className="muted">The sample demo is still the default. This screen does not contact Google until sign-in is turned on.</p>
+        <p className="muted">Sign in with a Google account on the allowed list.</p>
         <button className="btn" type="button" disabled={!ready} onClick={() => { window.location.href = '/api/auth/google/start' }}>
           Continue with Google
         </button>
         {!ready && <p>Google sign-in is off. The office still uses the sample switch.</p>}
-        {ready && <p>Only a Google account the office has added can sign in. The office assigns owner, office, or technician.</p>}
+        {ready && <p>Only a Google email on GOOGLE_ALLOWED_EMAILS can sign in.</p>}
         <a className="btn secondary" href="/welcome">Back to the sample demo</a>
       </div>
     </div>

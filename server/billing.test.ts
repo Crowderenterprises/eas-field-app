@@ -45,20 +45,27 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     const off = surchargePlanFromEnv({})
     assert.equal(off.enabled, false)
     assert.equal(creditSurchargeAmount(179, 'online', off), 0)
-    const on = surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true' })
+    const blocked = surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true' })
+    assert.equal(blocked.enabled, false)
+    const on = surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true', SURCHARGE_START_DATE: '2026-01-01' })
     assert.equal(on.enabled, true)
     assert.equal(creditSurchargeAmount(179, 'online', on), 5.37)
     assert.equal(creditSurchargeAmount(10, 'online', on), 0.3)
-    assert.equal(creditSurchargeAmount(478, 'tap', on), 13.06)
+    assert.equal(creditSurchargeAmount(478, 'tap', on), 0)
     assert.equal(creditSurchargeAmount(478, 'online', on), 14.16)
-    const withApp = surchargePlanFromEnv({ SURCHARGE_ENABLED: '1', TAP_APP_FEE_PERCENT: '1.2' })
-    assert.equal(creditSurchargeAmount(478, 'tap', withApp), 14.34)
+    assert.equal(creditSurchargeAmount(301, 'online', on), 9.02)
+    const withApp = surchargePlanFromEnv({ SURCHARGE_ENABLED: '1', SURCHARGE_START_DATE: '2026-01-01', TAP_APP_FEE_PERCENT: '1.2' })
+    assert.equal(creditSurchargeAmount(478, 'tap', withApp), 0)
+    assert.equal(on.wallets, true)
+    assert.equal(surchargePlanFromEnv({ SURCHARGE_WALLETS: 'off' }).wallets, false)
     assert.equal(proportionalSurchargeRefund(5.37, 184.37, 92.185), 2.69)
   })
 
   test('pay page requires a signature, records the surcharge, and previews the invoice', async () => {
     const previous = process.env.SURCHARGE_ENABLED
+    const previousStart = process.env.SURCHARGE_START_DATE
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-bill-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
@@ -69,7 +76,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
         body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 10, last4: '4242', funding: 'credit' }),
       })
       assert.equal(unsigned.status, 400)
-      assert.match(String(unsigned.body.error), /Sign/)
+      assert.match(String(unsigned.body.error), /sign the estimate first/)
 
       const view = await j(`${base}/api/pay/demo-ivy`)
       assert.equal(view.body.signed, false)
@@ -105,7 +112,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       assert.equal(invoice.body.signatureName, 'Ivy Chen')
       assert.match(String(invoice.body.signatureDataUrl), /^data:image\//)
       const photos = invoice.body.photos as { jobId?: string; dataUrl: string; label: string }[]
-      assert.equal(photos.length, 1)
+      assert.equal(photos.length, 3)
       assert.equal(photos[0]?.label, 'After')
       assert.match(photos[0]?.dataUrl ?? '', /^data:image\/jpeg;base64,/)
       assert.match(String(invoice.body.preview), /Would be texted and emailed to the customer/)
@@ -117,12 +124,15 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     } finally {
       if (previous == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previous
+      if (previousStart == null) delete process.env.SURCHARGE_START_DATE
+      else process.env.SURCHARGE_START_DATE = previousStart
       await close()
     }
   })
 
   test('a zero surcharge stays off the card total', async () => {
     const previous = process.env.SURCHARGE_ENABLED
+    const previousStart = process.env.SURCHARGE_START_DATE
     delete process.env.SURCHARGE_ENABLED
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-zero-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
@@ -141,6 +151,8 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     } finally {
       if (previous == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previous
+      if (previousStart == null) delete process.env.SURCHARGE_START_DATE
+      else process.env.SURCHARGE_START_DATE = previousStart
       await close()
     }
   })
@@ -150,6 +162,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
     try {
+      await j(`${base}/api/jobs/job_jordan/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Jordan Ellis', signatureDataUrl: signPng }) })
       const link = await j(`${base}/api/jobs/job_jordan/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const token = String(link.body.token)
       await sign(base, token, 'Jordan Ellis')
@@ -195,6 +208,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
     try {
+      await j(`${base}/api/jobs/job_camila/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Camila Ortiz', signatureDataUrl: signPng }) })
       const link = await j(`${base}/api/jobs/job_camila/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const token = String(link.body.token)
       await sign(base, token, 'Camila Ortiz')
@@ -293,7 +307,9 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
 
   test('credit cards pay the fee, and debit, prepaid, and non-card methods do not', async () => {
     const previous = process.env.SURCHARGE_ENABLED
+    const previousStart = process.env.SURCHARGE_START_DATE
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-fund-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
@@ -332,6 +348,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const prepaidInvoice = await j(`${base}/api/pay/demo-hope/invoice`)
       assert.equal(prepaidInvoice.body.surcharge, 0)
 
+      await j(`${base}/api/jobs/job_jordan/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Jordan Ellis', signatureDataUrl: signPng }) })
       const droppedLink = await j(`${base}/api/jobs/job_jordan/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const droppedToken = String(droppedLink.body.token)
       await sign(base, droppedToken, 'Jordan Ellis')
@@ -345,6 +362,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
         assert.match(String(dropped.body.error), /not offered/)
       }
 
+      await j(`${base}/api/jobs/job_priya/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Priya Shah', signatureDataUrl: signPng }) })
       const klarnaLink = await j(`${base}/api/jobs/job_priya/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
       const klarnaToken = String(klarnaLink.body.token)
       await sign(base, klarnaToken, 'Priya Shah')
@@ -367,13 +385,17 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     } finally {
       if (previous == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previous
+      if (previousStart == null) delete process.env.SURCHARGE_START_DATE
+      else process.env.SURCHARGE_START_DATE = previousStart
       await close()
     }
   })
 
   test('a sale refund returns the surcharge in proportion to the refunded amount', async () => {
     const previous = process.env.SURCHARGE_ENABLED
+    const previousStart = process.env.SURCHARGE_START_DATE
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-refund-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
@@ -403,6 +425,8 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
     } finally {
       if (previous == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previous
+      if (previousStart == null) delete process.env.SURCHARGE_START_DATE
+      else process.env.SURCHARGE_START_DATE = previousStart
       await close()
     }
   })

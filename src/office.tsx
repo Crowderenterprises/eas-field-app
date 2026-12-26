@@ -160,7 +160,7 @@ function DispatchCard({ job, onAssign }: { job: Job; onAssign: (jobId: string, t
       <div className="chips" style={{ margin: '6px 0' }}>
         <StatusChip status={job.status} />
         <PayChip state={summary.state} />
-        {job.source === 'mister_brush' && <span className="chip badge">Mister Brush</span>}
+        {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
       </div>
       <label className="field">Assign
         <select value={job.techId ?? ''} onChange={(event) => onAssign(job.id, event.target.value)} data-testid={`assign-${job.id}`}>
@@ -446,8 +446,8 @@ export function UnmatchedPage() {
   const [stripePaymentId, setStripePaymentId] = useState('')
   return (
     <div className="stack" style={{ marginTop: 16 }}>
-      <h1>Unmatched payments</h1>
-      <p className="muted">Tap to Pay from the Stripe app lands here when the job reference is missing and the amount does not match exactly one open job.</p>
+      <h1>Match payment</h1>
+      <p className="muted">Tap to Pay from the Stripe app lands here when the job code is missing and the amount does not match exactly one open job within 30 minutes.</p>
       <h2>Surcharge refunds</h2>
       {(data.surchargeRefunds ?? []).length === 0 && <p className="muted">No surcharge refunds.</p>}
       {(data.surchargeRefunds ?? []).map((row) => (
@@ -610,14 +610,19 @@ export function SettingsPage() {
         <label className="field">Tap to Pay provider
           <select
             data-testid="tap-provider"
-            value={settings.tapToPayProvider ?? 'payment_for_stripe'}
-            onChange={(event) => setSettings({ ...settings, tapToPayProvider: event.target.value === 'stripe_dashboard' ? 'stripe_dashboard' : 'payment_for_stripe' })}
+            value={settings.tapToPayProvider ?? 'stripe_terminal'}
+            onChange={(event) => setSettings({ ...settings, tapToPayProvider: event.target.value === 'stripe_dashboard' ? 'stripe_dashboard' : event.target.value === 'payment_for_stripe' ? 'payment_for_stripe' : 'stripe_terminal' })}
           >
-            <option value="payment_for_stripe">Payment for Stripe</option>
+            <option value="stripe_terminal">Stripe Terminal</option>
             <option value="stripe_dashboard">Stripe Dashboard app</option>
+            <option value="payment_for_stripe">Payment for Stripe</option>
           </select>
         </label>
-        <p className="small muted">Payment for Stripe opens from the job Tap to Pay button. The Stripe Dashboard app keeps the older amount-and-reference steps.</p>
+        <p className="small muted">TAP_APP on the server picks the default. Stripe Terminal is the default. Payment for Stripe stays available as an option.</p>
+        <label className="field">Invoice and estimate message
+          <textarea value={settings.documentMessage ?? ''} onChange={(event) => setSettings({ ...settings, documentMessage: event.target.value })} />
+        </label>
+        <p className="small muted">The tech can edit this before sending. &lt;First&gt; becomes the customer’s first name. Nothing is sent until the tech presses Send.</p>
         <label className="field">Mister Brush split (0.5 is 50%)
           <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />
         </label>

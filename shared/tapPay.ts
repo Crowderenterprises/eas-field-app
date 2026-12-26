@@ -1,4 +1,4 @@
-import { creditSurchargeAmount, surchargePlanFromEnv, type SurchargePlan } from './billing.ts'
+import { surchargePlanFromEnv, type SurchargePlan } from './billing.ts'
 import { round2 } from './format.ts'
 
 export function tapReference(jobId: string): string {
@@ -16,8 +16,8 @@ export function jobIdForTapReference(jobIds: string[], reference: string): strin
   return jobIds.find((id) => tapReference(id).toLowerCase() === `eas-${shortId}` || id.toLowerCase() === shortId || id.toLowerCase() === `job_${shortId}`) ?? null
 }
 
-export function tapCreditFee(balance: number, plan: SurchargePlan = surchargePlanFromEnv()): number {
-  return creditSurchargeAmount(balance, 'tap', plan)
+export function tapCreditFee(_balance: number, _plan: SurchargePlan = surchargePlanFromEnv()): number {
+  return 0
 }
 
 export function tapAmountMatches(balance: number, charged: number, plan: SurchargePlan = surchargePlanFromEnv()): boolean {

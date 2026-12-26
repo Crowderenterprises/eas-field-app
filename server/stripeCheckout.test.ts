@@ -212,6 +212,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
         body: JSON.stringify({ tip: 0 }),
       })
       assert.equal(checkout.status, 503)
+      await j(`${base}/api/jobs/job_jordan/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: signBody })
       const link = await j(`${base}/api/jobs/job_jordan/links`, { method: 'POST', body: '{}' })
       assert.equal(link.status, 200)
       const token = String(link.body.token)
@@ -341,6 +342,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
     process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
     const previousSurcharge = process.env.SURCHARGE_ENABLED
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-quote-'))
     const file = path.join(dir, 'store.json')
     const { port, close } = await listen(file)
@@ -441,6 +443,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
       if (previousSurcharge == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previousSurcharge
+      delete process.env.SURCHARGE_START_DATE
       await close()
     }
   })
@@ -452,6 +455,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
     process.env.STRIPE_SECRET_KEY = testKey
     process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-stripe-cap-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const original = globalThis.fetch
@@ -558,6 +562,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
       if (previousSurcharge == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previousSurcharge
+      delete process.env.SURCHARGE_START_DATE
       await close()
     }
   })
@@ -569,6 +574,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
     process.env.STRIPE_SECRET_KEY = testKey
     process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-stripe-zero-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const original = globalThis.fetch
@@ -629,6 +635,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
       if (previousSurcharge == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previousSurcharge
+      delete process.env.SURCHARGE_START_DATE
       await close()
     }
   })

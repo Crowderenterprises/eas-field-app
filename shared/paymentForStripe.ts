@@ -1,4 +1,4 @@
-import { creditSurchargeAmount, type SurchargePlan } from './billing.ts'
+import { type SurchargePlan } from './billing.ts'
 import { round2 } from './format.ts'
 import { tapReference } from './tapPay.ts'
 
@@ -7,8 +7,8 @@ export const PAYMENT_PLAY_STORE = 'https://play.google.com/store/apps/details?id
 
 export type TapCardChoice = 'credit' | 'debit' | 'prepaid' | 'unknown'
 
-export function tapLaunchTotals(balance: number, tip: number, cardChoice: TapCardChoice, plan: SurchargePlan) {
-  const fee = cardChoice === 'credit' ? creditSurchargeAmount(balance, 'tap', plan) : 0
+export function tapLaunchTotals(balance: number, tip: number, _cardChoice: TapCardChoice, _plan: SurchargePlan) {
+  const fee = 0
   const safeTip = round2(Math.max(0, tip))
   const total = round2(balance + fee + safeTip)
   return {

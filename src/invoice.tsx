@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { surchargeReceiptLabel } from '../shared/billing.ts'
 import { money } from '../shared/format.ts'
 import { api } from './api.ts'
+import { InvoiceNote, InvoicePaidLines, ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { Logo, usePage } from './ui.tsx'
 
 export type InvoiceView = {
@@ -10,6 +10,9 @@ export type InvoiceView = {
   number: string
   customerName: string
   lines: { name: string; price: number }[]
+  originalLines?: { name: string; price: number }[]
+  changeOrders?: { number: number; status: string; added: { name: string; price: number }[]; removed: { name: string; price: number }[]; changed: { name: string; detail: string }[]; newTotal: number }[]
+  paymentsReceived?: { amount: number; method: string; createdAt: string; reference: string }[]
   balance: number
   surcharge: number
   surchargePercent: number
@@ -30,9 +33,11 @@ export type InvoiceView = {
   legalName: string
   reviewUrl?: string
   showReview?: boolean
+  disclosureVisible?: boolean
+  paid?: boolean
 }
 
-export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
+export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: InvoiceView; asReceipt?: boolean }) {
   return (
     <article className="receipt invoice-sheet" data-testid="invoice-sheet">
       <p className="tiny">Invoice {invoice.number}</p>
@@ -40,18 +45,40 @@ export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
       <strong>{invoice.business}</strong>
       <p className="muted">{invoice.legalName}</p>
       <p>{invoice.customerName}</p>
-      {invoice.lines.map((line) => (
-        <div className="between" key={line.name}>
+      <p className="tiny">Original items</p>
+      {(invoice.originalLines?.length ? invoice.originalLines : invoice.lines).map((line) => (
+        <div className="between" key={`orig-${line.name}`}>
           <span>{line.name}</span>
           <span className="money">{money(line.price)}</span>
         </div>
       ))}
-      <div className="between"><span>Job amount</span><span className="money">{money(invoice.balance)}</span></div>
-      {invoice.surcharge > 0 && (
-        <div className="between"><span>{surchargeReceiptLabel(invoice.surchargePercent, invoice.surcharge)}</span></div>
+      {(invoice.changeOrders ?? []).map((order) => (
+        <div className="stack" key={order.number}>
+          <p className="tiny">Change order CO{order.number} · {order.status}</p>
+          {order.added.map((row) => <div className="between" key={`add-${order.number}-${row.name}`}><span>Added {row.name}</span><span className="money">{money(row.price)}</span></div>)}
+          {order.removed.map((row) => <div className="between" key={`rem-${order.number}-${row.name}`}><span>Removed {row.name}</span><span className="money">{money(row.price)}</span></div>)}
+          {order.changed.map((row) => <p className="small" key={`chg-${order.number}-${row.name}`}>Changed {row.name}: {row.detail}</p>)}
+          <div className="between"><span>New total</span><span className="money">{money(order.newTotal)}</span></div>
+        </div>
+      ))}
+      {(invoice.paymentsReceived ?? []).map((payment) => (
+        <div className="between" key={payment.reference}>
+          <span>Payment received · {payment.method}</span>
+          <span className="money">{money(payment.amount)}</span>
+        </div>
+      ))}
+      {!invoice.paid && <InvoiceNote visible={invoice.disclosureVisible} />}
+      {invoice.disclosureVisible && invoice.paid && invoice.surcharge > 0 ? (
+        asReceipt
+          ? <ReceiptSurchargeLines visible amount={invoice.balance} surcharge={invoice.surcharge} total={invoice.total} />
+          : <InvoicePaidLines visible amount={invoice.balance} surcharge={invoice.surcharge} total={invoice.total} />
+      ) : (
+        <>
+          <div className="between"><span>Job amount</span><span className="money">{money(invoice.balance)}</span></div>
+          <div className="between"><span>Tip</span><span className="money">{money(invoice.tip)}</span></div>
+          <div className="between"><strong>Total</strong><strong className="money">{money(invoice.total)}</strong></div>
+        </>
       )}
-      <div className="between"><span>Tip</span><span className="money">{money(invoice.tip)}</span></div>
-      <div className="between"><strong>Total</strong><strong className="money">{money(invoice.total)}</strong></div>
       <p>{invoice.methodLabel}{invoice.last4 ? ` · ending ${invoice.last4}` : ''}</p>
       <p className="muted">{new Date(invoice.createdAt).toLocaleString()}</p>
       {invoice.signatureDataUrl ? (

@@ -1,0 +1,90 @@
+import type { CatalogItem, StoreData, Tech } from '../shared/types.ts'
+import { OWNER_TECH_ID } from './sampleData.ts'
+
+export type OfficeTechConfig = {
+  id: string
+  name: string
+  phone?: string
+  highlevelUserId?: string
+  commissionRate?: number
+  payMode?: Tech['payMode']
+  areas?: string[]
+}
+
+export type OfficeConfig = {
+  techs: OfficeTechConfig[]
+  priceBook?: CatalogItem[]
+}
+
+export function readOfficeConfig(env: NodeJS.ProcessEnv = process.env): OfficeConfig | null {
+  const raw = env.OFFICE_CONFIG?.trim()
+  if (!raw) return null
+  const parsed = JSON.parse(raw) as OfficeConfig
+  if (!parsed || !Array.isArray(parsed.techs)) throw new Error('OFFICE_CONFIG needs a techs list.')
+  return parsed
+}
+
+export function applyOfficeConfig(data: StoreData, env: NodeJS.ProcessEnv = process.env) {
+  for (const item of data.catalog) {
+    item.sample = false
+    item.description = item.description.replace(/\s*Sample price\.?/g, '').replace(/\s*Sample item\.?/g, '').trim()
+  }
+  const config = readOfficeConfig(env)
+  if (!config) return
+  if (config.priceBook?.length) {
+    data.catalog = config.priceBook.map((item, index) => ({
+      ...item,
+      sample: false,
+      sortOrder: item.sortOrder || index + 1,
+      checklist: item.checklist ?? [],
+      active: item.active !== false,
+      unit: item.unit || 'job',
+    }))
+  }
+  const next: Tech[] = []
+  for (const row of config.techs) {
+    const id = String(row.id || '').trim()
+    const name = String(row.name || '').trim()
+    if (!id || !name) continue
+    const existing = data.techs.find((tech) => tech.id === id)
+    next.push({
+      id,
+      name,
+      phone: row.phone || existing?.phone || '',
+      commissionRate: typeof row.commissionRate === 'number' ? row.commissionRate : (existing?.commissionRate ?? 0),
+      color: existing?.color || '#1B354B',
+      active: true,
+      payMode: row.payMode || existing?.payMode || 'percent',
+      flatByItem: existing?.flatByItem ?? {},
+      tipsEnabled: existing?.tipsEnabled ?? true,
+      tipSplit: 'tech',
+      tipTechShare: 1,
+      areas: (row.areas ?? []).map((value, index) => ({ id: `${id}_area_${index}`, kind: 'zip' as const, value })),
+    })
+  }
+  if (next.length) data.techs = next
+  if (!data.techs.some((tech) => tech.id === OWNER_TECH_ID)) {
+    data.techs.unshift({
+      id: OWNER_TECH_ID,
+      name: 'Mr. Crowder',
+      phone: '',
+      commissionRate: 0,
+      color: '#1B354B',
+      active: true,
+      payMode: 'percent',
+      flatByItem: {},
+      tipsEnabled: true,
+      tipSplit: 'tech',
+      tipTechShare: 1,
+      areas: [],
+    })
+  }
+}
+
+export function techIdForHighLevelUser(userId: string | undefined, env: NodeJS.ProcessEnv = process.env): string | null {
+  const id = userId?.trim()
+  if (!id) return null
+  const config = readOfficeConfig(env)
+  const match = config?.techs.find((tech) => tech.highlevelUserId?.trim() === id)
+  return match?.id ?? null
+}

@@ -157,6 +157,8 @@ a { color: var(--teal); }
 }
 .btn:disabled { opacity: 0.55; }
 .btn.tap-launch { min-height: 64px; font-size: 1.15rem; }
+.upsell-row { display: grid; gap: 8px; }
+.upsell-row .btn { min-height: 56px; text-align: left; }
 .btn.secondary { background: var(--card); color: var(--navy); border: 1.5px solid var(--line); }
 .btn.ghost { background: transparent; color: var(--navy); width: auto; min-height: 44px; }
 .btn.danger { background: var(--card); color: var(--bad); border: 1.5px solid var(--danger-line); }
@@ -464,8 +466,18 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
   .topbar, .tabbar, .btn { display: none !important; }
 }
 .map { width: 100%; height: auto; background: var(--band); border-radius: 16px; border: 1px solid var(--line); }
-.pay-top { background: var(--fill); color: var(--on-fill); padding: 18px 16px 22px; }
-.pay-top .contact-line { color: rgba(255, 255, 255, 0.8); }
+.pay-page { background: #fff; color: #10202c; min-height: 100dvh; }
+.pay-top { background: #10202c; color: #fff; padding: 18px 16px 22px; }
+.pay-top .contact-line, .pay-top .small { color: #fff; }
+.pay-amount { font-size: 2.6rem; font-weight: 800; margin: 8px 0 0; color: #fff; }
+.pay-express-label { font-weight: 800; font-size: 1.05rem; }
+.zelle-fold summary { min-height: 52px; display: flex; align-items: center; font-weight: 800; cursor: pointer; }
+.zelle-steps { font-weight: 750; color: #10202c; }
+.zelle-full { position: fixed; inset: 0; z-index: 40; overflow: auto; min-height: 100dvh; background: #fff; color: #10202c; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.pay-page .btn, .pay-page .zelle-fold summary { min-height: 56px; }
+.pay-page, .zelle-full { color: #10202c; }
+.pay-page .muted, .zelle-pay .small, .zelle-pay .tiny { color: #243746; }
+.zelle-full .zelle-qr { max-width: min(92vw, 520px); }
 .wallet {
   min-height: 52px;
   border-radius: 12px;

@@ -33,7 +33,7 @@ export function currentViewer(): Viewer | null {
 }
 
 export type AuthPlan = {
-  mode: 'demo' | 'local' | 'accounts' | 'google'
+  mode: 'demo' | 'local' | 'accounts' | 'google' | 'unconfigured'
   ready: boolean
   missing: string[]
   issuer: string
@@ -43,7 +43,13 @@ export type AuthPlan = {
 }
 
 export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
-  const mode = env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : env.AUTH_MODE === 'google' ? 'google' : 'demo'
+  const googleReady = Boolean(env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim())
+  const sampleOff = (env.SAMPLE_DATA ?? 'on').trim().toLowerCase() === 'off'
+  const mode = sampleOff && !googleReady
+    ? 'unconfigured'
+    : googleReady
+      ? 'google'
+      : env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : env.AUTH_MODE === 'google' ? 'google' : 'demo'
   const issuer = env.AUTH_ISSUER?.trim() ?? ''
   const audience = env.AUTH_AUDIENCE?.trim() ?? ''
   const jwksUrl = env.AUTH_JWKS_URL?.trim() ?? ''
@@ -63,7 +69,7 @@ export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
   }
   return {
     mode,
-    ready: mode !== 'demo' && missing.length === 0,
+    ready: mode !== 'demo' && mode !== 'unconfigured' && missing.length === 0,
     missing,
     issuer,
     audience,
@@ -207,6 +213,8 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     payouts: data.payouts.filter((payout) => payout.techId === viewer.techId),
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
+    changeOrders: (data.changeOrders ?? []).filter((order) => jobIds.has(order.jobId)),
+    documentSends: (data.documentSends ?? []).filter((row) => jobIds.has(row.jobId)),
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
     unmatchedPayments: [],

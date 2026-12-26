@@ -31,6 +31,7 @@ export type MethodRead = {
   funding: CardFunding | 'non_card'
   last4: string
   brand: string
+  country: string
 }
 
 export type CheckoutRead =
@@ -82,15 +83,25 @@ export function publishableKeyKind(key: string | undefined | null): KeyKind {
   return 'invalid'
 }
 
-export function stripePlan(env: NodeJS.ProcessEnv = process.env): { mode: 'local' | 'stripe_test'; liveCharges: false; publishableKey: string } {
+export function livePaymentsOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.LIVE_PAYMENTS === '1'
+}
+
+export function stripePlan(env: NodeJS.ProcessEnv = process.env): { mode: 'local' | 'stripe_test' | 'stripe_live'; liveCharges: boolean; publishableKey: string } {
   const secret = stripeKeyKind(env.STRIPE_SECRET_KEY)
   const publishable = publishableKeyKind(env.STRIPE_PUBLISHABLE_KEY)
-  const mode = secret === 'test' && publishable === 'test' ? 'stripe_test' : 'local'
+  const live = livePaymentsOn(env) && secret === 'live' && publishable === 'live'
+  const mode = live ? 'stripe_live' : secret === 'test' && publishable === 'test' ? 'stripe_test' : 'local'
   return {
     mode,
-    liveCharges: false,
-    publishableKey: mode === 'stripe_test' ? (env.STRIPE_PUBLISHABLE_KEY ?? '').trim() : '',
+    liveCharges: live,
+    publishableKey: mode === 'local' ? '' : (env.STRIPE_PUBLISHABLE_KEY ?? '').trim(),
   }
+}
+
+export function stripeModeReady(env: NodeJS.ProcessEnv = process.env): boolean {
+  const mode = stripePlan(env).mode
+  return mode === 'stripe_test' || mode === 'stripe_live'
 }
 
 export function verifyStripeWebhook(rawBody: string, header: string, secret: string, now = Date.now()): boolean {
@@ -121,10 +132,22 @@ export function stripeCheckoutUrl(url: string): boolean {
 
 function keyProblem(secret: string): 'not_configured' | 'live_key' | 'invalid_key' | null {
   const kind = stripeKeyKind(secret)
-  if (kind === 'live') return 'live_key'
+  if (kind === 'live') return livePaymentsOn() ? null : 'live_key'
   if (kind === 'invalid') return 'invalid_key'
   if (kind === 'missing') return 'not_configured'
   return null
+}
+
+function liveRejected(livemode: boolean | undefined, secret: string): boolean {
+  const liveKey = stripeKeyKind(secret) === 'live' && livePaymentsOn()
+  if (liveKey) return livemode === false
+  return livemode === true
+}
+
+function checkoutSessionId(id: string | undefined, secret: string): boolean {
+  if (!id) return false
+  if (stripeKeyKind(secret) === 'live' && livePaymentsOn()) return /^cs_live_[A-Za-z0-9_]+$/.test(id)
+  return /^cs_test_[A-Za-z0-9_]+$/.test(id)
 }
 
 function authHeaders(secret: string, form = false): Record<string, string> {
@@ -138,7 +161,7 @@ function authHeaders(secret: string, form = false): Record<string, string> {
 
 export function methodFromStripe(preview: {
   type?: string
-  card?: { brand?: string; last4?: string; funding?: string; wallet?: { type?: string } | null } | null
+  card?: { brand?: string; last4?: string; funding?: string; country?: string; wallet?: { type?: string } | null } | null
   us_bank_account?: { last4?: string } | null
 } | null | undefined): MethodRead {
   const type = preview?.type ?? ''
@@ -148,22 +171,28 @@ export function methodFromStripe(preview: {
     : preview?.us_bank_account?.last4 && /^\d{4}$/.test(preview.us_bank_account.last4)
       ? preview.us_bank_account.last4
       : ''
-  if (type === 'us_bank_account') return { method: 'ach', funding: 'non_card', last4, brand: 'US bank account' }
-  if (type === 'klarna') return { method: 'klarna', funding: 'non_card', last4: '', brand: 'Klarna' }
-  if (type === 'affirm') return { method: 'affirm', funding: 'non_card', last4: '', brand: 'Affirm' }
-  if (type === 'cashapp') return { method: 'cash_app', funding: 'non_card', last4: '', brand: 'Cash App Pay' }
-  if (type === 'amazon_pay') return { method: 'amazon_pay', funding: 'non_card', last4: '', brand: 'Amazon Pay' }
-  if (type === 'crypto') return { method: 'crypto', funding: 'non_card', last4: '', brand: 'Crypto' }
-  if (type === 'link' && !preview?.card) return { method: 'link', funding: 'non_card', last4: '', brand: 'Link' }
+  const country = preview?.card?.country?.trim().toUpperCase() ?? ''
+  if (type === 'us_bank_account') return { method: 'ach', funding: 'non_card', last4, brand: 'US bank account', country: '' }
+  if (type === 'klarna') return { method: 'klarna', funding: 'non_card', last4: '', brand: 'Klarna', country: '' }
+  if (type === 'affirm') return { method: 'affirm', funding: 'non_card', last4: '', brand: 'Affirm', country: '' }
+  if (type === 'cashapp') return { method: 'cash_app', funding: 'non_card', last4: '', brand: 'Cash App Pay', country: '' }
+  if (type === 'amazon_pay') {
+    const fundingRaw = preview?.card?.funding
+    const funding: CardFunding = fundingRaw === 'credit' || fundingRaw === 'debit' || fundingRaw === 'prepaid' ? fundingRaw : 'unknown'
+    const amazonLast4 = preview?.card?.last4 && /^\d{4}$/.test(preview.card.last4) ? preview.card.last4 : ''
+    return { method: 'amazon_pay', funding, last4: amazonLast4, brand: 'Amazon Pay', country }
+  }
+  if (type === 'crypto') return { method: 'crypto', funding: 'non_card', last4: '', brand: 'Crypto', country: '' }
+  if (type === 'link' && !preview?.card) return { method: 'link', funding: 'non_card', last4: '', brand: 'Link', country: '' }
   const fundingRaw = preview?.card?.funding
   const funding: CardFunding = fundingRaw === 'credit' || fundingRaw === 'debit' || fundingRaw === 'prepaid' ? fundingRaw : 'unknown'
   const method: PayKind = wallet === 'apple_pay' ? 'apple_pay' : wallet === 'google_pay' ? 'google_pay' : wallet === 'link' ? 'link' : 'card'
   const brand = preview?.card?.brand?.slice(0, 20) || (method === 'apple_pay' ? 'Apple Pay' : method === 'google_pay' ? 'Google Pay' : method === 'link' ? 'Link' : 'Card')
-  return { method, funding: method === 'link' && funding !== 'credit' ? 'non_card' : funding, last4, brand }
+  return { method, funding: method === 'link' && funding !== 'credit' ? 'non_card' : funding, last4, brand, country }
 }
 
 export async function createStripeTestCheckout(
-  input: { secret: string; token: string; jobId: string; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string },
+  input: { secret: string; token: string; jobId: string; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<CheckoutStart> {
   const problem = keyProblem(input.secret)
@@ -180,8 +209,13 @@ export async function createStripeTestCheckout(
     client_reference_id: input.token,
     'metadata[payToken]': input.token,
     'metadata[jobId]': input.jobId,
+    'metadata[job_id]': input.jobId,
     'payment_intent_data[metadata][payToken]': input.token,
     'payment_intent_data[metadata][jobId]': input.jobId,
+    'payment_intent_data[metadata][job_id]': input.jobId,
+  }
+  if (input.surchargeMayApply) {
+    fields['payment_intent_data[amount_details][surcharge][enforce_validation]'] = 'enabled'
   }
   EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
     fields[`excluded_payment_method_types[${index}]`] = type
@@ -205,8 +239,8 @@ export async function createStripeTestCheckout(
   }
   if (!response.ok) return { ok: false, reason: 'stripe_error' }
   const payload = await response.json().catch(() => null) as { id?: string; url?: string; livemode?: boolean } | null
-  if (!payload || payload.livemode === true) return { ok: false, reason: 'live_session' }
-  if (!payload.id?.startsWith('cs_test_') || !payload.url || !stripeCheckoutUrl(payload.url)) {
+  if (!payload || liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session' }
+  if (!checkoutSessionId(payload.id, input.secret) || !payload.url || !stripeCheckoutUrl(payload.url) || !payload.id) {
     return { ok: false, reason: 'stripe_error' }
   }
   return { ok: true, url: payload.url, id: payload.id }
@@ -218,7 +252,7 @@ export async function readStripeTestCheckout(
 ): Promise<CheckoutRead> {
   const problem = keyProblem(input.secret)
   if (problem) return { ok: false, reason: problem }
-  if (!/^cs_test_[A-Za-z0-9_]+$/.test(input.sessionId)) return { ok: false, reason: 'mismatch' }
+  if (!checkoutSessionId(input.sessionId, input.secret)) return { ok: false, reason: 'mismatch' }
   let response: Response
   try {
     const url = `${CHECKOUT_URL}/${input.sessionId}?expand[]=payment_intent.payment_method`
@@ -243,7 +277,7 @@ export async function readStripeTestCheckout(
       } | string
     } | string
   } | null
-  if (!payload || payload.livemode === true) return { ok: false, reason: 'live_session' }
+  if (!payload || liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session' }
   const token = payload.metadata?.payToken || payload.client_reference_id || ''
   if (token !== input.token) return { ok: false, reason: 'mismatch' }
   const intent = payload.payment_intent && typeof payload.payment_intent === 'object' ? payload.payment_intent : null
@@ -282,11 +316,11 @@ export async function readStripeConfirmationToken(
     livemode?: boolean
     payment_method_preview?: {
       type?: string
-      card?: { brand?: string; last4?: string; funding?: string; wallet?: { type?: string } | null } | null
+      card?: { brand?: string; last4?: string; funding?: string; country?: string; wallet?: { type?: string } | null } | null
       us_bank_account?: { last4?: string } | null
     }
   } | null
-  if (!payload || payload.livemode === true) return { ok: false, reason: 'live_session' }
+  if (!payload || liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session' }
   if (!payload.payment_method_preview) return { ok: false, reason: 'mismatch' }
   return { ok: true, ...methodFromStripe(payload.payment_method_preview) }
 }
@@ -300,6 +334,7 @@ export async function createStripeTestIntent(
     surchargeCents: number
     tipCents: number
     balanceCents: number
+    surchargeMayApply?: boolean
   },
   fetchImpl: FetchLike = fetch,
 ): Promise<IntentStart> {
@@ -382,6 +417,7 @@ async function postPaymentIntent(
     amountCents: number
     tipCents: number
     balanceCents: number
+    surchargeMayApply?: boolean
   },
   surchargeCents: number,
   fetchImpl: FetchLike,
@@ -392,6 +428,7 @@ async function postPaymentIntent(
     'automatic_payment_methods[enabled]': 'true',
     'metadata[payToken]': input.token,
     'metadata[jobId]': input.jobId,
+    'metadata[job_id]': input.jobId,
     'metadata[tipCents]': String(input.tipCents),
     'metadata[balanceCents]': String(input.balanceCents),
     'metadata[surchargeCents]': String(surchargeCents),
@@ -399,9 +436,9 @@ async function postPaymentIntent(
   EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
     fields[`excluded_payment_method_types[${index}]`] = type
   })
-  if (surchargeCents > 0) {
-    fields['amount_details[surcharge][amount]'] = String(surchargeCents)
+  if (input.surchargeMayApply || surchargeCents > 0) {
     fields['amount_details[surcharge][enforce_validation]'] = 'enabled'
+    if (surchargeCents > 0) fields['amount_details[surcharge][amount]'] = String(surchargeCents)
   }
   let response: Response
   try {
@@ -422,7 +459,7 @@ async function postPaymentIntent(
     amount_details?: { surcharge?: { maximum_amount?: number; status?: string } }
     error?: { message?: string; code?: string; param?: string }
   } | null
-  if (payload?.livemode === true) return { ok: false, reason: 'live_session', surchargeRejected: false }
+  if (payload && liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session', surchargeRejected: false }
   if (!response.ok || !payload?.id?.startsWith('pi_') || !payload.client_secret?.includes('_secret_')) {
     return { ok: false, reason: 'stripe_error', surchargeRejected: surchargeRejected(payload) }
   }
@@ -448,8 +485,8 @@ async function updatePaymentIntentSurcharge(
     amount: String(amountCents),
     'metadata[surchargeCents]': String(surchargeCents),
   }
-  if (surchargeCents > 0) fields['amount_details[surcharge][amount]'] = String(surchargeCents)
-  else fields['amount_details[surcharge][amount]'] = '0'
+  fields['amount_details[surcharge][enforce_validation]'] = 'enabled'
+  fields['amount_details[surcharge][amount]'] = String(Math.max(0, surchargeCents))
   let response: Response
   try {
     response = await fetchImpl(`${INTENT_URL}/${paymentIntentId}`, {
@@ -467,7 +504,7 @@ async function updatePaymentIntentSurcharge(
     amount?: number
     status?: string
   } | null
-  if (!payload || payload.livemode === true) return { ok: false, reason: payload?.livemode === true ? 'live_session' : 'stripe_error' }
+  if (!payload || liveRejected(payload.livemode, secret)) return { ok: false, reason: payload && liveRejected(payload.livemode, secret) ? 'live_session' : 'stripe_error' }
   if (!response.ok || !payload.id?.startsWith('pi_') || !payload.client_secret?.includes('_secret_')) return { ok: false, reason: 'stripe_error' }
   return {
     ok: true,
@@ -480,7 +517,7 @@ async function updatePaymentIntentSurcharge(
 }
 
 export async function confirmStripeTestIntent(
-  input: { secret: string; paymentIntentId: string; confirmationTokenId: string; returnUrl: string; amountCents: number; surchargeCents: number },
+  input: { secret: string; paymentIntentId: string; confirmationTokenId: string; returnUrl: string; amountCents: number; surchargeCents: number; surchargeMayApply?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<IntentRead> {
   const problem = keyProblem(input.secret)
@@ -493,9 +530,9 @@ export async function confirmStripeTestIntent(
     return_url: input.returnUrl,
     amount: String(input.amountCents),
   }
-  if (input.surchargeCents > 0) {
-    fields['amount_details[surcharge][amount]'] = String(input.surchargeCents)
+  if (input.surchargeMayApply || input.surchargeCents > 0) {
     fields['amount_details[surcharge][enforce_validation]'] = 'enabled'
+    fields['amount_details[surcharge][amount]'] = String(Math.max(0, input.surchargeCents))
   }
   let response: Response
   try {
@@ -508,7 +545,7 @@ export async function confirmStripeTestIntent(
     return { ok: false, reason: 'stripe_error' }
   }
   if (!response.ok) return { ok: false, reason: 'stripe_error' }
-  return readIntentPayload(await response.json().catch(() => null) as Parameters<typeof readIntentPayload>[0])
+  return readIntentPayload(await response.json().catch(() => null) as Parameters<typeof readIntentPayload>[0], input.secret)
 }
 
 export async function readStripeTestIntent(
@@ -525,7 +562,7 @@ export async function readStripeTestIntent(
     return { ok: false, reason: 'stripe_error' }
   }
   if (!response.ok) return { ok: false, reason: 'stripe_error' }
-  return readIntentPayload(await response.json().catch(() => null) as Parameters<typeof readIntentPayload>[0])
+  return readIntentPayload(await response.json().catch(() => null) as Parameters<typeof readIntentPayload>[0], input.secret)
 }
 
 function stringMeta(value: unknown): Record<string, string> {
@@ -604,7 +641,7 @@ export async function readStripeTapPayment(
       charge = await get(`${CHARGE_URL}/${latest}`)
     }
   }
-  if (charge?.livemode === true || intent?.livemode === true) return { ok: false, reason: 'live_session' }
+  if (liveRejected(charge?.livemode as boolean | undefined, input.secret) || liveRejected(intent?.livemode as boolean | undefined, input.secret)) return { ok: false, reason: 'live_session' }
 
   const chargePaid = charge?.status === 'succeeded' && charge?.paid !== false
   const intentPaid = intent?.status === 'succeeded'
@@ -662,7 +699,7 @@ export async function refundStripeAmount(
   }
   if (!response.ok) return { ok: false, reason: 'stripe_error' }
   const payload = await response.json().catch(() => null) as { id?: string; livemode?: boolean; status?: string } | null
-  if (!payload || payload.livemode === true) return { ok: false, reason: 'live_session' }
+  if (!payload || liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session' }
   if (!payload.id?.startsWith('re_')) return { ok: false, reason: 'stripe_error' }
   return { ok: true, id: payload.id }
 }
@@ -684,10 +721,10 @@ export async function readStripePaymentMethod(
   const payload = await response.json().catch(() => null) as {
     livemode?: boolean
     type?: string
-    card?: { brand?: string; last4?: string; funding?: string; wallet?: { type?: string } | null } | null
+    card?: { brand?: string; last4?: string; funding?: string; country?: string; wallet?: { type?: string } | null } | null
     us_bank_account?: { last4?: string } | null
   } | null
-  if (!payload || payload.livemode === true) return { ok: false, reason: 'live_session' }
+  if (!payload || liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session' }
   return { ok: true, ...methodFromStripe(payload) }
 }
 
@@ -698,8 +735,8 @@ function readIntentPayload(payload: {
   amount?: number
   status?: string
   metadata?: { payToken?: string; surchargeCents?: string; tipCents?: string }
-} | null): IntentRead {
-  if (!payload || payload.livemode === true) return { ok: false, reason: 'live_session' }
+} | null, secret: string): IntentRead {
+  if (!payload || liveRejected(payload.livemode, secret)) return { ok: false, reason: 'live_session' }
   if (!payload.id?.startsWith('pi_') || typeof payload.amount !== 'number' || !Number.isInteger(payload.amount)) {
     return { ok: false, reason: 'mismatch' }
   }

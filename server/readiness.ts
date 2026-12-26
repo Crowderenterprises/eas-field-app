@@ -1,7 +1,9 @@
 import { HOSTING_NOTES, PAYMENT_CONNECTIONS } from '../shared/goLive.ts'
 import { authPlan } from './access.ts'
+import { stripePlan } from './stripeCheckout.ts'
 import { calendarPlan } from './adapters.ts'
 import { locationId } from './crm.ts'
+import { sampleDataOn } from './sampleData.ts'
 
 export function readiness(env: NodeJS.ProcessEnv = process.env) {
   const auth = authPlan(env)
@@ -11,7 +13,7 @@ export function readiness(env: NodeJS.ProcessEnv = process.env) {
   const calendar = calendarPlan(env)
   return {
     demo: auth.mode === 'demo',
-    liveCharges: false as const,
+    liveCharges: stripePlan(env).liveCharges,
     auth: {
       mode: auth.mode,
       accountsReady: auth.ready,
@@ -26,11 +28,13 @@ export function readiness(env: NodeJS.ProcessEnv = process.env) {
             : 'The welcome screen is still the sample switch. Usernames can be turned on later inside this app. No outside login service is required, and no passwords are saved in the demo.',
     },
     storage: {
-      active: database ? 'postgres' as const : 'file' as const,
-      durableReady: database,
+      active: database ? 'postgres' as const : (!sampleDataOn(env) ? 'memory' as const : 'file' as const),
+      durableReady: database || Boolean(env.HIGHLEVEL_TOKEN && env.HIGHLEVEL_LOCATION_ID),
       note: database
-        ? 'DATABASE_URL is set. The app keeps one document in Postgres.'
-        : 'Sample jobs are in data/store.json. A free Render service can wipe that file. Set DATABASE_URL when a Postgres database is approved. This build does not create one.',
+        ? 'DATABASE_URL is optional. The app can keep one document in Postgres.'
+        : !sampleDataOn(env)
+          ? 'Pilot mode keeps jobs in memory and rebuilds them from HighLevel and Stripe. A free Render restart does not need a database.'
+          : 'Sample jobs are in data/store.json. A free Render service can wipe that file. The live pilot does not require DATABASE_URL.',
     },
     payments: PAYMENT_CONNECTIONS,
     crm: {

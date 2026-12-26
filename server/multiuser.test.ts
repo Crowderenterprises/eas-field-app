@@ -159,6 +159,14 @@ describe('multi-user go-live prep', { concurrency: false }, () => {
       assert.equal(audit.status, 403)
       const exported = await j(`${base}/api/export/jobs`, { headers: { authorization: `Bearer ${techToken}` } })
       assert.equal(exported.status, 403)
+      const pendingJob = (boot.body.jobs as { id: string; customerId: string }[]).find((job) => job.id === pending!.jobId)
+      const pendingCustomer = (boot.body.customers as { id: string; name: string }[]).find((customer) => customer.id === pendingJob?.customerId)
+      const signed = await j(`${base}/api/jobs/${pending!.jobId}/sign`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ signatureName: pendingCustomer?.name ?? 'Customer', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }),
+      })
+      assert.equal(signed.status, 200)
       const ownerConfirm = await j(`${base}/api/payments/${paymentId}/resolve`, {
         method: 'POST',
         headers: { authorization: `Bearer ${ownerToken}`, 'content-type': 'application/json' },

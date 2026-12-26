@@ -177,6 +177,30 @@ const catalog: CatalogItem[] = [
     sample: true,
     checklist: ['Confirm the flue size', 'Remove the old cap', 'Fit the new cap', 'Photos'],
   },
+  {
+    id: 'cat_uv',
+    name: 'UV light',
+    category: 'Add-ons/Materials',
+    description: 'UV light supply and install at the coil. Sample price.',
+    price: 249,
+    active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
+    checklist: ['Confirm the coil access', 'Install the UV light', 'Show the customer', 'Photos'],
+  },
+  {
+    id: 'cat_coil',
+    name: 'AC coil cleaning',
+    category: 'Air',
+    description: 'Clean the indoor coil. Sample price.',
+    price: 159,
+    active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
+    checklist: ['Open the coil access', 'Clean the coil', 'Check the drain', 'Photos'],
+  },
 ]
 
 for (const [index, item] of catalog.entries()) {
@@ -193,6 +217,7 @@ function linesFor(jobId: string, catalogIds: string[], doneCount = 0): JobLine[]
       id: `${jobId}_${catalogId}`,
       catalogId,
       name: item.name,
+      description: item.description,
       price: item.price,
       quantity: 1,
       unit: item.unit || 'job',
@@ -240,6 +265,8 @@ function makeJob(input: JobInput): Job {
     paySignName: '',
     paySignDataUrl: '',
     paySignedAt: null,
+    signedTotal: null,
+    originalLines: [],
     recordedByName: 'Sample office',
     recordedByUserId: null,
     updatedAt: timestampNY(input.date, 6, 30),
@@ -414,7 +441,8 @@ export function createSeed(today: string): StoreData {
       misterBrushSplit: 0.5,
       cardSurchargePercent: 0,
       payOverTimeMinimum: 500,
-      tapToPayProvider: 'payment_for_stripe',
+      tapToPayProvider: 'stripe_terminal',
+      documentMessage: 'Hi <First>, here is your invoice from Express Air Solutions with photos of the work. Questions? Call (470) 470-4078.',
     },
     techs: [
       sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', '30309', '30305', '30080']),
@@ -506,6 +534,26 @@ export function createSeed(today: string): StoreData {
         recordedByName: 'Alicia Nguyen',
         recordedByUserId: null,
       },
+      {
+        id: 'photo_ivy_flue_before',
+        jobId: 'job_ivy',
+        kind: 'before',
+        label: 'Flue',
+        dataUrl: IVY_AFTER_PHOTO,
+        createdAt: timestampNY(yesterday, 15, 10),
+        recordedByName: 'Alicia Nguyen',
+        recordedByUserId: null,
+      },
+      {
+        id: 'photo_ivy_flue_after',
+        jobId: 'job_ivy',
+        kind: 'after',
+        label: 'Flue',
+        dataUrl: IVY_AFTER_PHOTO,
+        createdAt: timestampNY(yesterday, 16, 25),
+        recordedByName: 'Alicia Nguyen',
+        recordedByUserId: null,
+      },
     ],
     invoices: [],
     crmOutbox: [],
@@ -537,6 +585,8 @@ export function createSeed(today: string): StoreData {
       },
     ],
     syncPlan: [],
+    documentSends: [],
+    changeOrders: [],
   }
   for (const [index, item] of data.catalog.entries()) {
     item.unit = item.unit || 'job'
@@ -559,6 +609,49 @@ export function createSeed(today: string): StoreData {
     }
   }
   return data
+}
+
+export function createLiveStore(today: string): StoreData {
+  const seeded = createSeed(today)
+  return {
+    ...seeded,
+    techs: [sampleTech('tech_crowder', BRAND.owner, BRAND.phone, 0, '#1B354B', [])],
+    customers: [],
+    jobs: [],
+    payments: [],
+    links: [],
+    messages: [],
+    estimates: [],
+    timeEntries: [],
+    reviews: [],
+    payouts: [],
+    settlements: [],
+    activity: [],
+    photos: [],
+    invoices: [],
+    unmatchedPayments: [],
+    crmOutbox: [],
+    auditLog: [],
+    calendarOutbox: [],
+    users: [],
+    sessions: [],
+    googleAllowlist: [],
+    payRuleLog: [],
+    zipMoves: [],
+    crmLinks: [],
+    processedWebhooks: [],
+    processedStripeIds: [],
+    tapAttempts: [],
+    surchargeRefunds: [],
+    syncPlan: [],
+    documentSends: [],
+    changeOrders: [],
+  }
+}
+
+export function storeLooksLikeSample(data: StoreData): boolean {
+  return data.techs.some((tech) => tech.id === 'tech_marcus' || tech.id === 'tech_alicia' || tech.id === 'tech_devin')
+    || data.customers.some((customer) => customer.notes.includes('Sample customer'))
 }
 
 function sampleTech(id: string, name: string, phone: string, commissionRate: number, color: string, areas: string[]): StoreData['techs'][number] {

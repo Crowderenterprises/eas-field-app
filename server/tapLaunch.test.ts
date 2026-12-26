@@ -42,12 +42,12 @@ function balanceOf(boot: Record<string, unknown>, jobId: string) {
 
 describe('payment for stripe link builder', () => {
   test('encodes the description, metadata, and callback, and uses cents', () => {
-    const plan = surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true' })
+    const plan = surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true', SURCHARGE_START_DATE: '2026-01-01' })
     const credit = tapLaunchTotals(478, 47.8, 'credit', plan)
-    assert.equal(credit.fee, creditSurchargeAmount(478, 'tap', plan))
-    assert.equal(credit.feeCents, 1306)
+    assert.equal(credit.fee, 0)
+    assert.equal(credit.feeCents, 0)
     assert.equal(credit.tipCents, 4780)
-    assert.equal(credit.amountCents, 53886)
+    assert.equal(credit.amountCents, 52580)
     const debit = tapLaunchTotals(478, 47.8, 'debit', plan)
     assert.equal(debit.feeCents, 0)
     assert.equal(debit.amountCents, 52580)
@@ -56,8 +56,10 @@ describe('payment for stripe link builder', () => {
     const off = tapLaunchTotals(478, 0, 'credit', surchargePlanFromEnv({}))
     assert.equal(off.feeCents, 0)
     assert.equal(off.amountCents, 47800)
-    const small = creditSurchargeAmount(10, 'online', surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true' }))
+    const small = creditSurchargeAmount(10, 'online', surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true', SURCHARGE_START_DATE: '2026-01-01' }))
     assert.equal(small, 0.3)
+    const held = creditSurchargeAmount(10, 'online', surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true' }))
+    assert.equal(held, 0)
     const callback = tapCallbackUrl('https://eas-field-app.onrender.com', 'job_helen', 'abc123')
     assert.equal(callback, 'https://eas-field-app.onrender.com/tap/return?job=job_helen&nonce=abc123')
     const description = tapLaunchDescription('Air duct cleaning, Dryer vent cleaning', 'job_helen')
@@ -76,7 +78,7 @@ describe('payment for stripe link builder', () => {
       callback,
     })
     assert.match(link, /^payment:\/\/new\?/)
-    assert.match(link, /amount=53886/)
+    assert.match(link, /amount=52580/)
     assert.match(link, /currency=usd/)
     assert.match(link, /autoprocess=true/)
     assert.match(link, /auto_return=true/)
@@ -99,10 +101,11 @@ describe('tap to pay return', { concurrency: false }, () => {
     process.env.APP_BASE_URL = 'https://eas-field-app.onrender.com'
     const previousSurcharge = process.env.SURCHARGE_ENABLED
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-tap-launch-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
-    let stripeAmount = 49106
+    let stripeAmount = 47800
     let funding = 'credit'
     globalThis.fetch = async (input, init) => {
       const url = String(input)
@@ -115,7 +118,7 @@ describe('tap to pay return', { concurrency: false }, () => {
           amount: stripeAmount,
           currency: 'usd',
           payment_intent: 'pi_tap_helen',
-          metadata: { job_id: 'job_helen', eas_ref: 'EAS-helen', fee_cents: '1306', tip_cents: '0', card_choice: 'credit' },
+          metadata: { job_id: 'job_helen', eas_ref: 'EAS-helen', fee_cents: '0', tip_cents: '0', card_choice: 'credit' },
           payment_method_details: { type: 'card_present', card_present: { brand: 'visa', last4: '4242', funding } },
         }
         if (url.includes('/v1/charges/ch_tap_helen')) return new Response(JSON.stringify(charge), { status: 200 })
@@ -136,16 +139,17 @@ describe('tap to pay return', { concurrency: false }, () => {
       return original(input, init)
     }
     try {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       const started = await j(`${base}/api/jobs/job_helen/tap/start`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ tip: 0, cardChoice: 'credit' }),
       })
       assert.equal(started.status, 200)
-      assert.equal(started.body.amountCents, 49106)
-      assert.equal(started.body.feeCents, 1306)
+      assert.equal(started.body.amountCents, 47800)
+      assert.equal(started.body.feeCents, 0)
       const link = String(started.body.url)
-      assert.match(link, /amount=49106/)
+      assert.match(link, /amount=47800/)
       assert.match(link, /autoprocess=true/)
       assert.match(link, /auto_return=true/)
       assert.match(link, /callback=https%3A%2F%2Feas-field-app.onrender.com%2Ftap%2Freturn/)
@@ -157,13 +161,13 @@ describe('tap to pay return', { concurrency: false }, () => {
       const mismatch = await j(`${base}/api/tap/return`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ job: 'job_helen', nonce, status: 'success', charge_id: 'ch_tap_helen', amount: '49106', currency: 'usd' }),
+        body: JSON.stringify({ job: 'job_helen', nonce, status: 'success', charge_id: 'ch_tap_helen', amount: '47800', currency: 'usd' }),
       })
       assert.equal(mismatch.status, 400)
       const stillOpen = await j(`${base}/api/bootstrap`)
       assert.equal(balanceOf(stillOpen.body, 'job_helen'), 478)
 
-      stripeAmount = 49106
+      stripeAmount = 47800
       const paid = await j(`${base}/api/tap/return`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -176,7 +180,7 @@ describe('tap to pay return', { concurrency: false }, () => {
       assert.equal(balanceOf(after.body, 'job_helen'), 0)
       const payment = (after.body.payments as { reference: string; surcharge: number; amount: number }[]).find((row) => row.reference === 'pi_tap_helen')
       assert.equal(payment?.amount, 478)
-      assert.equal(payment?.surcharge, 13.06)
+      assert.equal(payment?.surcharge, 0)
       assert.equal((after.body.invoices as { jobId: string }[]).some((row) => row.jobId === 'job_helen'), true)
 
       const again = await j(`${base}/api/tap/return`, {
@@ -199,11 +203,11 @@ describe('tap to pay return', { concurrency: false }, () => {
           object: {
             id: 'pi_tap_helen',
             livemode: false,
-            amount: 49106,
-            amount_received: 49106,
+            amount: 47800,
+            amount_received: 47800,
             created: Math.floor(Date.now() / 1000),
             description: 'Express Air Solutions - Air duct cleaning - EAS-helen',
-            metadata: { job_id: 'job_helen', eas_ref: 'EAS-helen', fee_cents: '1306', tip_cents: '0' },
+            metadata: { job_id: 'job_helen', eas_ref: 'EAS-helen', fee_cents: '0', tip_cents: '0' },
             payment_method_details: { type: 'card_present', card_present: { brand: 'visa', last4: '4242', funding: 'credit' } },
           },
         },
@@ -239,6 +243,7 @@ describe('tap to pay return', { concurrency: false }, () => {
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
     try {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       const started = await j(`${base}/api/jobs/job_helen/tap/start`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -278,12 +283,13 @@ describe('tap to pay return', { concurrency: false }, () => {
     }
   })
 
-  test('a credit fee on a debit card is refunded automatically', async () => {
+  test('Tap to Pay charges the plain job price and does not add a card surcharge', async () => {
     const previousSecret = process.env.STRIPE_SECRET_KEY
     const previousSurcharge = process.env.SURCHARGE_ENABLED
     const original = globalThis.fetch
     process.env.STRIPE_SECRET_KEY = testKey
     process.env.SURCHARGE_ENABLED = 'true'
+    process.env.SURCHARGE_START_DATE = '2026-01-01'
     const refunds: string[] = []
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-tap-fee-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
@@ -300,18 +306,18 @@ describe('tap to pay return', { concurrency: false }, () => {
           livemode: false,
           status: 'succeeded',
           paid: true,
-          amount: 49106,
-          amount_received: 49106,
+          amount: 47800,
+          amount_received: 47800,
           currency: 'usd',
           payment_intent: 'pi_tap_debit_fee',
-          metadata: { job_id: 'job_helen', eas_ref: 'EAS-helen', fee_cents: '1306', tip_cents: '0', card_choice: 'credit' },
+          metadata: { job_id: 'job_helen', eas_ref: 'EAS-helen', fee_cents: '0', tip_cents: '0', card_choice: 'unknown' },
           payment_method_details: { type: 'card_present', card_present: { brand: 'visa', last4: '0005', funding: 'debit' } },
           latest_charge: {
             id: 'ch_tap_debit_fee',
             livemode: false,
             status: 'succeeded',
             paid: true,
-            amount: 49106,
+            amount: 47800,
             currency: 'usd',
             metadata: { job_id: 'job_helen' },
             payment_method_details: { type: 'card_present', card_present: { brand: 'visa', last4: '0005', funding: 'debit' } },
@@ -321,11 +327,14 @@ describe('tap to pay return', { concurrency: false }, () => {
       return original(input, init)
     }
     try {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       const started = await j(`${base}/api/jobs/job_helen/tap/start`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ tip: 0, cardChoice: 'credit' }),
       })
+      assert.equal(started.body.amountCents, 47800)
+      assert.equal(started.body.feeCents, 0)
       const paid = await j(`${base}/api/tap/return`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -343,14 +352,9 @@ describe('tap to pay return', { concurrency: false }, () => {
       const after = await j(`${base}/api/bootstrap`)
       const payment = (after.body.payments as { reference: string; surcharge: number; surchargeRefunded?: number }[]).find((row) => row.reference === 'pi_tap_debit_fee')
       assert.equal(payment?.surcharge, 0)
-      assert.equal(payment?.surchargeRefunded, 13.06)
-      assert.equal(refunds.some((body) => body.includes('amount=1306') && (body.includes('pi_tap_debit_fee') || body.includes('ch_tap_debit_fee'))), true)
+      assert.equal(refunds.length, 0)
       const invoice = (after.body.invoices as { jobId: string; surcharge: number }[]).find((row) => row.jobId === 'job_helen')
       assert.equal(invoice?.surcharge, 0)
-      const audit = await j(`${base}/api/audit`)
-      assert.equal((audit.body as unknown as { detail: string }[]).some((row) => row.detail.includes('surcharge') && row.detail.includes('refunded') && row.detail.includes('debit')), true)
-      const office = await j(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'owner' } })
-      assert.equal((office.body.surchargeRefunds as { amount: number; status: string }[]).some((row) => row.amount === 13.06 && row.status === 'refunded'), true)
       assert.equal(balanceOf(after.body, 'job_helen'), 0)
     } finally {
       globalThis.fetch = original
@@ -362,7 +366,7 @@ describe('tap to pay return', { concurrency: false }, () => {
     }
   })
 
-  test('the webhook matches metadata job_id before the amount, and settings default to Payment for Stripe', async () => {
+  test('the webhook matches metadata job_id before the amount, and Tap to Pay defaults to Stripe Terminal', async () => {
     const previous = process.env.STRIPE_WEBHOOK_SECRET
     const secret = 'whsec_test_not_a_real_secret'
     process.env.STRIPE_WEBHOOK_SECRET = secret
@@ -370,8 +374,9 @@ describe('tap to pay return', { concurrency: false }, () => {
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
     try {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       const boot = await j(`${base}/api/bootstrap`)
-      assert.equal((boot.body.settings as { tapToPayProvider: string }).tapToPayProvider, 'payment_for_stripe')
+      assert.equal((boot.body.tapApp as string) ?? (boot.body.settings as { tapToPayProvider: string }).tapToPayProvider, 'stripe_terminal')
       const saved = await j(`${base}/api/settings`, {
         method: 'PATCH',
         headers: { 'content-type': 'application/json' },

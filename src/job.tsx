@@ -1,58 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PHOTO_LABELS } from '../shared/brand.ts'
 import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, NEXT_STATUS, PREV_STATUS } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
+import { changeOrderDue, pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney, openShift } from '../shared/selectors.ts'
-import type { Job, JobLine } from '../shared/types.ts'
+import type { Job } from '../shared/types.ts'
+import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
+import { SignaturePad } from './signPad.tsx'
 import { ContactLine, PayChip, StatusChip, usePage } from './ui.tsx'
-
-function JobLineEdit({ jobId, line, office }: { jobId: string; line: JobLine; office: boolean }) {
-  const save = useSave()
-  const [price, setPrice] = useState(String(line.price))
-  const [quantity, setQuantity] = useState(String(line.quantity ?? 1))
-  const [parts, setParts] = useState(line.partsMaterials)
-  return (
-    <form className="stack" style={{ margin: '6px 0 10px' }} onSubmit={(event) => {
-      event.preventDefault()
-      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ id: line.id, price: Number(price), quantity: Number(quantity), ...(office ? { partsMaterials: parts } : {}) }] }))
-    }}>
-      <div className="row">
-        <input aria-label={`${line.name} quantity`} value={quantity} onChange={(event) => setQuantity(event.target.value)} style={{ width: 64 }} />
-        <input aria-label={`${line.name} price`} value={price} onChange={(event) => setPrice(event.target.value)} style={{ width: 88 }} />
-        <button className="btn secondary" type="submit" disabled={save.pending}>Update this job only</button>
-      </div>
-      {office ? (
-        <label className="row">
-          <input type="checkbox" checked={parts} onChange={(event) => setParts(event.target.checked)} />
-          <span>Parts / materials</span>
-        </label>
-      ) : line.partsMaterials ? <p className="small muted">Parts / materials. The office sets this flag.</p> : null}
-    </form>
-  )
-}
-
-function CustomLine({ jobId }: { jobId: string }) {
-  const save = useSave()
-  const [name, setName] = useState('')
-  const [price, setPrice] = useState('')
-  return (
-    <form className="stack" style={{ marginTop: 12 }} onSubmit={(event) => {
-      event.preventDefault()
-      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ name, price: Number(price), quantity: 1 }] })).then(() => {
-        setName('')
-        setPrice('')
-      })
-    }}>
-      <p className="small muted">A custom line stays on this job only. The standard price book does not change.</p>
-      <input placeholder="Custom line" value={name} onChange={(event) => setName(event.target.value)} />
-      <input placeholder="Price" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} />
-      <button className="btn secondary" type="submit" disabled={save.pending || !name || !price}>Add custom line</button>
-    </form>
-  )
-}
 
 function useCrewJobs(mode: 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -128,7 +86,7 @@ export function JobCard({ job }: { job: Job }) {
       <div className="chips">
         <StatusChip status={job.status} />
         <PayChip state={summary.state} />
-        {job.source === 'mister_brush' && <span className="chip badge">Mister Brush</span>}
+        {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
         {tech && <span className="chip">{tech.name.split(' ')[0]}</span>}
       </div>
     </Link>
@@ -138,14 +96,22 @@ export function JobCard({ job }: { job: Job }) {
 export function JobDetail() {
   usePage('Job', true)
   const { id = '' } = useParams()
-  const { data } = useData()
+  const { data, reload } = useData()
   const { session } = useSession()
   const save = useSave()
   const navigate = useNavigate()
+  const [linkNote, setLinkNote] = useState('')
   const job = data.jobs.find((item) => item.id === id)
-  if (!job) return <div className="pad"><h1>That job isn’t in the sample data.</h1></div>
+  const summary = job ? jobMoney(data, job) : null
+  const openBalance = summary?.balance ?? 0
+  const payState = summary?.state ?? ''
+  useEffect(() => {
+    if (payState === 'paid' || openBalance <= 0) return
+    const timer = window.setInterval(() => { void reload() }, 4000)
+    return () => window.clearInterval(timer)
+  }, [reload, openBalance, payState])
+  if (!job || !summary) return <div className="pad"><h1>That job isn’t in the sample data.</h1></div>
   const customer = data.customers.find((item) => item.id === job.customerId)
-  const summary = jobMoney(data, job)
   const address = customer ? formatAddress(customer) : ''
   const links = directionLinks(address)
   const next = NEXT_STATUS[job.status]
@@ -154,10 +120,14 @@ export function JobDetail() {
   const photos = data.photos.filter((photo) => photo.jobId === job.id)
   const checks = job.lines.reduce((sum, line) => sum + line.checklist.length, 0)
   const done = job.lines.reduce((sum, line) => sum + line.checklist.filter((item) => item.done).length, 0)
+  const signed = Boolean((job.paySignedAt && job.paySignName) || data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId)))
+  const pendingOrder = pendingChangeOrder(data, job.id)
+  const due = pendingOrder ? changeOrderDue(data, job) : summary.balance
+  const lockedAdd = pendingOrder ? Math.max(0, due - summary.balance) : 0
 
   async function setStatus(status: Job['status']) {
     const result = await save.run(() => save.post(`/api/jobs/${job!.id}/status`, { status }))
-    if (result && status === 'completed' && summary.state !== 'paid') navigate(`/jobs/${job!.id}/pay`)
+    if (result && status === 'completed' && summary!.state !== 'paid') navigate(`/jobs/${job!.id}/pay`)
   }
 
   const primaryLabel = next === 'on_my_way' ? 'On my way' : next === 'started' ? 'Start job' : next === 'completed' ? 'Complete job' : summary.state === 'paid' ? 'View receipt' : 'Collect payment'
@@ -168,13 +138,21 @@ export function JobDetail() {
         <div className="chips">
           <StatusChip status={job.status} />
           <PayChip state={summary.state} />
-          {dnd && <span className="chip badge">Mister Brush</span>}
+          {dnd && <span className="chip badge">Mister Brush - do not text</span>}
         </div>
         <h2>{customer?.name}</h2>
         <p>{address}</p>
         <p className="muted">{formatDay(job.date)} · {formatWindow(job.start, job.end)}</p>
-        <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(summary.balance > 0 ? summary.balance : summary.price)}</p>
-        <p className="muted">{summary.state === 'paid' ? 'Paid' : `${money(summary.balance)} still open`}</p>
+        <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(due > 0 ? due : summary.price)}</p>
+        <p className="muted">{due > 0 ? `${money(due)} still open` : 'Paid'}</p>
+        <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="add-or-edit-items">Add or edit items</Link>
+        {pendingOrder && (
+          <section className="card stack" data-testid="change-order-pending">
+            <strong>Change order CO{pendingOrder.number} needs a signature</strong>
+            <p>Added or removed items are waiting. The original signed amount stays payable. {lockedAdd > 0 ? `${money(lockedAdd)} stays locked until the change order is signed.` : 'The new total applies after the change order is signed.'}</p>
+            <Link className="btn" to={`/jobs/${job.id}/change-order`} data-testid="sign-change-order">Get change order signature</Link>
+          </section>
+        )}
         {next ? (
           <button className="btn" type="button" disabled={save.pending} onClick={() => setStatus(next)} data-testid="status-next">
             {primaryLabel}
@@ -182,8 +160,44 @@ export function JobDetail() {
         ) : (
           <Link className="btn" to={`/jobs/${job.id}/pay`} data-testid="status-next">{primaryLabel}</Link>
         )}
+        {summary.state === 'paid' && !pendingOrder && (
+          <section className="card stack" data-testid="paid-send-invoice">
+            <strong>Payment received</strong>
+            <p>Preview the paid invoice with the before and after photos, then press Send. Nothing is sent until you do.</p>
+            <Link className="btn" to={`/jobs/${job.id}/send?kind=invoice`}>Send invoice with photos</Link>
+          </section>
+        )}
+        {summary.balance > 0 && !signed && (
+          <section className="card stack" data-testid="payment-locked">
+            <strong>Payment is locked</strong>
+            <p>The customer needs to sign the estimate first.</p>
+            <Link className="btn" to={`/jobs/${job.id}/sign`} data-testid="get-signature-first">Get signature first</Link>
+          </section>
+        )}
+        {summary.balance > 0 && signed && (
+          <section className="stack" data-testid="job-pay-actions">
+            <button
+              className="btn tap-launch"
+              type="button"
+              data-testid="send-pay-link"
+              disabled={save.pending || dnd}
+              onClick={() => {
+                void save.run(() => save.post<{ detail: string }>(`/api/jobs/${job.id}/pay-link/send`, {})).then((result) => {
+                  if (result) setLinkNote(result.detail)
+                })
+              }}
+            >
+              Send pay link
+            </button>
+            {dnd && <p className="small">Mister Brush - do not text. The customer can still pay on this phone.</p>}
+            {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
+            <Link className="btn" to={`/jobs/${job.id}/tap-stripe`} data-testid="job-tap">Tap to Pay</Link>
+            <Link className="btn secondary" to={`/jobs/${job.id}/zelle-qr`} data-testid="show-zelle-qr">Show Zelle QR</Link>
+            <Link className="btn secondary" to={`/jobs/${job.id}/zelle`} data-testid="zelle-received-link">Zelle received</Link>
+          </section>
+        )}
         {next === 'on_my_way' && <p className="small muted">On my way is a status only. No text is sent.</p>}
-        {dnd && <p className="small">Mister Brush job. Do not text this customer.</p>}
+        {dnd && <p className="small">Mister Brush - do not text</p>}
         {job.status === 'completed' && !dnd && (
           <a className="btn secondary" href={data.settings.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
         )}
@@ -216,7 +230,7 @@ export function JobDetail() {
               <strong>{line.name}{line.changedFromStandard ? ' · changed from standard' : ''}</strong>
               <span className="money">{money(line.price)}</span>
             </div>
-            <JobLineEdit jobId={job.id} line={line} office={session?.role === 'owner' || session?.role === 'office'} />
+            {line.description ? <p className="small muted">{line.description}</p> : null}
             {line.checklist.map((item) => (
               <button
                 key={item.id}
@@ -230,11 +244,11 @@ export function JobDetail() {
             ))}
           </div>
         ))}
-        <CustomLine jobId={job.id} />
       </section>
 
       <section className="card">
         <Link className="link-row" to={`/jobs/${job.id}/photos`}>Photos <span className="muted">{photos.length}</span></Link>
+        <Link className="link-row" to={`/jobs/${job.id}/send?kind=invoice`}>Send invoice with photos</Link>
         <Link className="link-row" to={`/jobs/${job.id}/notes`}>Notes</Link>
         <Link className="link-row" to={`/jobs/${job.id}/chat`}>Internal chat <span className="muted">{data.messages.filter((m) => m.jobId === job.id).length}</span></Link>
         <Link className="link-row" to={`/estimates/new?job=${job.id}&customer=${job.customerId}`}>Estimate</Link>
@@ -329,6 +343,7 @@ export function PhotosPage() {
         <input hidden type="file" accept="image/*" capture="environment" onChange={(event) => onFile('after', event.target.files?.[0])} />
       </label>
       {(error || save.error) && <p className="error">{error || save.error}</p>}
+      <Link className="btn" to={`/jobs/${id}/send?kind=invoice`} data-testid="send-invoice-with-photos">Send invoice with photos</Link>
       {photos.length === 0 && <p className="muted">No photos yet. A before and an after help the office.</p>}
       <div className="photo-grid">
         {photos.map((photo) => (
@@ -338,6 +353,126 @@ export function PhotosPage() {
           </figure>
         ))}
       </div>
+    </div>
+  )
+}
+
+type DocumentPreview = {
+  fileName: string
+  pdfBase64: string
+  labels: string[]
+  message: string
+  dnd: boolean
+  prior: { channel: string; status: string; messageId: string }[]
+  sendArmed: boolean
+}
+
+export function SignJobPage() {
+  usePage('Sign estimate', true)
+  const { id = '' } = useParams()
+  const { data } = useData()
+  const save = useSave()
+  const navigate = useNavigate()
+  const job = data.jobs.find((item) => item.id === id)
+  const [name, setName] = useState('')
+  const [signature, setSignature] = useState('')
+  if (!job) return <div className="pad">Job not found.</div>
+  const customer = data.customers.find((item) => item.id === job.customerId)
+  return (
+    <div className="pad stack" data-testid="sign-job">
+      <h2>Sign the estimate</h2>
+      <p>{customer?.name}</p>
+      <p>The customer needs to sign the estimate first. Payment stays locked until this signature is saved.</p>
+      <SignaturePad onChange={setSignature} />
+      <label className="field">Type the customer name
+        <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" />
+      </label>
+      {save.error && <p className="error">{save.error}</p>}
+      <button
+        className="btn"
+        type="button"
+        data-testid="save-job-signature"
+        disabled={save.pending || !name.trim() || !signature.startsWith('data:image/')}
+        onClick={() => {
+          void save.run(() => save.post(`/api/jobs/${job.id}/sign`, { signatureName: name, signatureDataUrl: signature })).then((result) => {
+            if (result) navigate(`/jobs/${job.id}/pay`)
+          })
+        }}
+      >
+        Save signature
+      </button>
+    </div>
+  )
+}
+
+export function SendDocumentPage() {
+  usePage('Send document', true)
+  const { id = '' } = useParams()
+  const [params] = useSearchParams()
+  const kind = params.get('kind') === 'estimate' ? 'estimate' : 'invoice'
+  const estimateId = params.get('estimate') ?? ''
+  const save = useSave()
+  const [preview, setPreview] = useState<DocumentPreview | null>(null)
+  const [message, setMessage] = useState('')
+  const [confirm, setConfirm] = useState('')
+  const [resend, setResend] = useState(false)
+  const [sent, setSent] = useState('')
+  const title = kind === 'estimate' ? 'Send estimate with photos' : 'Send invoice with photos'
+
+  useEffect(() => {
+    const query = new URLSearchParams({ kind })
+    if (estimateId) query.set('estimateId', estimateId)
+    void api<DocumentPreview>(`/api/jobs/${id}/document?${query}`)
+      .then((body) => {
+        setPreview(body)
+        setMessage(body.message)
+      })
+      .catch((error: unknown) => setSent(error instanceof Error ? error.message : 'Could not build the PDF.'))
+  }, [id, kind, estimateId])
+
+  if (!preview) return <div className="pad">{sent || 'Building the PDF…'}</div>
+  return (
+    <div className="pad stack" data-testid="send-document">
+      <h2>{title}</h2>
+      <p className="muted">The first page is the {kind}. Photo pages follow, with labels such as Flue BEFORE and Flue AFTER.</p>
+      <p data-testid="document-file">{preview.fileName}</p>
+      {preview.labels.map((label) => <p key={label} data-testid="photo-page-label">{label}</p>)}
+      <iframe title="PDF preview" data-testid="document-preview" src={`data:application/pdf;base64,${preview.pdfBase64}`} style={{ width: '100%', height: 360, border: '1px solid #d7e0e8', background: '#fff' }} />
+      <label className="field">Message
+        <textarea data-testid="document-message" value={message} onChange={(event) => setMessage(event.target.value)} />
+      </label>
+      <p className="small muted">From (470) 470-4078 and support@expressairsolutions.com. Nothing is sent until you press Send.</p>
+      {preview.dnd && (
+        <p className="error" data-testid="dnd-warning">Mister Brush / do not text. Type SEND to send while on site.</p>
+      )}
+      {preview.dnd && (
+        <label className="field">Type SEND
+          <input data-testid="dnd-confirm" value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+        </label>
+      )}
+      {preview.prior.length > 0 && (
+        <label className="row">
+          <input type="checkbox" data-testid="resend-confirm" checked={resend} onChange={(event) => setResend(event.target.checked)} />
+          <span>This was already sent. Confirm before sending it again.</span>
+        </label>
+      )}
+      {!preview.sendArmed && <p className="muted">Sending stays off until HIGHLEVEL_SEND=1. The preview is ready.</p>}
+      {preview.prior.map((row) => <p key={`${row.channel}-${row.messageId}`} className="small">Sent by {row.channel}: {row.messageId || 'pending'} · {row.status}</p>)}
+      {(save.error || sent) && <p className="error">{save.error || sent}</p>}
+      <button
+        className="btn"
+        type="button"
+        data-testid="send-document-button"
+        disabled={save.pending}
+        onClick={() => {
+          setSent('')
+          void save.run(() => save.post(`/api/jobs/${id}/document/send`, { kind, estimateId, message, confirmSend: confirm, resend })).then((result) => {
+            if (result) setSent('Sent. The PDF is filed on the contact.')
+          })
+        }}
+      >
+        Send
+      </button>
     </div>
   )
 }

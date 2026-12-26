@@ -172,6 +172,10 @@ test('payment flows stay inside the demo', async () => {
     const helen = jobs.find((job) => job.id === 'job_helen')
     assert.ok(helen)
 
+    const signPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: signPng }) })
+    await j(`${base}/api/jobs/job_jordan/sign`, { method: 'POST', body: JSON.stringify({ signatureName: 'Jordan Ellis', signatureDataUrl: signPng }) })
+    await j(`${base}/api/jobs/job_camila/sign`, { method: 'POST', body: JSON.stringify({ signatureName: 'Camila Ortiz', signatureDataUrl: signPng }) })
     const decline = await j(`${base}/api/jobs/job_helen/payments/tap`, {
       method: 'POST',
       body: JSON.stringify({ outcome: 'declined', amount: 100, tip: 0 }),
