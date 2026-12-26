@@ -12,6 +12,8 @@ export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid
 
 export type TipSplit = 'tech' | 'house' | 'split'
 
+export type PayMode = 'percent' | 'percent_after_materials' | 'flat'
+
 export type ServiceArea = {
   id: string
   kind: 'zip' | 'name'
@@ -19,7 +21,7 @@ export type ServiceArea = {
 }
 
 export type PayTerms = {
-  mode: 'percent' | 'flat'
+  mode: PayMode
   commissionRate: number
   flatByItem: Record<string, number>
   tipsEnabled: boolean
@@ -35,7 +37,7 @@ export type Tech = {
   commissionRate: number
   color: string
   active: boolean
-  payMode: 'percent' | 'flat'
+  payMode: PayMode
   flatByItem: Record<string, number>
   tipsEnabled: boolean
   tipSplit: TipSplit
@@ -82,6 +84,7 @@ export type JobLine = {
   unit: string
   standardPrice: number | null
   changedFromStandard: boolean
+  partsMaterials: boolean
   checklist: ChecklistItem[]
 }
 
@@ -317,6 +320,16 @@ export type PayRuleChange = {
   detail: string
 }
 
+export type ZipMove = {
+  id: string
+  zip: string
+  fromTechId: string | null
+  toTechId: string
+  at: string
+  actor: string
+  actorUserId: string | null
+}
+
 export type CrmLink = {
   kind: 'contact' | 'opportunity' | 'appointment' | 'note' | 'invoice' | 'product' | 'payment' | 'media'
   localId: string
@@ -358,6 +371,7 @@ export type StoreData = {
   sessions: AuthSession[]
   googleAllowlist: GoogleAllowEntry[]
   payRuleLog: PayRuleChange[]
+  zipMoves: ZipMove[]
   crmLinks: CrmLink[]
   processedWebhooks: string[]
   syncPlan: SyncPlanRow[]

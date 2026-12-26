@@ -28,6 +28,25 @@ function publicOrigin(req: Request): string {
   return `${proto}://${host}`
 }
 
+export function appBaseUrl(req: Request): string {
+  const configured = process.env.APP_BASE_URL?.trim()
+  if (configured) {
+    let url: URL
+    try {
+      url = new URL(configured)
+    } catch {
+      throw new HttpError(500, 'APP_BASE_URL needs to be a full http or https address.')
+    }
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || (url.pathname !== '/' && url.pathname !== '')) {
+      throw new HttpError(500, 'APP_BASE_URL needs to be a full http or https address.')
+    }
+    return url.origin
+  }
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0]?.trim().toLowerCase()
+  if (host === 'eas-field-app.onrender.com') return 'https://eas-field-app.onrender.com'
+  return publicOrigin(req)
+}
+
 function cookieValue(req: Request, name: string) {
   const raw = req.headers.cookie ?? ''
   for (const part of raw.split(';')) {
@@ -179,7 +198,7 @@ export function createApp(dataFile: string, existing?: Store) {
   app.get('/api/auth/google/start', asyncRoute(async (req, res) => {
     const state = randomBytes(16).toString('hex')
     res.setHeader('set-cookie', `eas_google_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`)
-    const started = store.googleStart(`${publicOrigin(req)}/api/auth/google/callback`, state)
+    const started = store.googleStart(`${appBaseUrl(req)}/api/auth/google/callback`, state)
     res.redirect(started.url)
   }))
 
@@ -189,7 +208,7 @@ export function createApp(dataFile: string, existing?: Store) {
     if (!state || state !== cookieValue(req, 'eas_google_state')) {
       throw new AccessError(401, 'Google sign-in state did not match.')
     }
-    const result = await store.finishGoogle(code, `${publicOrigin(req)}/api/auth/google/callback`)
+    const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
     const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' ? '/today' : '/office'
     res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
   }))
@@ -212,6 +231,10 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.patch('/api/pay-admin/:techId', asyncRoute(async (req, res) => {
     res.json(await store.savePayRule(req.params.techId, req.body ?? {}))
+  }))
+
+  app.post('/api/service-areas/move', asyncRoute(async (req, res) => {
+    res.json(await store.moveZip(req.body ?? {}))
   }))
 
   app.post('/api/catalog/import', asyncRoute(async (req, res) => {

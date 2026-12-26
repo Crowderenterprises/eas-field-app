@@ -13,7 +13,7 @@ Mr. Crowder has to approve each remaining connection before it can leave test mo
 | Shared Postgres storage | Code is ready. No database is created here. | `DATABASE_URL` | About 30 minutes after he approves a database. This branch does not buy one. |
 | Nightly database backup | Command is ready. Not scheduled on the free host. | `DATABASE_URL` already set on that server | About 10 minutes to add a nightly cron on a machine that can reach the database |
 | Google Calendar | Dry-run only. Booked jobs are logged. Google is not called. | Later, only if he approves: `GOOGLE_CALENDAR_ID`, `GOOGLE_CALENDAR_CLIENT_EMAIL`, `GOOGLE_CALENDAR_PRIVATE_KEY`, `GOOGLE_CALENDAR_SEND=1` | About 30 minutes after he creates the calendar login. Do not set these yet. |
-| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and optionally `GOOGLE_ALLOWED_EMAILS` | About 30 minutes after he creates the Google login. Do not set these yet. |
+| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, optionally `GOOGLE_ALLOWED_EMAILS`, and later `APP_BASE_URL` for a custom domain | About 30 minutes after he creates the Google login. Do not set these yet. |
 | Local usernames | Still available as the fallback sign-in. | `AUTH_MODE=local`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD` | About 20 minutes if he prefers usernames instead of Google. |
 | Office admin and price book | Built. Sample prices are labeled sample. | None | Ready in the sample demo. A real price list can be imported later. |
 | Google review button | Built. The button opens the review page. Nothing is sent. | None | Ready. Mister Brush jobs do not show the button. |
@@ -75,8 +75,8 @@ Do these steps in a browser. Have the website address of the app ready. For the 
 4. Choose **Get started** if Google asks. Set the app name to `Express Air Solutions`. Set the support email to `support@expressairsolutions.com`. Do not use a personal Gmail address on this screen.
 5. For the audience, choose **External** if the crew uses ordinary Google accounts. Save.
 6. Open **Clients** or **Credentials**, then **Create client**. Choose **Web application**. Name it `Express Air field app`.
-7. Under **Authorized JavaScript origins**, add the website address with `https://` and no path. Example shape: `https://your-app-address`.
-8. Under **Authorized redirect URIs**, add the same address plus `/api/auth/google/callback`. Example shape: `https://your-app-address/api/auth/google/callback`.
+7. Under **Authorized JavaScript origins**, add `https://eas-field-app.onrender.com`.
+8. Under **Authorized redirect URIs**, add `https://eas-field-app.onrender.com/api/auth/google/callback`. That is the callback this app uses on the current demo host. Do not set `APP_BASE_URL` yet. Later, if he uses a custom domain, set `APP_BASE_URL` to that address with `https://` and no path, and add the same callback path on that domain in Google.
 9. Click **Create**. Google shows a client id and a client secret. Copy them somewhere private. Do not paste them into email, chat, or this repo.
 10. On the app server, set `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. Restart the app. The sample demo should stay unchanged until those values are set.
 11. Sign in as the owner or office, open **Admin**, and add each person’s Google email with the right role. A person who is not on that list cannot sign in.
@@ -88,9 +88,15 @@ If Google says the app is in testing, add each person’s Google email under the
 
 Owner and office can open **Admin**. A technician cannot.
 
-Each technician has a commission percent, or a flat amount for each job type. Tips can be on or off, and the office chooses whether the tech keeps the tip, the house keeps it, or they split it. Service areas are ZIP codes or named areas, and the office can reassign them at any time. Each change is logged with the effective date. A job that was already completed keeps the pay rule from the day it was done.
+Each technician has their own pay method. The office picks one of three:
 
-A technician can open Money and see only their own pay summary.
+- a percent of the job total before tips and the card fee
+- a percent of the job total after parts and materials
+- a flat amount per job type
+
+Parts and materials come from a price-book category named `Add-ons/Materials`, or from a checkbox the office sets on that job line. Tips go 100% to the technician. The older house and split choices stay in the saved data so a later change can use them, and they are not shown on Admin. Service areas are ZIP codes only. The office can paste a list of ZIPs onto a technician, and can move a ZIP from one technician to another. That move is kept in the ZIP history. A new job suggests the technician whose ZIPs include the customer ZIP. The office can pick someone else. Each pay change is logged with the effective date. A job that was already completed keeps the pay rule from the day it was done.
+
+A technician can open Money and see only their own pay summary, including how each commission amount was calculated.
 
 The price book has a category, item, unit, price, active flag, and sort order. Owner and office edit it. A new job starts from the current book. A technician can add a custom line, or change a price or quantity, on that job only. The standard book does not change. The office sees a “changed from standard” flag on those lines.
 

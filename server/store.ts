@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { cardSurchargeAmount, clampSurchargePercent } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
+import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { shiftStore } from '../shared/shift.ts'
 import type {
@@ -214,6 +215,7 @@ function ensureCollections(data: StoreData): boolean {
   }
   if (!Array.isArray(data.googleAllowlist)) { data.googleAllowlist = []; changed = true }
   if (!Array.isArray(data.payRuleLog)) { data.payRuleLog = []; changed = true }
+  if (!Array.isArray(data.zipMoves)) { data.zipMoves = []; changed = true }
   if (!Array.isArray(data.crmLinks)) { data.crmLinks = []; changed = true }
   if (!Array.isArray(data.processedWebhooks)) { data.processedWebhooks = []; changed = true }
   if (!Array.isArray(data.syncPlan)) { data.syncPlan = []; changed = true }
@@ -223,12 +225,14 @@ function ensureCollections(data: StoreData): boolean {
     if (typeof item.sample !== 'boolean') { item.sample = true; changed = true }
   }
   for (const tech of data.techs) {
-    if (tech.payMode !== 'flat' && tech.payMode !== 'percent') { tech.payMode = 'percent'; changed = true }
+    if (tech.payMode !== 'flat' && tech.payMode !== 'percent' && tech.payMode !== 'percent_after_materials') { tech.payMode = 'percent'; changed = true }
     if (!tech.flatByItem) { tech.flatByItem = {}; changed = true }
     if (typeof tech.tipsEnabled !== 'boolean') { tech.tipsEnabled = true; changed = true }
     if (!tech.tipSplit) { tech.tipSplit = 'tech'; changed = true }
     if (typeof tech.tipTechShare !== 'number') { tech.tipTechShare = 1; changed = true }
     if (!Array.isArray(tech.areas)) { tech.areas = []; changed = true }
+    const zips = tech.areas.filter((area) => area.kind === 'zip' && /^\d{5}$/.test(area.value))
+    if (zips.length !== tech.areas.length) { tech.areas = zips; changed = true }
   }
   for (const job of data.jobs) {
     if (typeof job.recordedByName !== 'string') {
@@ -248,6 +252,11 @@ function ensureCollections(data: StoreData): boolean {
       if (line.standardPrice === undefined) { line.standardPrice = line.catalogId ? line.price : null; changed = true }
       if (typeof line.changedFromStandard !== 'boolean') {
         line.changedFromStandard = !line.catalogId || (line.standardPrice != null && line.price !== line.standardPrice)
+        changed = true
+      }
+      if (typeof line.partsMaterials !== 'boolean') {
+        const item = line.catalogId ? data.catalog.find((entry) => entry.id === line.catalogId) : undefined
+        line.partsMaterials = isMaterialsCategory(item?.category)
         changed = true
       }
     }
@@ -311,9 +320,50 @@ function actorStamp() {
   }
 }
 
+function assignZips(data: StoreData, techId: string, zips: string[]) {
+  const viewer = currentViewer()
+  const now = new Date().toISOString()
+  if (!Array.isArray(data.zipMoves)) data.zipMoves = []
+  for (const zip of zips) {
+    for (const other of data.techs) {
+      if (other.id === techId) continue
+      if (!other.areas.some((area) => area.value === zip)) continue
+      other.areas = other.areas.filter((area) => area.value !== zip)
+      data.zipMoves.push({
+        id: uid('zip'),
+        zip,
+        fromTechId: other.id,
+        toTechId: techId,
+        at: now,
+        actor: viewer?.name ?? 'Sample demo',
+        actorUserId: viewer?.userId ?? null,
+      })
+      audit(data, 'pay_rule', `ZIP ${zip} moved from ${other.name} to ${data.techs.find((tech) => tech.id === techId)?.name ?? techId}.`)
+    }
+  }
+  const tech = data.techs.find((entry) => entry.id === techId)
+  if (!tech) return
+  const previous = new Set(tech.areas.map((area) => area.value))
+  tech.areas = zips.map((zip) => ({ id: uid('area'), kind: 'zip' as const, value: zip }))
+  for (const zip of zips) {
+    if (previous.has(zip)) continue
+    const alreadyLogged = data.zipMoves.some((move) => move.zip === zip && move.toTechId === techId && move.at === now)
+    if (alreadyLogged) continue
+    data.zipMoves.push({
+      id: uid('zip'),
+      zip,
+      fromTechId: null,
+      toTechId: techId,
+      at: now,
+      actor: viewer?.name ?? 'Sample demo',
+      actorUserId: viewer?.userId ?? null,
+    })
+  }
+}
+
 function termsFor(tech: Tech, effectiveDate: string): PayTerms {
   return {
-    mode: tech.payMode === 'flat' ? 'flat' : 'percent',
+    mode: tech.payMode === 'flat' || tech.payMode === 'percent_after_materials' ? tech.payMode : 'percent',
     commissionRate: tech.commissionRate,
     flatByItem: { ...(tech.flatByItem ?? {}) },
     tipsEnabled: tech.tipsEnabled !== false,
@@ -565,7 +615,7 @@ export class Store {
     return this.update((data) => {
       const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
       tech.commissionRate = round2(percent / 100)
-      tech.payMode = 'percent'
+      if (tech.payMode === 'flat') tech.payMode = 'percent'
       const viewer = currentViewer()
       data.payRuleLog.push({
         id: uid('payrule'),
@@ -621,7 +671,9 @@ export class Store {
   private jobFrom(data: StoreData, input: Record<string, unknown>, existing?: Job): Job {
     const customerId = text(input.customerId ?? existing?.customerId, 40)
     must(data.customers.find((c) => c.id === customerId), 'Pick a customer.')
-    const techIdRaw = input.techId === undefined ? existing?.techId ?? null : input.techId
+    const customer = data.customers.find((c) => c.id === customerId)
+    const suggested = !existing && input.techId === undefined ? techIdForZip(data.techs, customer?.zip ?? '') : null
+    const techIdRaw = input.techId === undefined ? existing?.techId ?? suggested : input.techId
     const techId = techIdRaw ? text(techIdRaw, 40) : null
     if (techId) must(data.techs.find((t) => t.id === techId), 'Pick a technician.')
     const date = text(input.date ?? existing?.date, 10)
@@ -650,28 +702,34 @@ export class Store {
           unit: item.unit || 'job',
           standardPrice: item.price,
           changedFromStandard: false,
+          partsMaterials: isMaterialsCategory(item.category),
           checklist: checklistFrom(item.checklist),
         }
         return line
       })
     }
     if (Array.isArray(input.lines)) {
-      lines = (input.lines as { id?: string; name?: string; price?: number; catalogId?: string | null }[]).map((line) => {
+      lines = (input.lines as { id?: string; name?: string; price?: number; catalogId?: string | null; partsMaterials?: boolean }[]).map((line) => {
         const previous = existing?.lines.find((item) => item.id === line.id)
         const price = amountOf(line.price, 'Line price')
         const catalogId = previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null)
-        const standard = catalogId ? data.catalog.find((entry) => entry.id === catalogId)?.price ?? previous?.standardPrice ?? null : null
+        const item = catalogId ? data.catalog.find((entry) => entry.id === catalogId) : undefined
+        const standard = item?.price ?? previous?.standardPrice ?? null
         const quantity = Number((line as { quantity?: number }).quantity ?? previous?.quantity ?? 1)
+        const partsMaterials = typeof line.partsMaterials === 'boolean'
+          ? line.partsMaterials
+          : previous?.partsMaterials ?? isMaterialsCategory(item?.category)
         return {
           id: previous?.id ?? uid('line'),
           catalogId,
           name: text(line.name, 80) || previous?.name || 'Service',
           price,
           quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
-          unit: previous?.unit || 'job',
+          unit: previous?.unit || item?.unit || 'job',
           standardPrice: standard,
           changedFromStandard: !catalogId || (standard != null && price !== standard) || quantity !== 1,
-          checklist: previous?.checklist ?? checklistFrom(['Walk the job', 'Before and after photos', 'Customer walkthrough']),
+          partsMaterials,
+          checklist: previous?.checklist ?? checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
         }
       })
       if (lines.length === 0) throw new HttpError(400, 'Pick at least one service.')
@@ -1471,6 +1529,7 @@ export class Store {
             unit: item?.unit || 'job',
             standardPrice: item?.price ?? null,
             changedFromStandard: !item || line.price !== item.price,
+            partsMaterials: isMaterialsCategory(item?.category),
             checklist: checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
           }
         }),
@@ -1723,7 +1782,7 @@ export class Store {
       const tech = must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
       const effectiveDate = text(input.effectiveDate, 10) || nyDateISO()
       if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) throw new HttpError(400, 'Pick an effective date.')
-      if (input.payMode === 'flat' || input.payMode === 'percent') tech.payMode = input.payMode
+      if (input.payMode === 'flat' || input.payMode === 'percent' || input.payMode === 'percent_after_materials') tech.payMode = input.payMode
       if (input.commissionPercent != null) {
         const percent = Number(input.commissionPercent)
         if (!Number.isFinite(percent) || percent < 0 || percent > 80) throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
@@ -1744,15 +1803,20 @@ export class Store {
         if (!Number.isFinite(share) || share < 0 || share > 1) throw new HttpError(400, 'Tip share needs to be between 0 and 1.')
         tech.tipTechShare = round2(share)
       }
-      if (Array.isArray(input.areas)) {
-        tech.areas = input.areas.map((area) => {
-          const row = area as { kind?: string; value?: string }
-          const value = text(row.value, 40)
-          return { id: uid('area'), kind: row.kind === 'zip' ? 'zip' as const : 'name' as const, value }
-        }).filter((area) => area.value)
+      if (typeof input.zips === 'string' || Array.isArray(input.areas)) {
+        let zips: string[]
+        try {
+          zips = typeof input.zips === 'string'
+            ? parseZips(input.zips)
+            : parseZips((input.areas as { value?: string }[]).map((area) => String(area.value ?? '')).join(' '))
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : 'ZIP codes need to be 5 digits.')
+        }
+        assignZips(data, tech.id, zips)
       }
       const viewer = currentViewer()
-      const detail = `${tech.name}: ${tech.payMode === 'flat' ? 'flat pay' : `${Math.round(tech.commissionRate * 100)}%`}, tips ${tech.tipsEnabled ? tech.tipSplit : 'off'}, areas ${tech.areas.map((area) => area.value).join(', ') || 'none'}. Effective ${effectiveDate}. Past completed jobs keep the earlier rule.`
+      const payLabel = tech.payMode === 'flat' ? 'flat pay' : tech.payMode === 'percent_after_materials' ? `${Math.round(tech.commissionRate * 100)}% after parts and materials` : `${Math.round(tech.commissionRate * 100)}% of the job total`
+      const detail = `${tech.name}: ${payLabel}, tips ${tech.tipsEnabled ? '100% to the tech' : 'off'}, ZIPs ${tech.areas.map((area) => area.value).join(', ') || 'none'}. Effective ${effectiveDate}. Past completed jobs keep the earlier rule.`
       data.payRuleLog.push({
         id: uid('payrule'),
         techId: tech.id,
@@ -1773,8 +1837,25 @@ export class Store {
       techs: clone(data.techs),
       catalog: clone(data.catalog),
       payRuleLog: clone(data.payRuleLog ?? []),
+      zipMoves: clone(data.zipMoves ?? []),
       googleAllowlist: clone(data.googleAllowlist ?? []),
     }))
+  }
+
+  async moveZip(input: { zip?: string; toTechId?: string }) {
+    officeOnly()
+    const zip = String(input.zip ?? '').trim()
+    if (!/^\d{5}$/.test(zip)) throw new HttpError(400, 'Enter a 5-digit ZIP code.')
+    const toTechId = text(input.toTechId, 40)
+    return this.update((data) => {
+      must(data.techs.find((tech) => tech.id === toTechId), 'Pick a technician.')
+      const holder = data.techs.find((tech) => tech.areas.some((area) => area.value === zip))
+      if (holder?.id === toTechId) return { zip, toTechId, moved: false }
+      const next = new Set((data.techs.find((tech) => tech.id === toTechId)?.areas ?? []).map((area) => area.value))
+      next.add(zip)
+      assignZips(data, toTechId, [...next])
+      return { zip, toTechId, moved: true }
+    })
   }
 
   async updateJobLines(jobId: string, lines: unknown) {
@@ -1784,13 +1865,20 @@ export class Store {
       ownJob(data, jobId)
       const catalogBefore = JSON.stringify(data.catalog)
       for (const raw of lines) {
-        const line = raw as { id?: string; catalogId?: string | null; name?: string; price?: number; quantity?: number }
+        const line = raw as { id?: string; catalogId?: string | null; name?: string; price?: number; quantity?: number; partsMaterials?: boolean }
         const previous = line.id ? job.lines.find((entry) => entry.id === line.id) : undefined
         const quantity = Number(line.quantity ?? previous?.quantity ?? 1)
         const price = amountOf(line.price ?? previous?.price, 'Line price')
         const catalogId = previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null)
         const item = catalogId ? data.catalog.find((entry) => entry.id === catalogId) : undefined
         const standard = item?.price ?? previous?.standardPrice ?? null
+        const viewer = currentViewer()
+        if (typeof line.partsMaterials === 'boolean' && viewer && viewer.role === 'technician') {
+          throw new HttpError(403, 'The office sets the parts and materials flag.')
+        }
+        const partsMaterials = typeof line.partsMaterials === 'boolean'
+          ? line.partsMaterials
+          : previous?.partsMaterials ?? isMaterialsCategory(item?.category)
         const next = {
           id: previous?.id ?? uid('line'),
           catalogId,
@@ -1800,6 +1888,7 @@ export class Store {
           unit: previous?.unit || item?.unit || 'job',
           standardPrice: standard,
           changedFromStandard: !catalogId || (standard != null && price !== standard) || quantity !== 1,
+          partsMaterials,
           checklist: previous?.checklist ?? checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
         }
         if (previous) Object.assign(previous, next)

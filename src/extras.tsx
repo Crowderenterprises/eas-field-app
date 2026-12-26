@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { directionLinks, elapsedLabel, formatAddress, formatDay, formatTime, formatWhen, money, nyDateISO } from '../shared/format.ts'
+import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.ts'
 import type { CatalogItem, Job } from '../shared/types.ts'
 import { api, post } from './api.ts'
@@ -153,7 +154,7 @@ export function MoneyPage() {
         return (
           <Link key={tech.id} to={`/office/techs/${tech.id}`} className="card">
             <div className="between"><strong>{tech.name}</strong><span className="money">{money(statement?.balance ?? 0)}</span></div>
-            <p className="muted">{Math.round(tech.commissionRate * 100)}% after the Mister Brush split</p>
+            <p className="muted">{payModeLabel(tech.payMode)} · {tech.payMode === 'flat' ? 'flat pay' : `${Math.round(tech.commissionRate * 100)}%`}</p>
           </Link>
         )
       })}
@@ -178,7 +179,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         <div className="between"><span>Tip pay for this tech</span><span className="money">{money(statement.tipPay ?? 0)}</span></div>
         <p className="small muted">This summary is only for this technician. A later pay-rule change does not rewrite a completed job.</p>
         <div className="between"><span>Sample payouts</span><span className="money">{money(statement.paidOut)}</span></div>
-        <p className="small muted">Mister Brush jobs pay commission on Express Air’s half only. Rate is {Math.round(statement.tech.commissionRate * 100)}%.</p>
+        <p className="small muted">{payModeLabel(statement.tech.payMode)}. Tips go 100% to this technician and stay out of the commission balance. Mister Brush jobs pay commission on Express Air’s half only.</p>
       </section>
       {statement.lines.map((line) => {
         const customer = data.customers.find((item) => item.id === line.customerId)
@@ -186,6 +187,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
           <article key={line.paymentId} className="card">
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
             <p className="muted">{formatDay(line.date, false)} · collected {money(line.amount)}{line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
+            <p className="small muted">{line.calculation}</p>
           </article>
         )
       })}

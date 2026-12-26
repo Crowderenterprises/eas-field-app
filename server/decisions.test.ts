@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { REVIEW_URL } from '../shared/brand.ts'
+import { moneyMul } from '../shared/format.ts'
+import { materialsTotal } from '../shared/payRules.ts'
 import { techStatement } from '../shared/selectors.ts'
 import type { StoreData } from '../shared/types.ts'
 import { runAs } from './access.ts'
@@ -188,6 +190,108 @@ describe('crowder decisions', { concurrency: false }, () => {
     await runAs({ role: 'technician', techId: 'tech_alicia', name: 'Alicia Nguyen', userId: 'user_alicia' }, async () => {
       await assert.rejects(async () => store.payAdmin(), /office handles/)
     })
+  })
+
+  test('pay methods, ZIP rotation, and the Google callback address stay separate', async () => {
+    const seed = createSeed('2026-12-16')
+    assert.equal(seed.techs.every((tech) => tech.areas.every((area) => area.kind === 'zip')), true)
+    assert.equal(seed.techs.some((tech) => tech.areas.some((area) => area.value === 'Buckhead')), false)
+    const sample = techStatement(seed, 'tech_marcus')
+    assert.equal(sample?.earned, 210.75)
+    assert.match(sample?.lines[0]?.calculation ?? '', /before tips and the card fee/)
+    const materialsJob = seed.jobs.find((job) => job.id === 'job_helen')!
+    materialsJob.lines = [
+      ...materialsJob.lines,
+      { ...materialsJob.lines[0], id: 'line_filter', catalogId: 'cat_filter', name: 'Sample replacement filter', price: 24, partsMaterials: true },
+    ]
+    const helenTech = seed.techs.find((tech) => tech.id === 'tech_devin')!
+    helenTech.payMode = 'percent_after_materials'
+    helenTech.commissionRate = 0.25
+    materialsJob.payTerms = { ...materialsJob.payTerms!, mode: 'percent_after_materials', commissionRate: 0.25 }
+    seed.payments.push({
+      ...seed.payments[0],
+      id: 'pay_helen_test',
+      jobId: 'job_helen',
+      amount: materialsJob.lines.reduce((sum, line) => sum + line.price, 0),
+      tip: 10,
+      surcharge: 15,
+      method: 'card',
+    })
+    const materials = materialsTotal(materialsJob, seed.catalog)
+    assert.equal(materials, 24)
+    const helen = techStatement(seed, 'tech_devin')
+    const helenLine = helen?.lines.find((line) => line.paymentId === 'pay_helen_test')
+    const jobTotal = materialsJob.lines.reduce((sum, line) => sum + line.price, 0)
+    assert.equal(helenLine?.commission, moneyMul(jobTotal - 24, 0.25))
+    assert.match(helenLine?.calculation ?? '', /after parts and materials/)
+    assert.equal(helenLine?.tip, 10)
+
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-areas-'))
+    const file = path.join(dir, 'store.json')
+    const { port, store, close } = await listen(file)
+    const base = `http://127.0.0.1:${port}`
+    const previous = {
+      AUTH_MODE: process.env.AUTH_MODE,
+      GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+      GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+      APP_BASE_URL: process.env.APP_BASE_URL,
+    }
+    try {
+      await runAs({ role: 'office', techId: null, name: 'Office', userId: 'user_office' }, async () => {
+        await store.savePayRule('tech_alicia', {
+          payMode: 'percent_after_materials',
+          commissionPercent: 28,
+          zips: '30308\n30306, 30310',
+          effectiveDate: '2026-12-26',
+        })
+        const moved = await store.moveZip({ zip: '30327', toTechId: 'tech_devin' })
+        assert.equal(moved.moved, true)
+        const admin = await store.payAdmin()
+        assert.equal(admin.techs.find((tech) => tech.id === 'tech_marcus')?.areas.some((area) => area.value === '30327'), false)
+        assert.equal(admin.techs.find((tech) => tech.id === 'tech_devin')?.areas.some((area) => area.value === '30327'), true)
+        assert.equal(admin.zipMoves.some((move) => move.zip === '30327' && move.fromTechId === 'tech_marcus' && move.toTechId === 'tech_devin'), true)
+        const suggested = await store.createJob({
+          customerId: 'cust_jordan',
+          date: '2026-12-26',
+          start: '09:00',
+          end: '11:00',
+          lines: [{ name: 'Air duct cleaning', price: 349, catalogId: 'cat_duct' }],
+        })
+        assert.equal(suggested.techId, 'tech_devin')
+        const overridden = await store.createJob({
+          customerId: 'cust_jordan',
+          techId: 'tech_alicia',
+          date: '2026-12-26',
+          start: '13:00',
+          end: '15:00',
+          lines: [{ name: 'Air duct cleaning', price: 349, catalogId: 'cat_duct', partsMaterials: false }],
+        })
+        assert.equal(overridden.techId, 'tech_alicia')
+        await assert.rejects(() => store.savePayRule('tech_marcus', { zips: 'Midtown', effectiveDate: '2026-12-26' }), /ZIP/)
+      })
+      process.env.AUTH_MODE = 'google'
+      process.env.GOOGLE_CLIENT_ID = 'google-client-test'
+      process.env.GOOGLE_CLIENT_SECRET = 'google-secret-test'
+      delete process.env.APP_BASE_URL
+      const live = await fetch(`${base}/api/auth/google/start`, {
+        redirect: 'manual',
+        headers: { 'x-forwarded-host': 'eas-field-app.onrender.com', 'x-forwarded-proto': 'http' },
+      })
+      const location = live.headers.get('location') ?? ''
+      assert.match(location, /redirect_uri=https%3A%2F%2Feas-field-app\.onrender\.com%2Fapi%2Fauth%2Fgoogle%2Fcallback/)
+      process.env.APP_BASE_URL = 'https://jobs.example.com/'
+      const custom = await fetch(`${base}/api/auth/google/start`, {
+        redirect: 'manual',
+        headers: { 'x-forwarded-host': 'eas-field-app.onrender.com', 'x-forwarded-proto': 'https' },
+      })
+      assert.match(custom.headers.get('location') ?? '', /redirect_uri=https%3A%2F%2Fjobs\.example\.com%2Fapi%2Fauth%2Fgoogle%2Fcallback/)
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value == null) delete process.env[key]
+        else process.env[key] = value
+      }
+      await close()
+    }
   })
 
   test('price book CSV updates the standard book and a job line change stays on that job', async () => {

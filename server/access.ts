@@ -213,6 +213,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     sessions: [],
     googleAllowlist: [],
     payRuleLog: (data.payRuleLog ?? []).filter((entry) => entry.techId === viewer.techId),
+    zipMoves: [],
     crmLinks: [],
     processedWebhooks: [],
     syncPlan: [],

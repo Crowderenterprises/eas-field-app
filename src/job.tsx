@@ -9,18 +9,27 @@ import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ContactLine, PayChip, StatusChip, usePage } from './ui.tsx'
 
-function JobLineEdit({ jobId, line }: { jobId: string; line: JobLine }) {
+function JobLineEdit({ jobId, line, office }: { jobId: string; line: JobLine; office: boolean }) {
   const save = useSave()
   const [price, setPrice] = useState(String(line.price))
   const [quantity, setQuantity] = useState(String(line.quantity ?? 1))
+  const [parts, setParts] = useState(line.partsMaterials)
   return (
-    <form className="row" style={{ margin: '6px 0 10px' }} onSubmit={(event) => {
+    <form className="stack" style={{ margin: '6px 0 10px' }} onSubmit={(event) => {
       event.preventDefault()
-      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ id: line.id, price: Number(price), quantity: Number(quantity) }] }))
+      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ id: line.id, price: Number(price), quantity: Number(quantity), ...(office ? { partsMaterials: parts } : {}) }] }))
     }}>
-      <input aria-label={`${line.name} quantity`} value={quantity} onChange={(event) => setQuantity(event.target.value)} style={{ width: 64 }} />
-      <input aria-label={`${line.name} price`} value={price} onChange={(event) => setPrice(event.target.value)} style={{ width: 88 }} />
-      <button className="btn secondary" type="submit" disabled={save.pending}>Update this job only</button>
+      <div className="row">
+        <input aria-label={`${line.name} quantity`} value={quantity} onChange={(event) => setQuantity(event.target.value)} style={{ width: 64 }} />
+        <input aria-label={`${line.name} price`} value={price} onChange={(event) => setPrice(event.target.value)} style={{ width: 88 }} />
+        <button className="btn secondary" type="submit" disabled={save.pending}>Update this job only</button>
+      </div>
+      {office ? (
+        <label className="row">
+          <input type="checkbox" checked={parts} onChange={(event) => setParts(event.target.checked)} />
+          <span>Parts / materials</span>
+        </label>
+      ) : line.partsMaterials ? <p className="small muted">Parts / materials. The office sets this flag.</p> : null}
     </form>
   )
 }
@@ -207,7 +216,7 @@ export function JobDetail() {
               <strong>{line.name}{line.changedFromStandard ? ' · changed from standard' : ''}</strong>
               <span className="money">{money(line.price)}</span>
             </div>
-            <JobLineEdit jobId={job.id} line={line} />
+            <JobLineEdit jobId={job.id} line={line} office={session?.role === 'owner' || session?.role === 'office'} />
             {line.checklist.map((item) => (
               <button
                 key={item.id}

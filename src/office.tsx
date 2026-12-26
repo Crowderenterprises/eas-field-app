@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { addDays, formatDay, formatTime, money, weekdayShort, weekRange } from '../shared/format.ts'
+import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
 import { dashboard, jobMoney, jobPrice, openShift, settlementReport, techStatement } from '../shared/selectors.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
@@ -171,7 +172,7 @@ function DispatchCard({ job, onAssign }: { job: Job; onAssign: (jobId: string, t
   )
 }
 
-type LineDraft = { id?: string; catalogId: string | null; name: string; price: number }
+type LineDraft = { id?: string; catalogId: string | null; name: string; price: number; partsMaterials: boolean }
 
 export function JobForm() {
   usePage('Job')
@@ -186,11 +187,12 @@ export function JobForm() {
   const [start, setStart] = useState(job?.start ?? '09:00')
   const [end, setEnd] = useState(job?.end ?? '11:00')
   const [techId, setTechId] = useState(job?.techId ?? '')
+  const [techTouched, setTechTouched] = useState(Boolean(job))
   const [source, setSource] = useState<JobSource>(job?.source ?? 'direct')
   const [status, setStatus] = useState<JobStatus>(job?.status ?? 'scheduled')
   const [customerNotes, setCustomerNotes] = useState(job?.customerNotes ?? '')
   const [officeNotes, setOfficeNotes] = useState(job?.officeNotes ?? '')
-  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price })) ?? [])
+  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, partsMaterials: line.partsMaterials })) ?? [])
   const [fresh, setFresh] = useState({ name: '', phone: '(404) 555-0100', line1: '', city: 'Atlanta', zip: '30303', area: 'Midtown' })
 
   useEffect(() => {
@@ -200,12 +202,22 @@ export function JobForm() {
     setStart(job.start)
     setEnd(job.end)
     setTechId(job.techId ?? '')
+    setTechTouched(true)
     setSource(job.source)
     setStatus(job.status)
     setCustomerNotes(job.customerNotes)
     setOfficeNotes(job.officeNotes)
-    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price })))
+    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, partsMaterials: line.partsMaterials })))
   }, [job?.id])
+
+  const selectedCustomer = data.customers.find((customer) => customer.id === customerId)
+  const zip = customerId === 'new' ? fresh.zip : selectedCustomer?.zip ?? ''
+  const suggestedTechId = techIdForZip(data.techs, zip)
+  const suggestedName = data.techs.find((tech) => tech.id === suggestedTechId)?.name
+  useEffect(() => {
+    if (job || techTouched) return
+    setTechId(suggestedTechId ?? '')
+  }, [job, techTouched, suggestedTechId])
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
@@ -266,11 +278,12 @@ export function JobForm() {
         ))}
       </div>
       <label className="field">Technician
-        <select value={techId} onChange={(event) => setTechId(event.target.value)}>
+        <select value={techId} onChange={(event) => { setTechTouched(true); setTechId(event.target.value) }}>
           <option value="">Unassigned</option>
           {data.techs.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
         </select>
       </label>
+      {!job && suggestedName && <p className="small muted">Suggested from ZIP {zip}: {suggestedName}. The office can pick someone else.</p>}
       <label className="field">Source
         <select value={source} onChange={(event) => setSource(event.target.value as JobSource)}>
           <option value="direct">Express Air</option>
@@ -291,6 +304,10 @@ export function JobForm() {
           <div className="between" key={`${line.name}-${index}`}>
             <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
             <input style={{ maxWidth: 120 }} inputMode="decimal" value={line.price} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, price: Number(event.target.value) } : item))} />
+            <label className="row">
+              <input type="checkbox" checked={line.partsMaterials} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, partsMaterials: event.target.checked } : item))} />
+              <span>Parts / materials</span>
+            </label>
             <button className="btn ghost" type="button" onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
           </div>
         ))}
@@ -299,7 +316,7 @@ export function JobForm() {
           onChange={(event) => {
             const item = data.catalog.find((entry) => entry.id === event.target.value)
             if (!item) return
-            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price }])
+            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price, partsMaterials: isMaterialsCategory(item.category) }])
           }}
         >
           <option value="">Add from catalog</option>
@@ -339,7 +356,7 @@ export function TeamPage() {
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Team</h1>
-      <p className="muted">Commission is a percent of Express Air’s share. Mister Brush’s half comes off first.</p>
+      <p className="muted">Pay methods are set on Admin, separately for each technician. Mister Brush’s half comes off first.</p>
       {data.techs.map((tech) => {
         const shift = openShift(data, tech.id)
         const statement = techStatement(data, tech.id)

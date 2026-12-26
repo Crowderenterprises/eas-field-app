@@ -1,5 +1,6 @@
 import { addDays, eachDate, moneyMul, nyDateISO, round2, weekdayShort, weekRange } from './format.ts'
-import type { Job, JobMoney, PayMethod, StoreData } from './types.ts'
+import { materialsTotal, payModeLabel } from './payRules.ts'
+import type { Job, JobMoney, PayMethod, PayMode, StoreData } from './types.ts'
 
 export function jobPrice(job: Job): number {
   return round2(job.lines.reduce((sum, line) => sum + line.price, 0))
@@ -39,6 +40,12 @@ export type StatementLine = {
   partner: number
   commission: number
   method: PayMethod
+  jobTotal: number
+  materials: number
+  commissionBase: number
+  payMode: PayMode
+  rate: number
+  calculation: string
 }
 
 export function techStatement(data: StoreData, techId: string) {
@@ -51,19 +58,31 @@ export function techStatement(data: StoreData, techId: string) {
     const job = data.jobs.find((j) => j.id === payment.jobId)
     if (!job || job.techId !== techId) continue
     const partner = job.source === 'mister_brush' ? moneyMul(payment.amount, data.settings.misterBrushSplit) : 0
-    const base = round2(payment.amount - partner)
     const terms = job.payTerms
     const rate = terms?.commissionRate ?? tech.commissionRate
-    const flat = (terms?.mode ?? tech.payMode) === 'flat'
-    let commission = moneyMul(base, rate)
-    if (flat) {
-      if (flatPaid.has(job.id)) commission = 0
-      else {
+    const payMode = terms?.mode ?? tech.payMode ?? 'percent'
+    const jobTotal = jobPrice(job)
+    const materials = payMode === 'percent_after_materials' ? round2(materialsTotal(job, data.catalog)) : 0
+    const materialsShare = jobTotal > 0 ? round2(materials * (payment.amount / jobTotal)) : 0
+    const commissionable = round2(Math.max(0, payment.amount - materialsShare))
+    const commissionBase = round2(Math.max(0, commissionable - partner))
+    let commission = moneyMul(commissionBase, rate)
+    let calculation = `${payModeLabel(payMode)}. Job total ${jobTotal.toFixed(2)} before tips and the card fee. Commission base ${commissionBase.toFixed(2)} at ${Math.round(rate * 100)}%.`
+    if (payMode === 'percent_after_materials') {
+      calculation = `${payModeLabel(payMode)}. Job total ${jobTotal.toFixed(2)}, parts and materials ${materials.toFixed(2)}, commission base ${commissionBase.toFixed(2)} at ${Math.round(rate * 100)}%.`
+    }
+    if (payMode === 'flat') {
+      if (flatPaid.has(job.id)) {
+        commission = 0
+        calculation = 'Flat amount already counted on this job.'
+      } else {
         flatPaid.add(job.id)
         const flats = terms?.flatByItem ?? tech.flatByItem ?? {}
         commission = round2(job.lines.reduce((sum, line) => sum + (line.catalogId ? (flats[line.catalogId] ?? 0) : 0), 0))
+        calculation = `${payModeLabel('flat')}. Flat pay ${commission.toFixed(2)} for this job.`
       }
     }
+    if (partner) calculation += ` Mister Brush share ${partner.toFixed(2)} came off first.`
     lines.push({
       paymentId: payment.id,
       jobId: job.id,
@@ -75,6 +94,12 @@ export function techStatement(data: StoreData, techId: string) {
       partner,
       commission,
       method: payment.method,
+      jobTotal,
+      materials,
+      commissionBase: payMode === 'flat' ? commission : commissionBase,
+      payMode,
+      rate,
+      calculation,
     })
   }
   lines.sort((a, b) => b.date.localeCompare(a.date) || b.paymentId.localeCompare(a.paymentId))

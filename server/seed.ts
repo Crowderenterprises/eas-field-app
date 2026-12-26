@@ -155,6 +155,18 @@ const catalog: CatalogItem[] = [
     checklist: ['Diagnose the issue', 'Explain the repair', 'Complete the repair', 'Photos', 'Customer walkthrough'],
   },
   {
+    id: 'cat_filter',
+    name: 'Sample replacement filter',
+    category: 'Add-ons/Materials',
+    description: 'Parts and materials sample. Not on a paid sample job.',
+    price: 24,
+    active: true,
+    unit: 'each',
+    sortOrder: 0,
+    sample: true,
+    checklist: ['Confirm the filter size', 'Install the filter'],
+  },
+  {
     id: 'cat_cap',
     name: 'Chimney cap',
     category: 'Chimney',
@@ -187,6 +199,7 @@ function linesFor(jobId: string, catalogIds: string[], doneCount = 0): JobLine[]
       unit: item.unit || 'job',
       standardPrice: item.price,
       changedFromStandard: false,
+      partsMaterials: item.category === 'Add-ons/Materials',
       checklist: item.checklist.map((label, index) => ({
         id: `chk_${index}`,
         label,
@@ -386,9 +399,9 @@ export function createSeed(today: string): StoreData {
       cardSurchargePercent: surchargePercentFromEnv(),
     },
     techs: [
-      sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', 'Buckhead']),
-      sampleTech('tech_alicia', 'Alicia Nguyen', '(404) 555-0192', 0.28, '#247C7B', ['30308', 'Midtown']),
-      sampleTech('tech_devin', 'Devin Brooks', '(404) 555-0193', 0.25, '#1B354B', ['30316', 'East Atlanta']),
+      sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', '30309', '30305', '30080']),
+      sampleTech('tech_alicia', 'Alicia Nguyen', '(404) 555-0192', 0.28, '#247C7B', ['30308', '30306', '30310', '30312', '30317']),
+      sampleTech('tech_devin', 'Devin Brooks', '(404) 555-0193', 0.25, '#1B354B', ['30316', '30328', '30337', '30345', '30030', '30319']),
     ],
     customers,
     catalog,
@@ -476,6 +489,7 @@ export function createSeed(today: string): StoreData {
     sessions: [],
     googleAllowlist: [],
     payRuleLog: [],
+    zipMoves: [],
     crmLinks: [],
     processedWebhooks: [],
     syncPlan: [],
@@ -518,7 +532,7 @@ function sampleTech(id: string, name: string, phone: string, commissionRate: num
     tipTechShare: 1,
     areas: areas.map((value, index) => ({
       id: `${id}_area_${index}`,
-      kind: /^\d{5}$/.test(value) ? 'zip' : 'name',
+      kind: 'zip',
       value,
     })),
   }
