@@ -4,7 +4,7 @@ export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
 
 export type JobSource = 'direct' | 'mister_brush'
 
-export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle'
+export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
 
 export type PayStatus = 'pending' | 'succeeded' | 'failed'
 
@@ -219,6 +219,7 @@ export type Settings = {
   reviewUrl: string
   misterBrushSplit: number
   cardSurchargePercent: number
+  payOverTimeMinimum: number
 }
 
 export type Invoice = {

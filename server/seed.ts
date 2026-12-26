@@ -321,6 +321,7 @@ export function createSeed(today: string): StoreData {
     makeJob({ id: 'job_lina', customerId: 'cust_lina', techId: 'tech_alicia', date: monday === today ? today : monday, start: '11:00', end: '13:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5, officeNotes: 'Mister Brush. Paid on the test pay page.' }),
     makeJob({ id: 'job_blake', customerId: 'cust_blake', techId: 'tech_devin', date: yesterday, start: '09:00', end: '10:30', status: 'completed', catalogIds: ['cat_dryer'], doneCount: 5, officeNotes: 'Customer said they sent Zelle. Office has not checked the bank.' }),
     makeJob({ id: 'job_ivy', customerId: 'cust_ivy', techId: 'tech_alicia', date: yesterday, start: '15:00', end: '16:30', status: 'completed', catalogIds: ['cat_ac'], doneCount: 5, officeNotes: 'Test pay link was recorded as sent. The customer has not paid.' }),
+    makeJob({ id: 'job_hope', customerId: 'cust_nina', techId: 'tech_devin', date: yesterday, start: '11:00', end: '13:30', status: 'completed', catalogIds: ['cat_duct', 'cat_dryer', 'cat_ac'], doneCount: 5, officeNotes: 'Sample balance at or over the pay-over-time amount. The customer has not paid.' }),
     makeJob({ id: 'job_elena', customerId: 'cust_elena', techId: 'tech_alicia', date: prev.end, start: '09:00', end: '11:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5 }),
     makeJob({ id: 'job_greg', customerId: 'cust_greg', techId: 'tech_marcus', date: addDays(prev.start, 4), start: '10:00', end: '12:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_duct'], doneCount: 7 }),
     makeJob({ id: 'job_tasha', customerId: 'cust_tasha', techId: 'tech_devin', date: prev.start, start: '08:00', end: '09:30', status: 'completed', source: 'mister_brush', catalogIds: ['cat_dryer'], doneCount: 5 }),
@@ -385,6 +386,22 @@ export function createSeed(today: string): StoreData {
       createdAt: timestampNY(yesterday, 16, 40),
       jobId: null,
     },
+    {
+      id: 'est_greg',
+      customerId: 'cust_greg',
+      techId: 'tech_marcus',
+      status: 'draft',
+      lines: [
+        { id: 'est_greg_1', name: 'Air duct cleaning', price: 349 },
+        { id: 'est_greg_2', name: 'Chimney repair', price: 289 },
+      ],
+      note: 'Sample quote over the pay-over-time amount. Not a contract.',
+      signatureName: '',
+      signatureDataUrl: '',
+      signedAt: null,
+      createdAt: timestampNY(today, 7, 40),
+      jobId: null,
+    },
   ]
 
   const data: StoreData = {
@@ -397,6 +414,7 @@ export function createSeed(today: string): StoreData {
       reviewUrl: REVIEW_URL,
       misterBrushSplit: 0.5,
       cardSurchargePercent: surchargePercentFromEnv(),
+      payOverTimeMinimum: 500,
     },
     techs: [
       sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', '30309', '30305', '30080']),
@@ -415,6 +433,14 @@ export function createSeed(today: string): StoreData {
         createdAt: timestampNY(yesterday, 16, 45),
         sentVia: 'sms',
         sentAt: timestampNY(yesterday, 16, 46),
+      },
+      {
+        token: 'demo-hope',
+        jobId: 'job_hope',
+        amount: 657,
+        createdAt: timestampNY(yesterday, 13, 40),
+        sentVia: null,
+        sentAt: null,
       },
     ],
     messages: [

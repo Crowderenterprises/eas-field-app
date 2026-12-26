@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { directionLinks, elapsedLabel, formatAddress, formatDay, formatTime, formatWhen, money, nyDateISO } from '../shared/format.ts'
+import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.ts'
 import type { CatalogItem, Job } from '../shared/types.ts'
@@ -333,6 +334,7 @@ export function EstimatePage() {
           <textarea value={note} disabled={existing?.status === 'signed'} onChange={(event) => setNote(event.target.value)} />
         </label>
         <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(total)}</p>
+        {payOverTimeAvailable(total, data.settings.payOverTimeMinimum) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
         <p className="small muted">Sample quote. Not a contract.</p>
       </section>
       {existing?.status === 'signed' ? (

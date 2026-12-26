@@ -17,7 +17,7 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'The customer signs, then the pay link shows the job amount, the card surcharge, and the total before a test card is recorded. A number starting with 4242 succeeds and 4000 declines. The full card number is not stored.',
+    now: 'The customer signs, then chooses credit, debit, or prepaid. The credit-card fee is shown before confirm. Debit and prepaid have no fee. A number starting with 4242 succeeds and 4000 declines. The full card number is not stored.',
     needs: 'Add STRIPE_SECRET_KEY (sk_test_) and STRIPE_PUBLISHABLE_KEY (pk_test_) when a Stripe test account is ready. Add STRIPE_WEBHOOK_SECRET for POST /api/stripe/webhook. Live keys are refused. Live charges stay off.',
   },
   {
@@ -26,7 +26,7 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'Apple Pay on the customer pay link is labeled test. It records a sample result and does not talk to Apple until Stripe test Checkout is connected.',
+    now: 'Apple Pay on the customer pay link is labeled test. The fee applies only when the wallet card is credit. It does not talk to Apple until Stripe test Checkout is connected.',
     needs: 'The same Stripe test key, with Apple Pay turned on in that Stripe test account. Not connected in this build.',
   },
   {
@@ -35,7 +35,7 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'Google Pay on the customer pay link is labeled test. It records a sample result and does not talk to Google until Stripe test Checkout is connected.',
+    now: 'Google Pay on the customer pay link is labeled test. The fee applies only when the wallet card is credit. It does not talk to Google until Stripe test Checkout is connected.',
     needs: 'The same Stripe test key, with Google Pay turned on in that Stripe test account. Not connected in this build.',
   },
   {
@@ -44,8 +44,8 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     mode: 'test',
     liveCharges: false,
     state: 'ready',
-    now: 'A worker can copy or open a link. The customer signs first. Card, Apple Pay, and Google Pay show the surcharge before confirm. Zelle has no surcharge. Nothing is texted or emailed.',
-    needs: 'Stripe test Checkout replaces the card and wallet test buttons when both test keys are set. The surcharge is its own Checkout line. Zelle stays on the page either way. Mister Brush jobs are never marked sent.',
+    now: 'A worker can copy or open a link. The customer signs first. More ways to pay at checkout, including pay over time with Klarna or Affirm. The credit-card fee is shown before confirm. Zelle has no surcharge. Nothing is texted or emailed.',
+    needs: 'Stripe test Checkout uses the payment methods turned on in that Stripe account. The fee is added only for a credit card, after the card type is known. Zelle stays on the page either way. Mister Brush jobs are never marked sent.',
   },
   {
     id: 'zelle',
@@ -54,7 +54,7 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     liveCharges: false,
     state: 'ready',
     now: 'The screen shows the business QR, payee CROWDER AIR SOLUTIONS LLC, and tag expressairsolutions. There is no card surcharge. The payment stays pending until the office confirms the deposit, and the invoice is created then.',
-    needs: 'No payment account to connect. Only the office confirms each deposit in the bank. There is no Cash App and no checks.',
+    needs: 'No payment account to connect. Only the office confirms each deposit in the bank. Checks are not accepted.',
   },
   {
     id: 'tap_to_pay',

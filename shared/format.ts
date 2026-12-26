@@ -180,6 +180,13 @@ export const METHOD_LABEL: Record<PayMethod, string> = {
   apple_pay: 'Apple Pay (TEST)',
   google_pay: 'Google Pay (TEST)',
   zelle: 'Zelle',
+  ach: 'US bank account (TEST)',
+  klarna: 'Klarna (TEST)',
+  affirm: 'Affirm (TEST)',
+  cash_app: 'Cash App Pay (TEST)',
+  amazon_pay: 'Amazon Pay (TEST)',
+  crypto: 'Crypto (TEST)',
+  link: 'Link (TEST)',
 }
 
 export const SOURCE_LABEL = {

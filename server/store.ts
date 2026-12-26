@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { cardSurchargeAmount, clampSurchargePercent } from '../shared/billing.ts'
+import { clampSurchargePercent, payOverTimeAvailable, surchargeForFunding, type CardFunding } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
@@ -33,7 +33,20 @@ import { customerContactFor, queueCrm } from './crm.ts'
 import { crmDryRun } from './crmDryRun.ts'
 import { invoicesCsv, jobsCsv, paymentsCsv } from './exportCsv.ts'
 import { hashPassword, hashToken, newSessionToken, passwordMatches, passwordNeedsRehash } from './passwords.ts'
-import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
+import {
+  confirmStripeTestIntent,
+  createStripeTestCheckout,
+  createStripeTestIntent,
+  publishableKeyKind,
+  readStripeConfirmationToken,
+  readStripePaymentMethod,
+  readStripeTestCheckout,
+  readStripeTestIntent,
+  stripeKeyKind,
+  stripePlan,
+  type MethodRead,
+  type PayKind,
+} from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 import { finishGoogleLogin, googleAllowedEmails, googleStartUrl } from './googleAuth.ts'
@@ -77,7 +90,28 @@ function methodLabel(method: PayMethod): string {
   if (method === 'apple_pay') return 'Apple Pay (test)'
   if (method === 'google_pay') return 'Google Pay (test)'
   if (method === 'zelle') return 'Zelle'
+  if (method === 'ach') return 'US bank account (test)'
+  if (method === 'klarna') return 'Klarna (test)'
+  if (method === 'affirm') return 'Affirm (test)'
+  if (method === 'cash_app') return 'Cash App Pay (test)'
+  if (method === 'amazon_pay') return 'Amazon Pay (test)'
+  if (method === 'crypto') return 'Crypto (test)'
+  if (method === 'link') return 'Link (test)'
   return 'Card (test)'
+}
+
+const LINK_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay', 'zelle', 'ach', 'klarna', 'affirm', 'cash_app', 'amazon_pay', 'crypto', 'link']
+const CARD_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay']
+
+function fundingOf(value: unknown): CardFunding {
+  if (value === 'credit' || value === 'debit' || value === 'prepaid') return value
+  return 'unknown'
+}
+
+function feeFor(balance: number, percent: number, method: PayMethod, funding: CardFunding | 'non_card') {
+  if (!CARD_METHODS.includes(method) && method !== 'tap_to_pay') return { surcharge: 0, surchargePercent: 0 }
+  const surcharge = surchargeForFunding(balance, percent, funding)
+  return { surcharge, surchargePercent: surcharge > 0 ? percent : 0 }
 }
 
 function issueInvoice(data: StoreData, payment: Payment) {
@@ -191,6 +225,16 @@ function ensureCollections(data: StoreData): boolean {
   }
   if (typeof data.settings.cardSurchargePercent !== 'number') {
     data.settings.cardSurchargePercent = 3
+    changed = true
+  } else {
+    const capped = clampSurchargePercent(data.settings.cardSurchargePercent)
+    if (capped !== data.settings.cardSurchargePercent) {
+      data.settings.cardSurchargePercent = capped
+      changed = true
+    }
+  }
+  if (typeof data.settings.payOverTimeMinimum !== 'number') {
+    data.settings.payOverTimeMinimum = 500
     changed = true
   }
   for (const job of data.jobs) {
@@ -655,14 +699,19 @@ export class Store {
       if (split !== undefined) data.settings.misterBrushSplit = split
       if (input.cardSurchargePercent != null) {
         const percent = Number(input.cardSurchargePercent)
-        if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
-          throw new HttpError(400, 'Card surcharge needs to be between 0% and 100%.')
+        if (!Number.isFinite(percent) || percent < 0 || percent > 3) {
+          throw new HttpError(400, 'Card surcharge needs to be between 0% and 3%.')
         }
         const next = clampSurchargePercent(percent)
         if (next !== data.settings.cardSurchargePercent) {
           audit(data, 'price_change', `Card surcharge changed from ${data.settings.cardSurchargePercent}% to ${next}%.`)
         }
         data.settings.cardSurchargePercent = next
+      }
+      if (input.payOverTimeMinimum != null) {
+        const minimum = Number(input.payOverTimeMinimum)
+        if (!Number.isFinite(minimum) || minimum < 0) throw new HttpError(400, 'Pay-over-time amount needs to be zero or more.')
+        data.settings.payOverTimeMinimum = round2(minimum)
       }
       return clone(data.settings)
     })
@@ -863,9 +912,10 @@ export class Store {
     })
   }
 
-  async recordTap(id: string, input: { amount?: number; tip?: number; outcome?: string }) {
+  async recordTap(id: string, input: { amount?: number; tip?: number; outcome?: string; funding?: string }) {
     const outcome = input.outcome === 'declined' ? 'declined' : 'succeeded'
     const tip = tipOf(input.tip)
+    const funding = fundingOf(input.funding)
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
@@ -874,6 +924,7 @@ export class Store {
       const reference = `TEST-${outcome === 'succeeded' ? 'TAP' : 'DECLINE'}-${uid('x').slice(-4).toUpperCase()}`
       const percent = cardPercent(data)
       const charged = outcome === 'succeeded' ? amount : 0
+      const fee = outcome === 'succeeded' ? feeFor(charged, percent, 'tap_to_pay', funding) : { surcharge: 0, surchargePercent: 0 }
       const payment = {
         id: uid('pay'),
         jobId: id,
@@ -881,8 +932,8 @@ export class Store {
         status: outcome === 'succeeded' ? 'succeeded' as const : 'failed' as const,
         amount: charged,
         tip: outcome === 'succeeded' ? tip : 0,
-        surcharge: outcome === 'succeeded' ? cardSurchargeAmount(charged, percent) : 0,
-        surchargePercent: outcome === 'succeeded' ? percent : 0,
+        surcharge: fee.surcharge,
+        surchargePercent: fee.surchargePercent,
         reference,
         brand: outcome === 'succeeded' ? 'Visa' : '',
         last4: outcome === 'succeeded' ? '4242' : '',
@@ -1101,24 +1152,29 @@ export class Store {
   async payToken(token: string, body: Record<string, unknown>) {
     assertNoCardFields(body)
     const method = body.method
-    if (method !== 'card' && method !== 'apple_pay' && method !== 'google_pay' && method !== 'zelle') {
-      throw new HttpError(400, 'Choose card, Apple Pay, Google Pay, or Zelle.')
+    if (method === 'check' || method === 'cheque') throw new HttpError(400, 'Checks are not accepted.')
+    if (!LINK_METHODS.includes(method as PayMethod)) {
+      throw new HttpError(400, 'Choose a payment method on this page, or Zelle.')
     }
     if (method === 'zelle') return this.payLinkZelle(token, body.tip)
     const outcome = body.outcome === 'failed' ? 'failed' : 'succeeded'
     const tip = tipOf(body.tip)
     const last4 = method === 'card' && /^\d{4}$/.test(String(body.last4 ?? '')) ? String(body.last4) : ''
+    const funding = CARD_METHODS.includes(method as PayMethod) ? fundingOf(body.funding) : 'non_card'
+    if (CARD_METHODS.includes(method as PayMethod) && funding === 'unknown' && outcome === 'succeeded') {
+      throw new HttpError(400, 'Choose credit, debit, or prepaid before paying.')
+    }
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
       requireSigned(job)
-      if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+      if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, view }
       if (outcome === 'failed') {
         data.payments.push({
           id: uid('pay'),
           jobId: view.jobId,
-          method,
+          method: method as PayMethod,
           status: 'failed',
           amount: 0,
           tip: 0,
@@ -1134,35 +1190,57 @@ export class Store {
         data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer pay page practice decline. No card was charged.', createdAt: new Date().toISOString() })
         return { alreadyPaid: false as const, paid: false as const, view: this.publicPay(data, token) }
       }
-      const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
+      const brands: Record<string, string> = {
+        card: 'Visa',
+        apple_pay: 'Apple Pay',
+        google_pay: 'Google Pay',
+        ach: 'US bank account',
+        klarna: 'Klarna',
+        affirm: 'Affirm',
+        cash_app: 'Cash App Pay',
+        amazon_pay: 'Amazon Pay',
+        crypto: 'Crypto',
+        link: 'Link',
+      }
       const percent = cardPercent(data)
+      const fee = feeFor(view.balance, percent, method as PayMethod, funding)
+      const settlesLater = method === 'ach'
       const payment: Payment = {
         id: uid('pay'),
         jobId: view.jobId,
         method: method as PayMethod,
-        status: 'succeeded',
+        status: settlesLater ? 'pending' : 'succeeded',
         amount: view.balance,
         tip,
-        surcharge: cardSurchargeAmount(view.balance, percent),
-        surchargePercent: percent,
+        surcharge: fee.surcharge,
+        surchargePercent: fee.surchargePercent,
         reference: `TEST-LINK-${uid('x').slice(-4).toUpperCase()}`,
-        brand: brands[method] ?? 'Card',
+        brand: brands[String(method)] ?? 'Card',
         last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
         ...actorStamp(),
       }
       data.payments.push(payment)
-      issueInvoice(data, payment)
+      if (!settlesLater) issueInvoice(data, payment)
       audit(data, 'payment', `Pay link test payment ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
-      data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer paid on the TEST pay page. No live charge was made.', createdAt: new Date().toISOString() })
+      data.activity.push({
+        id: uid('act'),
+        jobId: view.jobId,
+        text: settlesLater
+          ? 'Customer started a TEST bank payment. The invoice waits until it settles. No live charge was made.'
+          : 'Customer paid on the TEST pay page. No live charge was made.',
+        createdAt: new Date().toISOString(),
+      })
       await queueCrm(data, {
         kind: 'payment_recorded',
         jobId: view.jobId,
-        summary: `Test ${method.replaceAll('_', ' ')} payment recorded on the pay link. No live charge was made.`,
+        summary: settlesLater
+          ? 'Test bank payment is processing on the pay link. The invoice is not final yet.'
+          : `Test ${String(method).replaceAll('_', ' ')} payment recorded on the pay link. No live charge was made.`,
         customerContact: customerContactFor(job),
       })
-      return { alreadyPaid: false as const, paid: true as const, view: this.publicPay(data, token) }
+      return { alreadyPaid: false as const, paid: !settlesLater, view: this.publicPay(data, token) }
     })
   }
 
@@ -1172,7 +1250,7 @@ export class Store {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
       requireSigned(job)
-      if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+      if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, paid: false as const, view }
       const payment = {
         id: uid('pay'),
@@ -1225,9 +1303,12 @@ export class Store {
       date: job.date,
       ...money,
       held: data.payments.some((payment) => payment.jobId === job.id && payment.status === 'pending'),
+      pendingMethod: data.payments.find((payment) => payment.jobId === job.id && payment.status === 'pending')?.method ?? null,
       signed: signedJob(job),
       signatureName: job.paySignName,
       surchargePercent: cardPercent(data),
+      payOverTime: payOverTimeAvailable(money.balance, data.settings.payOverTimeMinimum),
+      payOverTimeMinimum: data.settings.payOverTimeMinimum,
       invoiceId: [...(data.invoices ?? [])].reverse().find((entry) => entry.jobId === job.id)?.id ?? null,
       business: BRAND.name,
       legalName: BRAND.legalName,
@@ -1250,11 +1331,9 @@ export class Store {
     const view = await this.payView(token)
     if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
     if (stripePlan().mode !== 'stripe_test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
-    if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+    if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
     if (view.balance <= 0) return { alreadyPaid: true as const, view }
-    const surcharge = cardSurchargeAmount(view.balance, view.surchargePercent)
     const lines = [{ name: 'Express Air Solutions', amountCents: Math.round(view.balance * 100) }]
-    if (surcharge > 0) lines.push({ name: 'Card surcharge', amountCents: Math.round(surcharge * 100) })
     if (tip > 0) lines.push({ name: 'Tip', amountCents: Math.round(tip * 100) })
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const started = await createStripeTestCheckout({
@@ -1289,84 +1368,251 @@ export class Store {
         : 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.'
       throw new HttpError(400, message)
     }
-    return this.recordCheckout(token, sessionId, read.amountCents, read.wallet, read.last4, read.brand)
+    const reference = read.paymentIntentId || sessionId
+    return this.recordStripePayment(token, reference, read.amountCents, read, read.status === 'paid' ? 'succeeded' : 'pending')
+  }
+
+  async quoteStripeIntent(token: string, confirmationTokenId: string, tipInput: unknown) {
+    this.requireStripeTest()
+    const view = await this.payView(token)
+    if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
+    if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
+    if (view.balance <= 0) return { alreadyPaid: true as const, view }
+    const tip = tipOf(tipInput)
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
+    if (!read.ok) throw new HttpError(read.reason === 'live_key' || read.reason === 'live_session' ? 400 : 502, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    const fee = feeFor(view.balance, view.surchargePercent, read.method, read.funding)
+    const amountCents = Math.round(round2(view.balance + fee.surcharge + tip) * 100)
+    const started = await createStripeTestIntent({
+      secret,
+      token,
+      jobId: view.jobId,
+      amountCents,
+      surchargeCents: Math.round(fee.surcharge * 100),
+      tipCents: Math.round(tip * 100),
+      balanceCents: Math.round(view.balance * 100),
+    })
+    if (!started.ok) {
+      const message = started.reason === 'surcharge'
+        ? 'That credit-card fee is higher than Stripe allows for this card. Nothing was charged.'
+        : 'Stripe test payment did not start. Nothing was charged.'
+      throw new HttpError(502, message)
+    }
+    return {
+      paymentIntentId: started.id,
+      clientSecret: started.clientSecret,
+      publishableKey: stripePlan().publishableKey,
+      funding: read.funding,
+      method: read.method,
+      surcharge: fee.surcharge,
+      surchargePercent: fee.surchargePercent,
+      tip,
+      balance: view.balance,
+      total: round2(view.balance + fee.surcharge + tip),
+    }
+  }
+
+  async confirmStripeIntent(token: string, input: { paymentIntentId?: string; confirmationTokenId?: string }, origin: string) {
+    this.requireStripeTest()
+    if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) throw new HttpError(400, 'Could not build the return link.')
+    const paymentIntentId = String(input.paymentIntentId ?? '')
+    const confirmationTokenId = String(input.confirmationTokenId ?? '')
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const view = await this.payView(token)
+    if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
+    const quoted = await readStripeTestIntent({ secret, paymentIntentId })
+    if (!quoted.ok || quoted.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+    const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
+    if (!read.ok) throw new HttpError(400, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    const fee = feeFor(view.balance, view.surchargePercent, read.method, read.funding)
+    const expected = Math.round(round2(view.balance + fee.surcharge + quoted.tipCents / 100) * 100)
+    if (quoted.amountCents !== expected || quoted.surchargeCents !== Math.round(fee.surcharge * 100)) {
+      throw new HttpError(409, 'The fee changed after the card was checked. Review the total before paying.')
+    }
+    const confirmed = await confirmStripeTestIntent({
+      secret,
+      paymentIntentId,
+      confirmationTokenId,
+      returnUrl: `${origin}/pay/${encodeURIComponent(token)}?intent=${encodeURIComponent(paymentIntentId)}`,
+      amountCents: quoted.amountCents,
+      surchargeCents: quoted.surchargeCents,
+    })
+    if (!confirmed.ok) throw new HttpError(502, 'Stripe test payment did not confirm. Nothing was recorded as paid.')
+    return this.settleIntent(token, confirmed, read)
+  }
+
+  async finishStripeIntent(token: string, paymentIntentId: string) {
+    this.requireStripeTest()
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const intent = await readStripeTestIntent({ secret, paymentIntentId })
+    if (!intent.ok || intent.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+    let method: MethodRead = { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }
+    return this.settleIntent(token, intent, method)
   }
 
   async recordStripeWebhook(event: unknown) {
     const body = event as {
       type?: string
       livemode?: boolean
-      data?: { object?: { id?: string; livemode?: boolean; payment_status?: string; amount_total?: number; client_reference_id?: string; metadata?: { payToken?: string } } }
+      data?: {
+        object?: {
+          id?: string
+          livemode?: boolean
+          payment_status?: string
+          amount_total?: number
+          amount?: number
+          status?: string
+          client_reference_id?: string
+          payment_intent?: string | { id?: string }
+          payment_method?: string | { id?: string }
+          metadata?: { payToken?: string; surchargeCents?: string; tipCents?: string }
+        }
+      }
     }
     if (body.livemode === true || body.data?.object?.livemode === true) {
       return { ignored: true as const, reason: 'live' }
     }
-    if (body.type !== 'checkout.session.completed') return { ignored: true as const }
-    const session = body.data?.object
-    if (!session || session.payment_status !== 'paid') return { ignored: true as const, reason: 'unpaid' }
-    const token = session.metadata?.payToken || session.client_reference_id || ''
-    const sessionId = session.id ?? ''
-    const amountCents = session.amount_total
+    const object = body.data?.object
+    if (body.type === 'payment_intent.processing' || body.type === 'payment_intent.succeeded' || body.type === 'payment_intent.payment_failed') {
+      const token = object?.metadata?.payToken ?? ''
+      const intentId = object?.id ?? ''
+      const amountCents = object?.amount
+      if (!token || !intentId.startsWith('pi_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
+        throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+      }
+      const method = await this.webhookMethod(object?.payment_method)
+      if (body.type === 'payment_intent.processing') return this.recordStripePayment(token, intentId, amountCents, method, 'pending')
+      if (body.type === 'payment_intent.payment_failed') return this.recordStripePayment(token, intentId, amountCents, method, 'failed')
+      return this.recordStripePayment(token, intentId, amountCents, method, 'succeeded')
+    }
+    if (body.type !== 'checkout.session.completed' && body.type !== 'checkout.session.async_payment_succeeded' && body.type !== 'checkout.session.async_payment_failed') {
+      return { ignored: true as const }
+    }
+    const session = object
+    const token = session?.metadata?.payToken || session?.client_reference_id || ''
+    const sessionId = session?.id ?? ''
+    const intentId = typeof session?.payment_intent === 'string' ? session.payment_intent : session?.payment_intent?.id ?? ''
+    const reference = intentId.startsWith('pi_') ? intentId : sessionId
+    const amountCents = session?.amount_total
     if (!token || !sessionId.startsWith('cs_test_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
       throw new HttpError(400, 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.')
     }
-    return this.recordCheckout(token, sessionId, amountCents, 'card', '', 'Card')
+    if (body.type === 'checkout.session.async_payment_failed') {
+      return this.recordStripePayment(token, reference, amountCents, { method: 'ach', funding: 'non_card', last4: '', brand: 'US bank account' }, 'failed')
+    }
+    if (body.type === 'checkout.session.completed' && session?.payment_status !== 'paid') {
+      return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }, 'pending')
+    }
+    return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }, 'succeeded')
   }
 
-  private async recordCheckout(
+  private requireStripeTest() {
+    const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
+    const publishable = publishableKeyKind(process.env.STRIPE_PUBLISHABLE_KEY)
+    if (kind === 'live' || kind === 'invalid' || publishable === 'live' || publishable === 'invalid') {
+      throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
+    }
+    if (stripePlan().mode !== 'stripe_test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
+  }
+
+  private async webhookMethod(paymentMethod: string | { id?: string } | undefined): Promise<MethodRead> {
+    const id = typeof paymentMethod === 'string' ? paymentMethod : paymentMethod?.id ?? ''
+    if (!id.startsWith('pm_') || stripeKeyKind(process.env.STRIPE_SECRET_KEY) !== 'test') {
+      return { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }
+    }
+    const read = await readStripePaymentMethod({ secret: process.env.STRIPE_SECRET_KEY ?? '', paymentMethodId: id })
+    if (!read.ok) return { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }
+    return read
+  }
+
+  private async settleIntent(token: string, intent: { id: string; status: string; amountCents: number }, method: MethodRead) {
+    if (intent.status === 'processing') return this.recordStripePayment(token, intent.id, intent.amountCents, method, 'pending')
+    if (intent.status === 'succeeded') return this.recordStripePayment(token, intent.id, intent.amountCents, method, 'succeeded')
+    if (intent.status === 'requires_action' || intent.status === 'requires_confirmation') {
+      return { paid: false as const, requiresAction: intent.status === 'requires_action', clientSecret: 'clientSecret' in intent ? String((intent as { clientSecret?: string }).clientSecret ?? '') : '', view: await this.payView(token) }
+    }
+    if (intent.status === 'requires_payment_method' || intent.status === 'canceled') {
+      return this.recordStripePayment(token, intent.id, intent.amountCents, method, 'failed')
+    }
+    return { paid: false as const, view: await this.payView(token) }
+  }
+
+  private async recordStripePayment(
     token: string,
-    sessionId: string,
+    reference: string,
     amountCents: number,
-    wallet: PayMethod,
-    last4: string,
-    brand: string,
+    method: MethodRead | { method: PayKind; funding: CardFunding | 'non_card'; last4: string; brand: string },
+    status: 'pending' | 'succeeded' | 'failed',
   ) {
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
       requireSigned(job)
-      const existing = data.payments.find((entry) => entry.reference === sessionId)
-      if (existing) return { paid: existing.status === 'succeeded', view: this.publicPay(data, token) }
-      if (view.balance <= 0) return { paid: true as const, view }
+      const existing = data.payments.find((entry) => entry.reference === reference)
+      if (existing?.status === 'succeeded') return { paid: true as const, view: this.publicPay(data, token) }
+      if (existing?.status === 'failed' && status !== 'succeeded') return { paid: false as const, view: this.publicPay(data, token) }
+      if (view.balance <= 0 && !existing) return { paid: true as const, view }
       const percent = cardPercent(data)
-      const surcharge = cardSurchargeAmount(view.balance, percent)
+      const fee = feeFor(view.balance, percent, method.method, method.funding)
       const total = round2(amountCents / 100)
-      if (total + 0.001 < round2(view.balance + surcharge)) throw new HttpError(400, 'That checkout does not cover this job.')
-      const tip = round2(total - view.balance - surcharge)
-      if (tip < 0 || tip > 5000) throw new HttpError(400, 'That checkout amount does not match this job.')
-      const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
-      const payment: Payment = {
+      const chargedFee = total + 0.001 >= round2(view.balance + fee.surcharge) ? fee.surcharge : 0
+      const surcharge = method.funding === 'credit' ? chargedFee : 0
+      if (status !== 'failed' && amountCents > 0 && total + 0.001 < view.balance) {
+        throw new HttpError(400, 'That checkout does not cover this job.')
+      }
+      const tip = status === 'failed' || amountCents <= 0 ? 0 : round2(Math.max(0, total - view.balance - surcharge))
+      if (tip > 5000) throw new HttpError(400, 'That checkout amount does not match this job.')
+      const payment: Payment = existing ?? {
         id: uid('pay'),
         jobId: view.jobId,
-        method: wallet === 'apple_pay' || wallet === 'google_pay' ? wallet : 'card',
-        status: 'succeeded',
-        amount: view.balance,
+        method: method.method,
+        status,
+        amount: status === 'failed' ? 0 : view.balance,
         tip,
-        surcharge,
-        surchargePercent: percent,
-        reference: sessionId,
-        brand: brands[wallet] ?? brand,
-        last4,
+        surcharge: status === 'failed' ? 0 : surcharge,
+        surchargePercent: status === 'failed' || surcharge <= 0 ? 0 : percent,
+        reference,
+        brand: method.brand,
+        last4: method.last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
         ...actorStamp(),
       }
-      data.payments.push(payment)
-      issueInvoice(data, payment)
-      audit(data, 'payment', `Stripe test checkout ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
+      if (existing) {
+        existing.status = status
+        existing.method = method.method
+        existing.amount = status === 'failed' ? 0 : view.balance
+        existing.tip = tip
+        existing.surcharge = status === 'failed' ? 0 : surcharge
+        existing.surchargePercent = status === 'failed' || surcharge <= 0 ? 0 : percent
+        existing.brand = method.brand || existing.brand
+        existing.last4 = method.last4 || existing.last4
+      } else {
+        data.payments.push(payment)
+      }
+      const saved = existing ?? payment
+      if (status === 'succeeded') issueInvoice(data, saved)
+      audit(data, 'payment', `Stripe test payment ${saved.reference} ${status} for $${saved.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
-        text: 'Customer paid on the Stripe TEST checkout. No live charge was made.',
+        text: status === 'succeeded'
+          ? 'Customer paid on the Stripe TEST checkout. No live charge was made.'
+          : status === 'pending'
+            ? 'Stripe TEST payment is processing. The invoice waits until it settles. No live charge was made.'
+            : 'Stripe TEST payment failed. No invoice was created.',
         createdAt: new Date().toISOString(),
       })
-      await queueCrm(data, {
-        kind: 'payment_recorded',
-        jobId: view.jobId,
-        summary: 'Stripe test checkout recorded on the pay link. No live charge was made.',
-        customerContact: customerContactFor(job),
-      })
-      return { paid: true as const, view: this.publicPay(data, token) }
+      if (status === 'succeeded') {
+        await queueCrm(data, {
+          kind: 'payment_recorded',
+          jobId: view.jobId,
+          summary: 'Stripe test payment recorded on the pay link. No live charge was made.',
+          customerContact: customerContactFor(job),
+        })
+      }
+      return { paid: status === 'succeeded', view: this.publicPay(data, token) }
     })
   }
 

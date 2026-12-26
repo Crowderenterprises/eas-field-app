@@ -535,7 +535,11 @@ export function SettingsPage() {
         <label className="field">Card surcharge percent
           <input inputMode="decimal" value={settings.cardSurchargePercent} onChange={(event) => setSettings({ ...settings, cardSurchargePercent: Number(event.target.value) })} />
         </label>
-        <p className="small muted">Shown before a card, Apple Pay, or Google Pay payment. Zelle has no surcharge. Tips are not surcharged. Set 0 to turn it off.</p>
+        <p className="small muted">Credit cards only, 3% maximum. Shown before the customer confirms. Debit, prepaid, bank, and pay-over-time methods have no fee. Zelle has no fee. Tips are not charged a fee. Set 0 to turn it off.</p>
+        <label className="field">Pay over time from
+          <input inputMode="decimal" value={settings.payOverTimeMinimum} onChange={(event) => setSettings({ ...settings, payOverTimeMinimum: Number(event.target.value) })} />
+        </label>
+        <p className="small muted">Estimates and pay links at or over this amount show “Pay over time available.” The default is $500.</p>
         <label className="field">Mister Brush split (0.5 is 50%)
           <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />
         </label>

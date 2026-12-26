@@ -366,6 +366,18 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.completeCheckout(req.params.token, String(req.body?.sessionId ?? '')))
   }))
 
+  app.post('/api/pay/:token/intent/quote', asyncRoute(async (req, res) => {
+    res.json(await store.quoteStripeIntent(req.params.token, String(req.body?.confirmationTokenId ?? ''), req.body?.tip))
+  }))
+
+  app.post('/api/pay/:token/intent/confirm', asyncRoute(async (req, res) => {
+    res.json(await store.confirmStripeIntent(req.params.token, req.body ?? {}, publicOrigin(req)))
+  }))
+
+  app.post('/api/pay/:token/intent/finish', asyncRoute(async (req, res) => {
+    res.json(await store.finishStripeIntent(req.params.token, String(req.body?.paymentIntentId ?? '')))
+  }))
+
   app.post('/api/pay/:token', asyncRoute(async (req, res) => {
     res.json(await store.payToken(req.params.token, req.body ?? {}))
   }))
