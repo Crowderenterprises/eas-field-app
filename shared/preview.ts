@@ -1,15 +1,23 @@
 import { SURCHARGE_DISCLOSURE } from './billing.ts'
 import { BRAND } from './brand.ts'
 import { money } from './format.ts'
+import { payLinkSms } from './payLinkMessage.ts'
 
-export function buildPreviews(amount: number, url: string, disclosureVisible = false): {
+export function buildPreviews(amount: number, url: string, disclosureVisible = false, payLink?: {
+  customerName: string
+  jobId: string
+  zelleTag?: string
+  zelleName?: string
+}): {
   sms: string
   emailFrom: string
   emailSubject: string
   emailBody: string
 } {
   const notice = disclosureVisible ? SURCHARGE_DISCLOSURE : ''
-  const sms = `${BRAND.name}: Your balance is ${money(amount)}. TEST link, nothing is charged yet:\n${url}${notice ? `\n${notice}` : ''}\nQuestions: ${BRAND.phone}\n${BRAND.email}`
+  const sms = payLink
+    ? payLinkSms({ customerName: payLink.customerName, amount, url, jobId: payLink.jobId, zelleTag: payLink.zelleTag, zelleName: payLink.zelleName })
+    : `${BRAND.name}: Your balance is ${money(amount)}. TEST link, nothing is charged yet:\n${url}${notice ? `\n${notice}` : ''}\nQuestions: ${BRAND.phone}\n${BRAND.email}`
   const emailBody = [
     'Hello,',
     '',

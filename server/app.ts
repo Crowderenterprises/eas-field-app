@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express, { type NextFunction, type Request, type Response } from 'express'
-import { AccessError, authPlan, bearerToken, rejectPassword, runAs, verifyAccessToken } from './access.ts'
+import { AccessError, authPlan, bearerToken, currentViewer, isOfficeRole, rejectPassword, runAs, verifyAccessToken } from './access.ts'
 import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
@@ -54,6 +54,15 @@ function cookieValue(req: Request, name: string) {
     if (key === name) return decodeURIComponent(rest.join('='))
   }
   return ''
+}
+
+function requireOfficeZelleConfirm(req: Request) {
+  const viewer = currentViewer()
+  if (viewer && !isOfficeRole(viewer.role)) throw new AccessError(403, 'Only the office can confirm a Zelle deposit.')
+  if (!viewer && authPlan().mode === 'demo') {
+    const role = req.get('x-demo-role')
+    if (role !== 'owner' && role !== 'office') throw new AccessError(403, 'Only the office can confirm a Zelle deposit.')
+  }
 }
 
 function isOpenApi(req: Request) {
@@ -400,6 +409,7 @@ export function createApp(dataFile: string, existing?: Store) {
   }))
 
   app.post('/api/jobs/:id/payments/zelle-received', asyncRoute(async (req, res) => {
+    requireOfficeZelleConfirm(req)
     res.json(await store.receiveZelle(req.params.id, req.body ?? {}))
   }))
 
@@ -413,9 +423,7 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/payments/:id/resolve', asyncRoute(async (req, res) => {
     const action = req.body?.action === 'clear' ? 'clear' : 'confirm'
-    if (action === 'confirm' && authPlan().mode === 'demo' && req.get('x-demo-role') !== 'owner') {
-      throw new AccessError(403, 'Only the office can confirm a Zelle deposit.')
-    }
+    if (action === 'confirm') requireOfficeZelleConfirm(req)
     res.json(await store.resolvePayment(req.params.id, action))
   }))
 

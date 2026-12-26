@@ -29,8 +29,15 @@ async function j(url: string, init?: RequestInit) {
   return { status: res.status, body }
 }
 
-function post(url: string, body: unknown) {
-  return j(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+function post(url: string, body: unknown, role?: string) {
+  return j(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(role ? { 'x-demo-role': role } : {}) }, body: JSON.stringify(body) })
+}
+
+async function officeConfirmZelle(base: string, jobId: string, amount: number) {
+  const pending = await post(`${base}/api/jobs/${jobId}/payments/zelle`, { amount })
+  if (pending.status !== 200) return pending
+  const paymentId = String((pending.body.payment as { id: string }).id)
+  return post(`${base}/api/payments/${paymentId}/resolve`, { action: 'confirm' }, 'owner')
 }
 
 describe('estimate edits and change orders', { concurrency: false }, () => {
@@ -82,12 +89,14 @@ describe('estimate edits and change orders', { concurrency: false }, () => {
       const helenPending = (stillOriginal.body.jobs as { id: string; lines: { name: string }[] }[]).find((job) => job.id === 'job_helen')
       assert.equal(helenPending?.lines.some((line) => line.name === 'UV light'), false)
 
-      const payOriginal = await post(`${base}/api/jobs/job_helen/payments/zelle-received`, { amount: 478 })
+      const techConfirm = await post(`${base}/api/jobs/job_helen/payments/zelle-received`, { amount: 478 }, 'technician')
+      assert.equal(techConfirm.status, 403)
+      const payOriginal = await officeConfirmZelle(base, 'job_helen', 478)
       assert.equal(payOriginal.status, 200)
       assert.equal((payOriginal.body.money as { paidAmount: number; balance: number }).paidAmount, 478)
       assert.equal((payOriginal.body.money as { balance: number }).balance, 0)
 
-      const over = await post(`${base}/api/jobs/job_helen/payments/zelle-received`, { amount: 249 })
+      const over = await post(`${base}/api/jobs/job_helen/payments/zelle`, { amount: 249 })
       assert.equal(over.status, 400)
 
       const publicView = await j(`${base}/api/change-orders/${order.token}`)
@@ -102,7 +111,7 @@ describe('estimate edits and change orders', { concurrency: false }, () => {
       assert.equal(helenOpen?.lines.some((line) => line.name === 'UV light'), true)
       assert.equal(helenOpen?.status, 'started')
 
-      const supplemental = await post(`${base}/api/jobs/job_helen/payments/zelle-received`, { amount: 249 })
+      const supplemental = await officeConfirmZelle(base, 'job_helen', 249)
       assert.equal(supplemental.status, 200)
       assert.equal((supplemental.body.money as { state: string }).state, 'paid')
       const paidBoot = await j(`${base}/api/bootstrap`)

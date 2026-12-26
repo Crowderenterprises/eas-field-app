@@ -39,11 +39,17 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
       assert.match(String(unsignedSend.body.error), /sign the estimate first/)
       const unsignedZelle = await j(`${base}/api/jobs/job_helen/payments/zelle-received`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
         body: JSON.stringify({ amount: 478 }),
       })
-      assert.equal(unsignedZelle.status, 400)
-      assert.match(String(unsignedZelle.body.error), /sign the estimate first/)
+      assert.equal(unsignedZelle.status, 403)
+      const unsignedOffice = await j(`${base}/api/jobs/job_helen/payments/zelle-received`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'office' },
+        body: JSON.stringify({ amount: 478 }),
+      })
+      assert.equal(unsignedOffice.status, 400)
+      assert.match(String(unsignedOffice.body.error), /sign the estimate first/)
 
       await j(`${base}/api/jobs/job_helen/sign`, {
         method: 'POST',
@@ -65,15 +71,32 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
       assert.equal(JSON.stringify(view.body).includes('zellepay.com'), false)
       assert.equal(JSON.stringify(view.body).includes('enroll.zellepay'), false)
 
-      const received = await j(`${base}/api/jobs/job_helen/payments/zelle-received`, {
+      const techConfirm = await j(`${base}/api/jobs/job_helen/payments/zelle-received`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
         body: JSON.stringify({ amount: 478 }),
       })
-      assert.equal(received.status, 200)
-      assert.equal((received.body.payment as { surcharge: number; status: string }).surcharge, 0)
-      assert.equal((received.body.payment as { status: string }).status, 'succeeded')
-      assert.equal((received.body.money as { state: string }).state, 'paid')
+      assert.equal(techConfirm.status, 403)
+      const pending = await j(`${base}/api/jobs/job_helen/payments/zelle`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
+        body: JSON.stringify({ amount: 478 }),
+      })
+      assert.equal(pending.status, 200)
+      assert.equal((pending.body.payment as { status: string }).status, 'pending')
+      assert.equal((pending.body.money as { state: string }).state, 'pending')
+      const earlyInvoice = await j(`${base}/api/pay/${token}/invoice`)
+      assert.equal(earlyInvoice.status, 404)
+      const paymentId = String((pending.body.payment as { id: string }).id)
+      const officeConfirm = await j(`${base}/api/payments/${paymentId}/resolve`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'office' },
+        body: JSON.stringify({ action: 'confirm' }),
+      })
+      assert.equal(officeConfirm.status, 200)
+      assert.equal((officeConfirm.body.payment as { surcharge: number; status: string }).surcharge, 0)
+      assert.equal((officeConfirm.body.payment as { status: string }).status, 'succeeded')
+      assert.equal((officeConfirm.body.money as { state: string }).state, 'paid')
       const invoice = await j(`${base}/api/pay/${token}/invoice`)
       assert.equal(invoice.status, 200)
       assert.equal(invoice.body.surcharge, 0)

@@ -130,7 +130,7 @@ export function PayHub() {
           {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
           <Link className="btn" to={`/jobs/${job.id}/tap-stripe`}>Tap to Pay</Link>
           <Link className="btn secondary" to={`/jobs/${job.id}/zelle-qr`}>Show Zelle QR</Link>
-          <Link className="btn secondary" to={`/jobs/${job.id}/zelle`}>Zelle received</Link>
+          <Link className="btn secondary" to={`/jobs/${job.id}/zelle`}>Customer sent Zelle</Link>
           <p className="small muted">{onSite ? 'Card payments mark the job paid when Stripe confirms them.' : PAYMENT_POLICY}</p>
         </section>
       )}
@@ -146,9 +146,9 @@ function PendingCard({ payment }: { payment: Payment }) {
   const save = useSave()
   return (
     <section className="card stack">
-      <strong>Zelle is waiting on the bank.</strong>
+      <strong>Waiting for the office to confirm the Zelle.</strong>
       <p>{money(payment.amount + payment.tip)} · {payment.reference}</p>
-      <p className="muted">The office confirms the deposit before this counts as paid.</p>
+      <p className="muted">The job stays unpaid until the office confirms the deposit.</p>
       {save.error && <p className="error">{save.error}</p>}
       <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'clear' }))}>
         Zelle was not sent — clear hold
@@ -605,7 +605,12 @@ export function LinkFlow() {
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
   const dnd = isDnd(job)
-  const preview = url ? buildPreviews(summary.balance, url, data.surchargePlan.disclosureVisible) : null
+  const preview = url ? buildPreviews(summary.balance, url, data.surchargePlan.disclosureVisible, {
+    customerName: customer.name,
+    jobId: job.id,
+    zelleTag: data.settings.zelleContact,
+    zelleName: data.settings.zelleName,
+  }) : null
 
   return (
     <div className="pad stack">
@@ -662,30 +667,39 @@ export function LinkFlow() {
 }
 
 export function ZelleFlow() {
-  usePage('Zelle received', true)
+  usePage('Zelle pending', true)
   const { job, summary, data } = useJob()
   const save = useSave()
   const navigate = useNavigate()
   const [amount, setAmount] = useState(String(summary?.balance ?? 0))
   if (!job || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (summary.state === 'pending') {
+    return (
+      <div className="pad stack" data-testid="zelle-waiting">
+        <h2>Waiting for the office to confirm the Zelle.</h2>
+        <p>The job stays unpaid until the office confirms the deposit.</p>
+        <Link className="btn secondary" to={`/jobs/${job.id}`}>Back to the job</Link>
+      </div>
+    )
+  }
   return (
     <form
       className="pad stack"
       onSubmit={(event) => {
         event.preventDefault()
-        void save.run(() => save.post(`/api/jobs/${job.id}/payments/zelle-received`, { amount: Number(amount) })).then((result) => {
+        void save.run(() => save.post(`/api/jobs/${job.id}/payments/zelle`, { amount: Number(amount) })).then((result) => {
           if (result) navigate(`/jobs/${job.id}`)
         })
       }}
     >
-      <h2>Zelle received</h2>
-      <p>Enter the amount that arrived.{data.surchargePlan.disclosureVisible ? ' No card surcharge.' : ''}</p>
+      <h2>Customer sent Zelle</h2>
+      <p>Mark the Zelle as pending. The office confirms the deposit before this job counts as paid.{data.surchargePlan.disclosureVisible ? ' No card surcharge.' : ''}</p>
       <label className="field">Amount
-        <input inputMode="decimal" data-testid="zelle-received-amount" value={amount} onChange={(event) => setAmount(event.target.value)} />
+        <input inputMode="decimal" data-testid="zelle-pending-amount" value={amount} onChange={(event) => setAmount(event.target.value)} />
       </label>
       {save.error && <p className="error">{save.error}</p>}
-      <button className="btn" type="submit" disabled={save.pending} data-testid="zelle-received">Confirm Zelle received</button>
+      <button className="btn" type="submit" disabled={save.pending} data-testid="zelle-pending">Mark Zelle pending</button>
     </form>
   )
 }

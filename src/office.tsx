@@ -405,7 +405,7 @@ export function OfficeMoney() {
       <p className="muted">{PAYMENT_POLICY}</p>
       <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
       <h2>Zelle waiting on the bank</h2>
-      <p className="muted">Only the owner confirms a Zelle deposit. The invoice is created after that confirmation.</p>
+      <p className="muted">Only the office confirms a Zelle deposit. The invoice is created after that confirmation.</p>
       {pending.length === 0 && <p className="muted">No Zelle payments are waiting.</p>}
       {pending.map((payment) => {
         const job = data.jobs.find((item) => item.id === payment.jobId)
@@ -415,7 +415,7 @@ export function OfficeMoney() {
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(payment.amount + payment.tip)}</span></div>
             <p className="muted">{payment.reference}</p>
             <div className="btn-row">
-              {session?.role === 'owner' && <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>}
+              {(session?.role === 'owner' || session?.role === 'office') && <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>}
               <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'clear' }))}>Not received</button>
             </div>
           </article>

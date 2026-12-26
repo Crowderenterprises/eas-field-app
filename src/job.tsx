@@ -185,7 +185,13 @@ export function JobDetail() {
             <Link className="btn" to={`/jobs/${job.id}/sign`} data-testid="get-signature-first">Get signature first</Link>
           </section>
         )}
-        {summary.balance > 0 && signed && (
+        {summary.state === 'pending' && (
+          <section className="card stack" data-testid="zelle-waiting">
+            <strong>Waiting for the office to confirm the Zelle.</strong>
+            <p>The job stays unpaid until the office confirms the deposit.</p>
+          </section>
+        )}
+        {summary.balance > 0 && signed && summary.state !== 'pending' && (
           <section className="stack" data-testid="job-pay-actions">
             <button
               className="btn tap-launch"
@@ -204,7 +210,7 @@ export function JobDetail() {
             {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
             <Link className="btn" to={`/jobs/${job.id}/tap-stripe`} data-testid="job-tap">Tap to Pay</Link>
             <Link className="btn secondary" to={`/jobs/${job.id}/zelle-qr`} data-testid="show-zelle-qr">Show Zelle QR</Link>
-            <Link className="btn secondary" to={`/jobs/${job.id}/zelle`} data-testid="zelle-received-link">Zelle received</Link>
+            <Link className="btn secondary" to={`/jobs/${job.id}/zelle`} data-testid="zelle-pending-link">Customer sent Zelle</Link>
           </section>
         )}
         {next === 'on_my_way' && <p className="small muted">On my way is a status only. No text is sent.</p>}

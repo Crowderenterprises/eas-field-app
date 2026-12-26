@@ -9,6 +9,7 @@ import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney, jobPrice } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
+import { payLinkSms } from '../shared/payLinkMessage.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
 import { terminalIosUrl } from '../shared/stripeApps.ts'
@@ -1251,6 +1252,7 @@ export class Store {
   }
 
   async receiveZelle(id: string, input: { amount?: number }) {
+    officeOnly()
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
@@ -1283,7 +1285,7 @@ export class Store {
       }
       const saved = pending ?? payment
       issueInvoice(data, saved)
-      audit(data, 'payment', `Tech confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id}.`)
+      audit(data, 'payment', `Office confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id}.`)
       data.activity.push({
         id: uid('act'),
         jobId: id,
@@ -1331,7 +1333,14 @@ export class Store {
             body: JSON.stringify({
               type: 'SMS',
               contactId,
-              message: `Express Air Solutions: pay ${balance.toFixed(2)} here ${url}. Questions? Call (470) 470-4078.`,
+              message: payLinkSms({
+                customerName: customer?.name ?? '',
+                amount: balance,
+                url,
+                jobId: job.id,
+                zelleTag: data.settings.zelleContact,
+                zelleName: data.settings.zelleName,
+              }),
               fromNumber: '+14704704078',
               toNumber: phone,
             }),
@@ -1353,8 +1362,7 @@ export class Store {
   }
 
   async resolvePayment(paymentId: string, action: 'confirm' | 'clear') {
-    if (action === 'confirm') ownerOnly()
-    else officeOnly()
+    if (action === 'confirm' || action === 'clear') officeOnly()
     return this.update(async (data) => {
       const payment = must(data.payments.find((entry) => entry.id === paymentId), 'Payment not found.')
       if (payment.status !== 'pending') throw new HttpError(400, 'That payment is not waiting on the bank.')
