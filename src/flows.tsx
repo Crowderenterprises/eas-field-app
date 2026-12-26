@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import QRCode from 'qrcode'
-import { surchargeForFunding, type CardFunding } from '../shared/billing.ts'
+import { SURCHARGE_DISCLOSURE, creditSurchargeAmount, effectiveSurchargePercent, surchargeConfirmText, surchargeForFunding, type CardFunding } from '../shared/billing.ts'
 import { BRAND, PAYMENT_POLICY, normalizeZelleSettings } from '../shared/brand.ts'
 import { formatWhen, METHOD_LABEL, money, round2 } from '../shared/format.ts'
 import { buildPreviews } from '../shared/preview.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { tapReference } from '../shared/tapPay.ts'
 import type { PayLink, Payment } from '../shared/types.ts'
 import { api, post } from './api.ts'
@@ -28,10 +29,12 @@ function useJob() {
 export function PayHub() {
   usePage('Payment', true)
   const { job, customer, summary, data } = useJob()
+  const [params] = useSearchParams()
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   const onSite = data.settings.collectOnSite
   const latest = [...data.payments].reverse().find((payment) => payment.jobId === job.id && payment.status === 'succeeded')
   const pending = data.payments.find((payment) => payment.jobId === job.id && payment.status === 'pending')
+  const tapMessage = params.get('tap')
   return (
     <div className="pad stack">
       <div className="between">
@@ -40,6 +43,8 @@ export function PayHub() {
       </div>
       <p className="money" style={{ fontSize: '2rem', fontWeight: 750 }}>{money(summary.balance)}</p>
       <p className="muted">Balance due. Tips are extra.</p>
+      <p className="small muted" data-testid="surcharge-disclosure">{SURCHARGE_DISCLOSURE}</p>
+      {tapMessage && <p className="error" data-testid="tap-return-message">{tapMessage}</p>}
       {!onSite && <div className="card"><strong>Office setting: invoice link first.</strong><p className="muted">On-site tools are still here.</p></div>}
       {data.invoices.filter((invoice) => invoice.jobId === job.id).map((invoice) => (
         <Link key={invoice.id} className="btn secondary" to={`/invoices/${invoice.id}`}>Open invoice</Link>
@@ -53,7 +58,8 @@ export function PayHub() {
           lines={job.lines}
           amount={latest.amount}
           tip={latest.tip}
-          surcharge={latest.surcharge}
+          surcharge={round2(latest.surcharge - (latest.surchargeRefunded ?? 0))}
+          surchargePercent={latest.surchargePercent}
           method={methodName(latest)}
           when={formatWhen(latest.createdAt)}
           reference={latest.reference}
@@ -76,9 +82,11 @@ function methodName(payment: Payment): string {
 }
 
 function PayChoices({ jobId, linkFirst = false }: { jobId: string; linkFirst?: boolean }) {
+  const { data } = useData()
+  const dashboard = data.settings.tapToPayProvider === 'stripe_dashboard'
   const stripeTap = (
-    <Link className="btn" to={`/jobs/${jobId}/tap-stripe`} data-testid="pay-tap-stripe">
-      Tap to Pay (Stripe app)
+    <Link className="btn tap-launch" to={`/jobs/${jobId}/tap-stripe`} data-testid="pay-tap-stripe">
+      Tap to Pay
     </Link>
   )
   const tap = (
@@ -99,7 +107,7 @@ function PayChoices({ jobId, linkFirst = false }: { jobId: string; linkFirst?: b
   return (
     <div className="stack">
       {linkFirst ? link : stripeTap}
-      <p className="small muted">{linkFirst ? 'Customer opens the link. Pay over time with Affirm or Klarna. Zelle stays available. Still a test page.' : 'Take the tap in the Stripe Dashboard app. This screen shows the amount and the job reference.'}</p>
+      <p className="small muted">{linkFirst ? 'Customer opens the link. Pay over time with Affirm or Klarna. Zelle stays available. Still a test page.' : dashboard ? 'Opens the Stripe Dashboard steps for this job.' : 'Opens Payment for Stripe. The job is marked paid only after Stripe confirms the charge.'}</p>
       {linkFirst ? stripeTap : link}
       {tap}
       <p className="small muted">Practice Tap to Pay stays on this phone. It does not use the Stripe app.</p>
@@ -126,13 +134,28 @@ function PendingCard({ payment }: { payment: Payment }) {
 
 const TIPS = [0, 10, 15, 20]
 
-export function TapStripeFlow() {
-  usePage('Tap to Pay', true)
+function DashboardTapSteps({ amount, reference }: { amount: number; reference: string }) {
+  return (
+    <section className="card stack">
+      <strong>In the Stripe Dashboard app</strong>
+      <ol className="plain">
+        <li>Open the Stripe Dashboard app on this phone, signed in to the same Stripe account.</li>
+        <li>Tap +, then Charge a card or send an invoice.</li>
+        <li>Enter {money(amount)}.</li>
+        <li>Add {reference} in the description or note.</li>
+        <li>Choose Tap to Pay, then have the customer tap their card or phone.</li>
+      </ol>
+      <p className="small muted">This app matches the payment when Stripe sends the webhook. Nothing is charged from this screen.</p>
+    </section>
+  )
+}
+
+function DashboardTapFlow() {
   const { job, customer, summary, data } = useJob()
   const [card, setCard] = useState<'debit' | 'credit'>('debit')
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
-  const percent = data.settings.cardSurchargePercent
-  const fee = surchargeForFunding(summary.balance, percent, 'credit')
+  const fee = creditSurchargeAmount(summary.balance, 'tap', data.surchargePlan)
+  const percent = effectiveSurchargePercent(summary.balance, fee)
   const debitAmount = summary.balance
   const creditAmount = round2(summary.balance + fee)
   const enter = card === 'credit' ? creditAmount : debitAmount
@@ -140,7 +163,8 @@ export function TapStripeFlow() {
   return (
     <div className="pad stack">
       <h2>{customer.name}</h2>
-      <p className="muted">Enter this total in the Stripe Dashboard app. Debit and prepaid cards use the balance. A credit card uses the balance plus the {percent}% fee.</p>
+      <p className="muted">Enter this total in the Stripe Dashboard app. Debit and prepaid cards use the balance. A credit card uses the balance plus the processing-cost surcharge, capped at 3%.</p>
+      <p className="small muted">{SURCHARGE_DISCLOSURE}</p>
       <div className="btn-row">
         <button className={card === 'debit' ? 'btn' : 'btn secondary'} type="button" onClick={() => setCard('debit')}>Debit or prepaid</button>
         <button className={card === 'credit' ? 'btn' : 'btn secondary'} type="button" onClick={() => setCard('credit')}>Credit card</button>
@@ -149,7 +173,8 @@ export function TapStripeFlow() {
         <p className="muted">Amount to enter</p>
         <p className="money" data-testid="tap-stripe-amount" style={{ fontSize: '2rem', fontWeight: 750 }}>{money(enter)}</p>
         <p>Debit or prepaid: <strong>{money(debitAmount)}</strong></p>
-        <p>Credit card, including the {percent}% fee: <strong>{money(creditAmount)}</strong></p>
+        <p>Credit card, including the surcharge: <strong>{money(creditAmount)}</strong></p>
+        {fee > 0 && <p data-testid="tap-surcharge-confirm">{surchargeConfirmText(fee, percent)}</p>}
         {fee <= 0 && <p className="muted">The card fee is off, so both amounts are the balance.</p>}
       </section>
       <section className="card stack">
@@ -157,18 +182,178 @@ export function TapStripeFlow() {
         <p data-testid="tap-stripe-ref" style={{ fontSize: '1.4rem', fontWeight: 750 }}>{reference}</p>
         <p className="muted">Put this in the Stripe app description or note so the payment can match this job.</p>
       </section>
-      <section className="card stack">
-        <strong>In the Stripe Dashboard app</strong>
-        <ol className="plain">
-          <li>Open the Stripe Dashboard app on this phone, signed in to the same Stripe account.</li>
-          <li>Tap +, then Charge a card or send an invoice.</li>
-          <li>Enter {money(enter)}.</li>
-          <li>Add {reference} in the description or note.</li>
-          <li>Choose Tap to Pay, then have the customer tap their card or phone.</li>
-        </ol>
-        <p className="small muted">Stripe does not publish a link that opens Tap to Pay, so these steps are the way in. This app matches the payment when Stripe sends the webhook. Nothing is charged from this screen.</p>
-      </section>
+      <DashboardTapSteps amount={enter} reference={reference} />
       <Link className="btn secondary" to={`/jobs/${job.id}/pay`}>Back to payment</Link>
+    </div>
+  )
+}
+
+function PaymentForStripeTap() {
+  const { job, customer, summary, data } = useJob()
+  const save = useSave()
+  const [step, setStep] = useState<'tip' | 'card' | 'open'>('tip')
+  const [tipPct, setTipPct] = useState(0)
+  const [cardChoice, setCardChoice] = useState<TapCardChoice | null>(null)
+  const [launchUrl, setLaunchUrl] = useState('')
+  const [showInstall, setShowInstall] = useState(false)
+  if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
+  const tip = round2(summary.balance * (tipPct / 100))
+  const choice = cardChoice ?? 'unknown'
+  const totals = tapLaunchTotals(summary.balance, tip, choice, data.surchargePlan)
+  const feePercent = effectiveSurchargePercent(summary.balance, totals.fee)
+  const reference = tapReference(job.id)
+
+  async function openApp() {
+    const started = await save.run(() => save.post<{ url: string }>(`/api/jobs/${job!.id}/tap/start`, { tip, cardChoice: choice }))
+    if (!started) return
+    setLaunchUrl(started.url)
+    setShowInstall(false)
+    setStep('open')
+    const link = document.createElement('a')
+    link.href = started.url
+    link.rel = 'noreferrer'
+    link.style.display = 'none'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => {
+      if (document.visibilityState === 'visible') setShowInstall(true)
+    }, 2000)
+  }
+
+  return (
+    <div className="pad stack">
+      <h2>{customer.name}</h2>
+      <p className="muted">Balance {money(summary.balance)}. Tips are extra and are not charged a fee.</p>
+      {step === 'tip' && (
+        <>
+          <p>Add a tip?</p>
+          <div className="chips">
+            {TIPS.map((pct) => (
+              <button key={pct} type="button" className={tipPct === pct ? 'chip selected' : 'chip'} data-testid={`tap-tip-${pct}`} onClick={() => setTipPct(pct)}>
+                {pct === 0 ? 'No tip' : `${pct}% tip`}
+              </button>
+            ))}
+          </div>
+          <p className="money" style={{ fontSize: '1.6rem', fontWeight: 750 }}>{money(round2(summary.balance + tip))}</p>
+          <button className="btn tap-launch" type="button" data-testid="tap-tip-continue" onClick={() => setStep('card')}>Continue</button>
+        </>
+      )}
+      {step === 'card' && (
+        <>
+          <h3>Credit or debit card?</h3>
+          <p className="muted">{SURCHARGE_DISCLOSURE}</p>
+          <p className="muted">A credit card adds the processing-cost surcharge, capped at 3%. Debit, prepaid, or skip uses the balance. If the card turns out to be debit or prepaid, the surcharge is refunded.</p>
+          <button className="btn" type="button" data-testid="tap-card-credit" onClick={() => { setCardChoice('credit'); setStep('open') }}>Credit card</button>
+          <button className="btn secondary" type="button" data-testid="tap-card-debit" onClick={() => { setCardChoice('debit'); setStep('open') }}>Debit card</button>
+          <button className="btn secondary" type="button" data-testid="tap-card-prepaid" onClick={() => { setCardChoice('prepaid'); setStep('open') }}>Prepaid card</button>
+          <button className="btn secondary" type="button" data-testid="tap-card-skip" onClick={() => { setCardChoice('unknown'); setStep('open') }}>Skip this choice</button>
+          <button className="btn ghost" type="button" onClick={() => setStep('tip')}>Back to tip</button>
+        </>
+      )}
+      {step === 'open' && cardChoice && (
+        <>
+          <section className="card stack">
+            <p className="muted">Amount to charge</p>
+            <p className="money" data-testid="tap-launch-amount" style={{ fontSize: '2rem', fontWeight: 750 }}>{money(totals.total)}</p>
+            <p>Job {money(summary.balance)}{totals.tip > 0 ? ` · tip ${money(totals.tip)}` : ''}{totals.fee > 0 ? ` · credit fee ${money(totals.fee)}` : ''}</p>
+            {totals.fee > 0 && <p data-testid="tap-surcharge-confirm">{surchargeConfirmText(totals.fee, feePercent)}</p>}
+            <p className="small muted">{reference}</p>
+          </section>
+          {save.error && <p className="error">{save.error}</p>}
+          <button className="btn tap-launch" type="button" data-testid="tap-open-app" disabled={save.pending} onClick={() => void openApp()}>
+            {save.pending ? 'Opening…' : 'Tap to Pay'}
+          </button>
+          <p className="small muted">Payment for Stripe opens with this amount. The job is marked paid only after this app checks the charge with Stripe.</p>
+          {showInstall && (
+            <section className="card stack" data-testid="tap-install">
+              <strong>Payment for Stripe did not open.</strong>
+              <p>Install the app, sign in with the Stripe account, then try Tap to Pay again.</p>
+              <a className="btn secondary" href={PAYMENT_APP_STORE} target="_blank" rel="noreferrer">App Store</a>
+              <a className="btn secondary" href={PAYMENT_PLAY_STORE} target="_blank" rel="noreferrer">Google Play</a>
+            </section>
+          )}
+          {launchUrl && <p className="tiny muted">If the app is installed and nothing happened, tap Tap to Pay again.</p>}
+          <details className="card">
+            <summary>Other ways</summary>
+            <div className="stack" style={{ marginTop: 12 }}>
+              <DashboardTapSteps amount={totals.total} reference={reference} />
+            </div>
+          </details>
+          <button className="btn ghost" type="button" onClick={() => setStep('card')}>Back to card choice</button>
+        </>
+      )}
+      <Link className="btn secondary" to={`/jobs/${job.id}/pay`}>Back to payment</Link>
+    </div>
+  )
+}
+
+export function TapStripeFlow() {
+  usePage('Tap to Pay', true)
+  const { data } = useJob()
+  if (data.settings.tapToPayProvider === 'stripe_dashboard') return <DashboardTapFlow />
+  return <PaymentForStripeTap />
+}
+
+export function TapReturnPage() {
+  const [params] = useSearchParams()
+  const [state, setState] = useState<'working' | 'success' | 'error'>('working')
+  const [message, setMessage] = useState('Checking this Tap to Pay with Stripe…')
+  const [jobId, setJobId] = useState(params.get('job') ?? '')
+  const started = useRef('')
+
+  useEffect(() => {
+    document.title = 'Tap to Pay'
+  }, [])
+
+  useEffect(() => {
+    const job = params.get('job') ?? ''
+    const nonce = params.get('nonce') ?? ''
+    const key = `${job}:${nonce}:${params.toString()}`
+    if (!job || !nonce || started.current === key) return
+    started.current = key
+    setJobId(job)
+    const body: Record<string, string> = { job, nonce }
+    params.forEach((value, name) => { body[name] = value })
+    post<{ status: string; jobId: string; paid?: boolean; message: string }>('/api/tap/return', body)
+      .then((result) => {
+        if (result.status === 'success' && result.paid) {
+          setState('success')
+          setMessage(result.message)
+          setJobId(result.jobId)
+          return
+        }
+        const next = result.message || 'Tap to Pay did not finish. Nothing was marked paid.'
+        window.location.replace(`/jobs/${result.jobId || job}/pay?tap=${encodeURIComponent(next)}`)
+      })
+      .catch((err: Error) => {
+        setState('error')
+        setMessage(err.message)
+      })
+  }, [params])
+
+  if (state === 'success') {
+    return (
+      <div className="welcome">
+        <div className="welcome-inner stack" data-testid="tap-return-success">
+          <Logo />
+          <h1>Paid</h1>
+          <p>{message}</p>
+          <p className="muted">The invoice was finalized on the job. Nothing was texted or emailed.</p>
+          <Link className="btn tap-launch" to={`/jobs/${jobId}`}>Back to the job</Link>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="welcome">
+      <div className="welcome-inner stack">
+        <Logo />
+        <h1>{state === 'working' ? 'Checking payment' : 'Tap to Pay'}</h1>
+        <p className={state === 'error' ? 'error' : 'muted'}>{message}</p>
+        {jobId && <Link className="btn secondary" to={`/jobs/${jobId}/pay`}>Back to payment</Link>}
+      </div>
     </div>
   )
 }
@@ -186,7 +371,7 @@ export function TapFlow() {
   const [funding, setFunding] = useState<CardFunding | null>(null)
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   const tip = customTip !== '' ? round2(Number(customTip) || 0) : round2(amount * (tipPct / 100))
-  const surcharge = funding ? surchargeForFunding(amount, data.settings.cardSurchargePercent, funding) : 0
+  const surcharge = funding ? surchargeForFunding(amount, funding, 'tap', data.surchargePlan) : 0
   const total = round2(amount + surcharge + tip)
 
   async function collect(outcome: 'succeeded' | 'declined') {
@@ -228,7 +413,7 @@ export function TapFlow() {
             <button type="button" className={funding === 'debit' ? 'chip selected' : 'chip'} onClick={() => setFunding('debit')}>Debit card</button>
             <button type="button" className={funding === 'prepaid' ? 'chip selected' : 'chip'} onClick={() => setFunding('prepaid')}>Prepaid card</button>
           </div>
-          {funding === 'credit' && surcharge > 0 && <p className="muted">Credit card fee {money(surcharge)}. Tips are not surcharged. Debit and prepaid cards have no fee.</p>}
+          {funding === 'credit' && surcharge > 0 && <p data-testid="tap-surcharge-confirm">{surchargeConfirmText(surcharge, effectiveSurchargePercent(amount, surcharge))}</p>}
           {funding && funding !== 'credit' && <p className="muted">No card fee on a debit or prepaid card.</p>}
           <p className="money" style={{ fontSize: '2rem', fontWeight: 750 }}>{money(total)}</p>
           <button className="btn" type="button" data-testid="tap-continue" disabled={!funding} onClick={() => setStep('tap')}>Continue</button>
@@ -257,7 +442,7 @@ export function TapFlow() {
       {step === 'done' && receipt && (
         <>
           <h2>Tap accepted</h2>
-          <Receipt name={customer.name} lines={job.lines} amount={receipt.amount} tip={receipt.tip} surcharge={receipt.surcharge} method="Tap to Pay (TEST)" when={formatWhen(receipt.createdAt)} reference={receipt.reference} last4={receipt.last4} />
+          <Receipt name={customer.name} lines={job.lines} amount={receipt.amount} tip={receipt.tip} surcharge={round2(receipt.surcharge - (receipt.surchargeRefunded ?? 0))} surchargePercent={receipt.surchargePercent} method="Tap to Pay (TEST)" when={formatWhen(receipt.createdAt)} reference={receipt.reference} last4={receipt.last4} />
           <button className="btn" type="button" onClick={() => navigate(`/jobs/${job.id}`)}>Done</button>
         </>
       )}
@@ -307,6 +492,7 @@ export function LinkFlow() {
       <p className="tiny">Payment link · Pay over time with Affirm or Klarna. Zelle stays available.</p>
       {summary.balance >= (data.settings.payOverTimeMinimum ?? 500) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
       <p className="small muted">The customer opens this link. This app does not text or email them.</p>
+      <p className="small muted" data-testid="surcharge-disclosure">{SURCHARGE_DISCLOSURE}</p>
       {loadError && <p className="error">{loadError}</p>}
       {qr && <img className="qr" src={qr} alt="QR code for the test pay page" />}
       <p className="small" style={{ wordBreak: 'break-all' }}>{url}</p>
@@ -427,6 +613,8 @@ type PayView = {
   signed?: boolean
   signatureName?: string
   surchargePercent?: number
+  surchargeEnabled?: boolean
+  creditSurcharge?: number
   payOverTime?: boolean
   invoiceId?: string | null
   stripe?: { mode: 'local' | 'stripe_test'; liveCharges: false; publishableKey?: string }
@@ -515,7 +703,7 @@ export function PayPage() {
   function cardTotals(nextFunding: CardFunding | 'non_card') {
     if (!view) return { surcharge: 0, tip: 0, total: 0 }
     const tip = tipAmount()
-    const surcharge = surchargeForFunding(view.balance, view.surchargePercent ?? 0, nextFunding)
+    const surcharge = nextFunding === 'credit' ? (view.creditSurcharge ?? 0) : 0
     return { surcharge, tip, total: round2(view.balance + surcharge + tip) }
   }
 
@@ -570,6 +758,7 @@ export function PayPage() {
         <p className="tiny" style={{ marginTop: 10 }}>Test payment page</p>
         <h1 style={{ color: 'white', marginTop: 6 }}>{view.business}</h1>
         <p className="contact-line">{view.legalName}<br />{view.phone}<br />{view.email}</p>
+        <p className="small" data-testid="surcharge-disclosure" style={{ marginTop: 10 }}>{SURCHARGE_DISCLOSURE}</p>
       </header>
       <div className="pad stack" style={{ maxWidth: 520, margin: '0 auto' }}>
         <div className="card stack">
@@ -647,7 +836,7 @@ export function PayPage() {
                 )}
                 <div className="between"><span>Job amount</span><span className="money">{money(view.balance)}</span></div>
                 {totals.surcharge > 0 && (
-                  <div className="between" data-testid="card-surcharge"><span>Credit card fee ({view.surchargePercent ?? 0}%)</span><span className="money">{money(totals.surcharge)}</span></div>
+                  <div className="between" data-testid="card-surcharge"><span>{surchargeConfirmText(totals.surcharge, view.surchargePercent ?? 0)}</span><span className="money">{money(totals.surcharge)}</span></div>
                 )}
                 <div className="between"><span>Tip</span><span className="money">{money(totals.tip)}</span></div>
                 <div className="between"><strong>Total to pay</strong><strong className="money">{money(totals.total)}</strong></div>
@@ -666,7 +855,7 @@ export function PayPage() {
                   <section className="card stack">
                     <div className="between"><span>Job amount</span><span className="money">{money(view.balance)}</span></div>
                     {totals.surcharge > 0 && (
-                      <div className="between" data-testid="card-surcharge"><span>Credit card fee ({view.surchargePercent ?? 0}%)</span><span className="money">{money(totals.surcharge)}</span></div>
+                      <div className="between" data-testid="card-surcharge"><span>{surchargeConfirmText(totals.surcharge, view.surchargePercent ?? 0)}</span><span className="money">{money(totals.surcharge)}</span></div>
                     )}
                     <div className="between"><span>Tip</span><span className="money">{money(totals.tip)}</span></div>
                     <div className="between"><strong>Total to pay</strong><strong className="money">{money(totals.total)}</strong></div>

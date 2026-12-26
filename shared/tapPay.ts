@@ -1,4 +1,4 @@
-import { cardSurchargeAmount } from './billing.ts'
+import { creditSurchargeAmount, surchargePlanFromEnv, type SurchargePlan } from './billing.ts'
 import { round2 } from './format.ts'
 
 export function tapReference(jobId: string): string {
@@ -16,14 +16,25 @@ export function jobIdForTapReference(jobIds: string[], reference: string): strin
   return jobIds.find((id) => tapReference(id).toLowerCase() === `eas-${shortId}` || id.toLowerCase() === shortId || id.toLowerCase() === `job_${shortId}`) ?? null
 }
 
-export function tapAmountMatches(balance: number, charged: number, percent: number): boolean {
+export function tapCreditFee(balance: number, plan: SurchargePlan = surchargePlanFromEnv()): number {
+  return creditSurchargeAmount(balance, 'tap', plan)
+}
+
+export function tapAmountMatches(balance: number, charged: number, plan: SurchargePlan = surchargePlanFromEnv()): boolean {
   if (Math.abs(charged - balance) < 0.001) return true
-  const fee = cardSurchargeAmount(balance, percent)
+  const fee = tapCreditFee(balance, plan)
   return fee > 0 && Math.abs(charged - round2(balance + fee)) < 0.001
 }
 
-export function tapChargeSplit(balance: number, charged: number, percent: number): { amount: number; surcharge: number; tip: number } {
-  const fee = cardSurchargeAmount(balance, percent)
+export function tapChargeSplit(balance: number, charged: number, feeCents?: number, tipCents?: number, plan: SurchargePlan = surchargePlanFromEnv()): { amount: number; surcharge: number; tip: number } {
+  if (feeCents != null && tipCents != null && Number.isFinite(feeCents) && Number.isFinite(tipCents)) {
+    const fee = round2(feeCents / 100)
+    const tip = round2(tipCents / 100)
+    if (Math.abs(charged - round2(balance + fee + tip)) < 0.001) {
+      return { amount: balance, surcharge: fee, tip }
+    }
+  }
+  const fee = tapCreditFee(balance, plan)
   if (fee > 0 && Math.abs(charged - round2(balance + fee)) < 0.001) {
     return { amount: balance, surcharge: fee, tip: 0 }
   }

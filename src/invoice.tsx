@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
+import { surchargeReceiptLabel } from '../shared/billing.ts'
 import { money } from '../shared/format.ts'
 import { api } from './api.ts'
 import { Logo, usePage } from './ui.tsx'
@@ -47,7 +48,7 @@ export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
       ))}
       <div className="between"><span>Job amount</span><span className="money">{money(invoice.balance)}</span></div>
       {invoice.surcharge > 0 && (
-        <div className="between"><span>Card surcharge ({invoice.surchargePercent}%)</span><span className="money">{money(invoice.surcharge)}</span></div>
+        <div className="between"><span>{surchargeReceiptLabel(invoice.surchargePercent, invoice.surcharge)}</span></div>
       )}
       <div className="between"><span>Tip</span><span className="money">{money(invoice.tip)}</span></div>
       <div className="between"><strong>Total</strong><strong className="money">{money(invoice.total)}</strong></div>

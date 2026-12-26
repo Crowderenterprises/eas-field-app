@@ -1,3 +1,4 @@
+import { SURCHARGE_DISCLOSURE } from './billing.ts'
 import { BRAND } from './brand.ts'
 import { money } from './format.ts'
 
@@ -7,12 +8,13 @@ export function buildPreviews(amount: number, url: string): {
   emailSubject: string
   emailBody: string
 } {
-  const sms = `${BRAND.name}: Your balance is ${money(amount)}. TEST link, nothing is charged yet:\n${url}\nQuestions: ${BRAND.phone}\n${BRAND.email}`
+  const sms = `${BRAND.name}: Your balance is ${money(amount)}. TEST link, nothing is charged yet:\n${url}\n${SURCHARGE_DISCLOSURE}\nQuestions: ${BRAND.phone}\n${BRAND.email}`
   const emailBody = [
     'Hello,',
     '',
     `Your ${BRAND.name} balance is ${money(amount)}.`,
     'This is a TEST payment page. No live charge is made in this demo.',
+    SURCHARGE_DISCLOSURE,
     url,
     '',
     BRAND.legalName,

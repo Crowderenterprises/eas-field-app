@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { SurchargePlan } from '../shared/billing.ts'
 import type { StoreData } from '../shared/types.ts'
 import { api, patch, post } from './api.ts'
 import { useSession } from './session.tsx'
 
-export type Bootstrap = StoreData & { today: string; now: string }
+export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan }
 
 type DataValue = {
   data: Bootstrap | null

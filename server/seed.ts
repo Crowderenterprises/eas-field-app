@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { surchargePercentFromEnv } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE } from '../shared/brand.ts'
 import { addDays, timestampNY, weekRange } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
@@ -413,8 +412,9 @@ export function createSeed(today: string): StoreData {
       zelleMemo: ZELLE.memo,
       reviewUrl: REVIEW_URL,
       misterBrushSplit: 0.5,
-      cardSurchargePercent: surchargePercentFromEnv(),
+      cardSurchargePercent: 0,
       payOverTimeMinimum: 500,
+      tapToPayProvider: 'payment_for_stripe',
     },
     techs: [
       sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', '30309', '30305', '30080']),
@@ -519,6 +519,8 @@ export function createSeed(today: string): StoreData {
     crmLinks: [],
     processedWebhooks: [],
     processedStripeIds: [],
+    tapAttempts: [],
+    surchargeRefunds: [],
     unmatchedPayments: [
       {
         id: 'unmatched_sample',

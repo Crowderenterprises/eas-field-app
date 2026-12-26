@@ -156,6 +156,7 @@ a { color: var(--teal); }
   gap: 8px;
 }
 .btn:disabled { opacity: 0.55; }
+.btn.tap-launch { min-height: 64px; font-size: 1.15rem; }
 .btn.secondary { background: var(--card); color: var(--navy); border: 1.5px solid var(--line); }
 .btn.ghost { background: transparent; color: var(--navy); width: auto; min-height: 44px; }
 .btn.danger { background: var(--card); color: var(--bad); border: 1.5px solid var(--danger-line); }
