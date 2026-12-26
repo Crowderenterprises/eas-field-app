@@ -2,9 +2,11 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { addDays, formatDay, formatTime, money, weekdayShort, weekRange } from '../shared/format.ts'
+import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
 import { dashboard, jobMoney, jobPrice, openShift, settlementReport, techStatement } from '../shared/selectors.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
+import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { PayChip, StatusChip, usePage } from './ui.tsx'
@@ -170,7 +172,7 @@ function DispatchCard({ job, onAssign }: { job: Job; onAssign: (jobId: string, t
   )
 }
 
-type LineDraft = { id?: string; catalogId: string | null; name: string; price: number }
+type LineDraft = { id?: string; catalogId: string | null; name: string; price: number; partsMaterials: boolean }
 
 export function JobForm() {
   usePage('Job')
@@ -185,11 +187,12 @@ export function JobForm() {
   const [start, setStart] = useState(job?.start ?? '09:00')
   const [end, setEnd] = useState(job?.end ?? '11:00')
   const [techId, setTechId] = useState(job?.techId ?? '')
+  const [techTouched, setTechTouched] = useState(Boolean(job))
   const [source, setSource] = useState<JobSource>(job?.source ?? 'direct')
   const [status, setStatus] = useState<JobStatus>(job?.status ?? 'scheduled')
   const [customerNotes, setCustomerNotes] = useState(job?.customerNotes ?? '')
   const [officeNotes, setOfficeNotes] = useState(job?.officeNotes ?? '')
-  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price })) ?? [])
+  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, partsMaterials: line.partsMaterials })) ?? [])
   const [fresh, setFresh] = useState({ name: '', phone: '(404) 555-0100', line1: '', city: 'Atlanta', zip: '30303', area: 'Midtown' })
 
   useEffect(() => {
@@ -199,12 +202,22 @@ export function JobForm() {
     setStart(job.start)
     setEnd(job.end)
     setTechId(job.techId ?? '')
+    setTechTouched(true)
     setSource(job.source)
     setStatus(job.status)
     setCustomerNotes(job.customerNotes)
     setOfficeNotes(job.officeNotes)
-    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price })))
+    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, partsMaterials: line.partsMaterials })))
   }, [job?.id])
+
+  const selectedCustomer = data.customers.find((customer) => customer.id === customerId)
+  const zip = customerId === 'new' ? fresh.zip : selectedCustomer?.zip ?? ''
+  const suggestedTechId = techIdForZip(data.techs, zip)
+  const suggestedName = data.techs.find((tech) => tech.id === suggestedTechId)?.name
+  useEffect(() => {
+    if (job || techTouched) return
+    setTechId(suggestedTechId ?? '')
+  }, [job, techTouched, suggestedTechId])
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
@@ -265,11 +278,12 @@ export function JobForm() {
         ))}
       </div>
       <label className="field">Technician
-        <select value={techId} onChange={(event) => setTechId(event.target.value)}>
+        <select value={techId} onChange={(event) => { setTechTouched(true); setTechId(event.target.value) }}>
           <option value="">Unassigned</option>
           {data.techs.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
         </select>
       </label>
+      {!job && suggestedName && <p className="small muted">Suggested from ZIP {zip}: {suggestedName}. The office can pick someone else.</p>}
       <label className="field">Source
         <select value={source} onChange={(event) => setSource(event.target.value as JobSource)}>
           <option value="direct">Express Air</option>
@@ -288,8 +302,12 @@ export function JobForm() {
         <h2>Services</h2>
         {lines.map((line, index) => (
           <div className="between" key={`${line.name}-${index}`}>
-            <span>{line.name}</span>
+            <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
             <input style={{ maxWidth: 120 }} inputMode="decimal" value={line.price} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, price: Number(event.target.value) } : item))} />
+            <label className="row">
+              <input type="checkbox" checked={line.partsMaterials} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, partsMaterials: event.target.checked } : item))} />
+              <span>Parts / materials</span>
+            </label>
             <button className="btn ghost" type="button" onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
           </div>
         ))}
@@ -298,11 +316,11 @@ export function JobForm() {
           onChange={(event) => {
             const item = data.catalog.find((entry) => entry.id === event.target.value)
             if (!item) return
-            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price }])
+            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price, partsMaterials: isMaterialsCategory(item.category) }])
           }}
         >
           <option value="">Add from catalog</option>
-          {data.catalog.map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
+          {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
         </select>
       </div>
       <label className="field">Visit note<textarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
@@ -338,7 +356,7 @@ export function TeamPage() {
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Team</h1>
-      <p className="muted">Commission is a percent of Express Air’s share. Mister Brush’s half comes off first.</p>
+      <p className="muted">Pay methods are set on Admin, separately for each technician. Mister Brush’s half comes off first.</p>
       {data.techs.map((tech) => {
         const shift = openShift(data, tech.id)
         const statement = techStatement(data, tech.id)
@@ -374,6 +392,7 @@ export function TeamPage() {
 export function OfficeMoney() {
   usePage('Money')
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const pending = data.payments.filter((payment) => payment.status === 'pending')
   const openJobs = data.jobs.filter((job) => {
@@ -384,8 +403,9 @@ export function OfficeMoney() {
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Money</h1>
       <p className="muted">{PAYMENT_POLICY}</p>
+      <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
       <h2>Zelle waiting on the bank</h2>
-      <p className="muted">Only the office confirms a Zelle deposit. The invoice is created after that confirmation.</p>
+      <p className="muted">Only the owner confirms a Zelle deposit. The invoice is created after that confirmation.</p>
       {pending.length === 0 && <p className="muted">No Zelle payments are waiting.</p>}
       {pending.map((payment) => {
         const job = data.jobs.find((item) => item.id === payment.jobId)
@@ -395,7 +415,7 @@ export function OfficeMoney() {
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(payment.amount + payment.tip)}</span></div>
             <p className="muted">{payment.reference}</p>
             <div className="btn-row">
-              <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>
+              {session?.role === 'owner' && <button className="btn" type="button" data-testid="confirm-zelle" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'confirm' }))}>Confirm Zelle received</button>}
               <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'clear' }))}>Not received</button>
             </div>
           </article>
@@ -410,6 +430,66 @@ export function OfficeMoney() {
         </Link>
       ))}
       <Link className="btn secondary" to="/office/settlement">Sunday settlement</Link>
+      {save.error && <p className="error">{save.error}</p>}
+    </div>
+  )
+}
+
+export function UnmatchedPage() {
+  usePage('Unmatched payments')
+  const { data, reload } = useData()
+  const save = useSave()
+  const unmatched = data.unmatchedPayments ?? []
+  const openJobs = data.jobs.filter((job) => jobMoney(data, job).balance > 0)
+  const [jobByPayment, setJobByPayment] = useState<Record<string, string>>({})
+  const [fallbackJob, setFallbackJob] = useState(openJobs[0]?.id ?? '')
+  const [stripePaymentId, setStripePaymentId] = useState('')
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>Unmatched payments</h1>
+      <p className="muted">Tap to Pay from the Stripe app lands here when the job reference is missing and the amount does not match exactly one open job.</p>
+      {unmatched.length === 0 && <p className="muted">No unmatched payments.</p>}
+      {unmatched.map((row) => (
+        <article key={row.id} className="card stack" data-testid="unmatched-row">
+          <div className="between"><strong>{money(row.amount)}</strong><span className="muted">{row.stripePaymentId}</span></div>
+          <p>{row.description || 'No description'}</p>
+          <p className="muted">{row.reason}</p>
+          {row.reference && <p className="muted">Reference {row.reference}</p>}
+          <label className="field">Attach to job
+            <select value={jobByPayment[row.id] ?? ''} onChange={(event) => setJobByPayment({ ...jobByPayment, [row.id]: event.target.value })}>
+              <option value="">Pick a job</option>
+              {openJobs.map((job) => {
+                const customer = data.customers.find((item) => item.id === job.customerId)
+                return <option key={job.id} value={job.id}>{customer?.name ?? job.id} · {money(jobMoney(data, job).balance)}</option>
+              })}
+            </select>
+          </label>
+          <button className="btn" type="button" disabled={save.pending || !jobByPayment[row.id]} onClick={() => save.run(async () => {
+            await save.post(`/api/unmatched/${row.id}/attach`, { jobId: jobByPayment[row.id] })
+            await reload()
+          })}>Attach to job</button>
+        </article>
+      ))}
+      <section className="card stack">
+        <h2>Mark a job paid by Tap to Pay</h2>
+        <p className="muted">Use this when the webhook did not match and you have the Stripe payment id.</p>
+        <label className="field">Job
+          <select value={fallbackJob} onChange={(event) => setFallbackJob(event.target.value)}>
+            {openJobs.map((job) => {
+              const customer = data.customers.find((item) => item.id === job.customerId)
+              return <option key={job.id} value={job.id}>{customer?.name ?? job.id} · {money(jobMoney(data, job).balance)}</option>
+            })}
+          </select>
+        </label>
+        <label className="field">Stripe payment id
+          <input value={stripePaymentId} onChange={(event) => setStripePaymentId(event.target.value)} placeholder="pi_…" />
+        </label>
+        <button className="btn" type="button" disabled={save.pending || !fallbackJob || !stripePaymentId} onClick={() => save.run(async () => {
+          await save.post(`/api/jobs/${fallbackJob}/payments/tap-office`, { stripePaymentId })
+          setStripePaymentId('')
+          await reload()
+        })}>Mark paid</button>
+      </section>
       {save.error && <p className="error">{save.error}</p>}
     </div>
   )
@@ -481,6 +561,7 @@ export function CatalogScreen() {
 export function SettingsPage() {
   usePage('Settings')
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const [settings, setSettings] = useState(data.settings)
   const [confirm, setConfirm] = useState(false)
@@ -515,7 +596,11 @@ export function SettingsPage() {
         <label className="field">Card surcharge percent
           <input inputMode="decimal" value={settings.cardSurchargePercent} onChange={(event) => setSettings({ ...settings, cardSurchargePercent: Number(event.target.value) })} />
         </label>
-        <p className="small muted">Shown before a card, Apple Pay, or Google Pay payment. Zelle has no surcharge. Tips are not surcharged. Set 0 to turn it off.</p>
+        <p className="small muted">Credit cards only, 3% maximum. Shown before the customer confirms. Debit, prepaid, bank, and pay-over-time methods have no fee. Zelle has no fee. Tips are not charged a fee. Set 0 to turn it off.</p>
+        <label className="field">Pay over time from
+          <input inputMode="decimal" value={settings.payOverTimeMinimum} onChange={(event) => setSettings({ ...settings, payOverTimeMinimum: Number(event.target.value) })} />
+        </label>
+        <p className="small muted">Estimates and pay links at or over this amount show “Pay over time available.” The default is $500.</p>
         <label className="field">Mister Brush split (0.5 is 50%)
           <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />
         </label>
@@ -527,10 +612,16 @@ export function SettingsPage() {
       </form>
       <section className="card stack">
         <h2>Not connected</h2>
-        <p><strong>HighLevel CRM.</strong> Contacts, invoices, and payment links can be pushed later. Nothing is sent now.</p>
+        <p><strong>HighLevel CRM.</strong> Two-way sync is built and stays off. Nothing is sent, and no customer message is sent.</p>
         <p><strong>Google Calendar.</strong> Jobs stay in this app until a calendar adapter is turned on.</p>
-        <p><strong>Stripe.</strong> Tap to Pay is a practice flow. A later native app can use Stripe Terminal. Pay links can later be real HighLevel invoice links.</p>
+        <p><strong>Stripe.</strong> Techs take Tap to Pay in the Stripe Dashboard mobile app. This app matches that payment to the job. The practice tap is still on the phone.</p>
+        <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
         <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
+        <Link className="btn secondary" to="/office/crm">CRM dry-run</Link>
+        <Link className="btn secondary" to="/office/calendar">Calendar dry-run</Link>
+        <Link className="btn secondary" to="/office/users">Logins</Link>
+        {session?.role === 'owner' && <Link className="btn secondary" to="/office/audit">Audit log</Link>}
+        {session?.role === 'owner' && <Link className="btn secondary" to="/office/export">Export CSV</Link>}
       </section>
       <section className="card stack">
         <h2>Appearance</h2>
@@ -555,6 +646,7 @@ export function SettingsPage() {
         <Link to="/office/team">Team</Link>
         <Link to="/office/settlement">Sunday settlement</Link>
         <Link to="/office/catalog">Service catalog</Link>
+        <Link to="/office/admin">Admin</Link>
         <Link to="/office/jobs/new">New job</Link>
       </nav>
     </div>

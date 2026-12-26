@@ -9,7 +9,9 @@ export const BRAND = {
   owner: 'Mr. Crowder',
 } as const
 
-export const PAYMENT_POLICY = 'Card, Apple Pay, Google Pay, and Zelle only. No cash, checks, or Cash App.'
+export const PAYMENT_POLICY = 'Pay over time with Affirm or Klarna. Zelle stays available. Checks are not accepted.'
+
+export const REVIEW_URL = 'https://g.page/r/CT6yCU38fsPUEAI/review'
 
 export const ZELLE = {
   name: 'CROWDER AIR SOLUTIONS LLC',

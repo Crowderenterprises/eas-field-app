@@ -1,14 +1,34 @@
-export type Role = 'owner' | 'technician'
+export type Role = 'owner' | 'office' | 'technician'
 
 export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
 
 export type JobSource = 'direct' | 'mister_brush'
 
-export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle'
+export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
 
 export type PayStatus = 'pending' | 'succeeded' | 'failed'
 
 export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid'
+
+export type TipSplit = 'tech' | 'house' | 'split'
+
+export type PayMode = 'percent' | 'percent_after_materials' | 'flat'
+
+export type ServiceArea = {
+  id: string
+  kind: 'zip' | 'name'
+  value: string
+}
+
+export type PayTerms = {
+  mode: PayMode
+  commissionRate: number
+  flatByItem: Record<string, number>
+  tipsEnabled: boolean
+  tipSplit: TipSplit
+  tipTechShare: number
+  effectiveDate: string
+}
 
 export type Tech = {
   id: string
@@ -17,6 +37,12 @@ export type Tech = {
   commissionRate: number
   color: string
   active: boolean
+  payMode: PayMode
+  flatByItem: Record<string, number>
+  tipsEnabled: boolean
+  tipSplit: TipSplit
+  tipTechShare: number
+  areas: ServiceArea[]
 }
 
 export type Customer = {
@@ -42,6 +68,9 @@ export type CatalogItem = {
   price: number
   checklist: string[]
   active: boolean
+  unit: string
+  sortOrder: number
+  sample: boolean
 }
 
 export type ChecklistItem = { id: string; label: string; done: boolean }
@@ -51,6 +80,11 @@ export type JobLine = {
   catalogId: string | null
   name: string
   price: number
+  quantity: number
+  unit: string
+  standardPrice: number | null
+  changedFromStandard: boolean
+  partsMaterials: boolean
   checklist: ChecklistItem[]
 }
 
@@ -70,6 +104,10 @@ export type Job = {
   paySignName: string
   paySignDataUrl: string
   paySignedAt: string | null
+  recordedByName: string
+  recordedByUserId: string | null
+  updatedAt: string
+  payTerms: PayTerms | null
 }
 
 export type Payment = {
@@ -86,6 +124,8 @@ export type Payment = {
   last4: string
   createdAt: string
   confirmedAt: string | null
+  recordedByName: string
+  recordedByUserId: string | null
 }
 
 export type PayLink = {
@@ -167,6 +207,8 @@ export type Photo = {
   label: string
   dataUrl: string
   createdAt: string
+  recordedByName: string
+  recordedByUserId: string | null
 }
 
 export type Settings = {
@@ -177,6 +219,7 @@ export type Settings = {
   reviewUrl: string
   misterBrushSplit: number
   cardSurchargePercent: number
+  payOverTimeMinimum: number
 }
 
 export type Invoice = {
@@ -199,6 +242,8 @@ export type Invoice = {
   delivery: 'would_send' | 'suppressed'
   preview: string
   createdAt: string
+  recordedByName: string
+  recordedByUserId: string | null
 }
 
 export type CrmKind = 'job_completed' | 'payment_recorded' | 'note_added' | 'estimate_signed'
@@ -224,6 +269,7 @@ export type AppUser = {
   passwordHash: string
   passwordSalt: string
   active: boolean
+  nameConfirmed?: boolean
 }
 
 export type AuthSession = {
@@ -232,6 +278,87 @@ export type AuthSession = {
   tokenHash: string
   createdAt: string
   expiresAt: string
+}
+
+export type AuditEntry = {
+  id: string
+  at: string
+  actor: string
+  role: string
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync'
+  detail: string
+  userId: string | null
+}
+
+export type CalendarDryRun = {
+  id: string
+  jobId: string
+  action: 'create' | 'update'
+  title: string
+  date: string
+  start: string
+  end: string
+  mode: 'dry_run' | 'sent'
+  createdAt: string
+}
+
+export type GoogleAllowEntry = {
+  id: string
+  email: string
+  role: Role
+  techId: string | null
+  name: string
+  active: boolean
+}
+
+export type UnmatchedPayment = {
+  id: string
+  stripePaymentId: string
+  chargeId: string
+  amount: number
+  description: string
+  reference: string
+  funding: string
+  last4: string
+  brand: string
+  createdAt: string
+  reason: string
+}
+
+export type PayRuleChange = {
+  id: string
+  techId: string
+  at: string
+  effectiveDate: string
+  actor: string
+  actorUserId: string | null
+  detail: string
+}
+
+export type ZipMove = {
+  id: string
+  zip: string
+  fromTechId: string | null
+  toTechId: string
+  at: string
+  actor: string
+  actorUserId: string | null
+}
+
+export type CrmLink = {
+  kind: 'contact' | 'opportunity' | 'appointment' | 'note' | 'invoice' | 'product' | 'payment' | 'media'
+  localId: string
+  remoteId: string
+  updatedAt: string
+}
+
+export type SyncPlanRow = {
+  id: string
+  direction: 'out' | 'in'
+  kind: string
+  summary: string
+  wouldSend: false
+  createdAt: string
 }
 
 export type StoreData = {
@@ -253,8 +380,18 @@ export type StoreData = {
   photos: Photo[]
   invoices: Invoice[]
   crmOutbox: CrmEvent[]
+  auditLog: AuditEntry[]
+  calendarOutbox: CalendarDryRun[]
   users: AppUser[]
   sessions: AuthSession[]
+  googleAllowlist: GoogleAllowEntry[]
+  payRuleLog: PayRuleChange[]
+  zipMoves: ZipMove[]
+  crmLinks: CrmLink[]
+  processedWebhooks: string[]
+  processedStripeIds: string[]
+  unmatchedPayments: UnmatchedPayment[]
+  syncPlan: SyncPlanRow[]
 }
 
 export type JobMoney = {

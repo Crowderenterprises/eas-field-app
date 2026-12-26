@@ -44,6 +44,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
   test('surcharge math leaves tips and zelle alone and can be zero', () => {
     assert.equal(surchargePercentFromEnv({}), 3)
     assert.equal(surchargePercentFromEnv({ CARD_SURCHARGE_PERCENT: '0' }), 0)
+    assert.equal(surchargePercentFromEnv({ CARD_SURCHARGE_PERCENT: '5' }), 3)
     assert.equal(cardSurchargeAmount(179, 3), 5.37)
     assert.equal(cardSurchargeAmount(179, 0), 0)
     assert.equal(cardSurchargeAmount(100, 3), 3)
@@ -57,7 +58,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const unsigned = await j(`${base}/api/pay/demo-ivy`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 10, last4: '4242' }),
+        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 10, last4: '4242', funding: 'credit' }),
       })
       assert.equal(unsigned.status, 400)
       assert.match(String(unsigned.body.error), /Sign/)
@@ -74,7 +75,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const paid = await j(`${base}/api/pay/demo-ivy`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 10, last4: '4242' }),
+        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 10, last4: '4242', funding: 'credit' }),
       })
       assert.equal(paid.status, 200)
       assert.equal((paid.body.view as { state: string; balance: number }).state, 'paid')
@@ -126,7 +127,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const paid = await j(`${base}/api/pay/demo-ivy`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'apple_pay', outcome: 'succeeded', tip: 0 }),
+        body: JSON.stringify({ method: 'apple_pay', outcome: 'succeeded', tip: 0, funding: 'credit' }),
       })
       assert.equal(paid.status, 200)
       const invoice = await j(`${base}/api/pay/demo-ivy/invoice`)
@@ -193,7 +194,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const paid = await j(`${base}/api/pay/${token}`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'google_pay', outcome: 'succeeded', tip: 0 }),
+        body: JSON.stringify({ method: 'google_pay', outcome: 'succeeded', tip: 0, funding: 'debit' }),
       })
       assert.equal(paid.status, 200)
       const invoice = await j(`${base}/api/pay/${token}/invoice`)
@@ -224,7 +225,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
             id: 'cs_test_hook',
             livemode: false,
             payment_status: 'paid',
-            amount_total: 18437,
+            amount_total: 17900,
             metadata: { payToken: 'demo-ivy' },
           },
         },
@@ -242,7 +243,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const livePayload = JSON.stringify({
         type: 'checkout.session.completed',
         livemode: true,
-        data: { object: { id: 'cs_live_hook', livemode: true, payment_status: 'paid', amount_total: 18437, metadata: { payToken: 'demo-ivy' } } },
+        data: { object: { id: 'cs_live_hook', livemode: true, payment_status: 'paid', amount_total: 17900, metadata: { payToken: 'demo-ivy' } } },
       })
       const liveSig = createHmac('sha256', webhookSecret).update(`${timestamp}.${livePayload}`).digest('hex')
       const live = await fetch(`${base}/api/stripe/webhook`, {
@@ -265,7 +266,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       assert.equal(paid.body.state, 'paid')
       const invoice = await j(`${base}/api/pay/demo-ivy/invoice`)
       assert.equal(invoice.status, 200)
-      assert.equal(invoice.body.surcharge, 5.37)
+      assert.equal(invoice.body.surcharge, 0)
       const again = await fetch(`${base}/api/stripe/webhook`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'stripe-signature': `t=${timestamp},v1=${signature}` },
@@ -277,6 +278,142 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       else process.env.STRIPE_SECRET_KEY = previousSecret
       if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
       else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
+      if (previousWebhook == null) delete process.env.STRIPE_WEBHOOK_SECRET
+      else process.env.STRIPE_WEBHOOK_SECRET = previousWebhook
+      await close()
+    }
+  })
+
+  test('credit cards pay the fee, and debit, prepaid, and non-card methods do not', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-fund-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const base = `http://127.0.0.1:${port}`
+    try {
+      const over = await j(`${base}/api/settings`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'owner' },
+        body: JSON.stringify({ cardSurchargePercent: 4 }),
+      })
+      assert.equal(over.status, 400)
+
+      await sign(base, 'demo-ivy', 'Ivy Chen')
+      const debit = await j(`${base}/api/pay/demo-ivy`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 0, last4: '4242', funding: 'debit' }),
+      })
+      assert.equal(debit.status, 200)
+      const debitInvoice = await j(`${base}/api/pay/demo-ivy/invoice`)
+      assert.equal(debitInvoice.body.surcharge, 0)
+      assert.equal(debitInvoice.body.total, 179)
+
+      const hope = await j(`${base}/api/pay/demo-hope`)
+      assert.equal(hope.body.payOverTime, true)
+      assert.equal(hope.body.balance, 657)
+      const ivy = await j(`${base}/api/pay/demo-ivy`)
+      assert.equal(ivy.body.payOverTime, false)
+
+      await sign(base, 'demo-hope', 'Nina Patel')
+      const prepaid = await j(`${base}/api/pay/demo-hope`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 0, last4: '4242', funding: 'prepaid' }),
+      })
+      assert.equal(prepaid.status, 200)
+      const prepaidInvoice = await j(`${base}/api/pay/demo-hope/invoice`)
+      assert.equal(prepaidInvoice.body.surcharge, 0)
+
+      const droppedLink = await j(`${base}/api/jobs/job_jordan/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const droppedToken = String(droppedLink.body.token)
+      await sign(base, droppedToken, 'Jordan Ellis')
+      for (const method of ['ach', 'crypto', 'cash_app']) {
+        const dropped = await j(`${base}/api/pay/${droppedToken}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ method, outcome: 'succeeded', tip: 0 }),
+        })
+        assert.equal(dropped.status, 400)
+        assert.match(String(dropped.body.error), /not offered/)
+      }
+
+      const klarnaLink = await j(`${base}/api/jobs/job_priya/links`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+      const klarnaToken = String(klarnaLink.body.token)
+      await sign(base, klarnaToken, 'Priya Shah')
+      const klarna = await j(`${base}/api/pay/${klarnaToken}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'klarna', outcome: 'succeeded', tip: 0 }),
+      })
+      assert.equal(klarna.status, 200)
+      const klarnaInvoice = await j(`${base}/api/pay/${klarnaToken}/invoice`)
+      assert.equal(klarnaInvoice.body.surcharge, 0)
+
+      const check = await j(`${base}/api/pay/${klarnaToken}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'check', tip: 0 }),
+      })
+      assert.equal(check.status, 400)
+      assert.match(String(check.body.error), /Checks/)
+    } finally {
+      await close()
+    }
+  })
+
+  test('a processing payment is not invoiced until it succeeds', async () => {
+    const previousWebhook = process.env.STRIPE_WEBHOOK_SECRET
+    const webhookSecret = 'whsec_test_not_a_real_secret'
+    process.env.STRIPE_WEBHOOK_SECRET = webhookSecret
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-ach-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const base = `http://127.0.0.1:${port}`
+    try {
+      await sign(base, 'demo-ivy', 'Ivy Chen')
+      const timestamp = Math.floor(Date.now() / 1000)
+      async function send(type: string, status: string) {
+        const payload = JSON.stringify({
+          type,
+          livemode: false,
+          data: {
+            object: {
+              id: 'pi_test_ach',
+              livemode: false,
+              status,
+              amount: 17900,
+              metadata: { payToken: 'demo-ivy', surchargeCents: '0', tipCents: '0' },
+            },
+          },
+        })
+        const signature = createHmac('sha256', webhookSecret).update(`${timestamp}.${payload}`).digest('hex')
+        return fetch(`${base}/api/stripe/webhook`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'stripe-signature': `t=${timestamp},v1=${signature}` },
+          body: payload,
+        })
+      }
+      const processing = await send('payment_intent.processing', 'processing')
+      assert.equal(processing.status, 200)
+      const waiting = await j(`${base}/api/pay/demo-ivy`)
+      assert.equal(waiting.body.state, 'pending')
+      assert.equal(waiting.body.balance, 179)
+      const early = await j(`${base}/api/pay/demo-ivy/invoice`)
+      assert.equal(early.status, 404)
+
+      const failed = await send('payment_intent.payment_failed', 'requires_payment_method')
+      assert.equal(failed.status, 200)
+      const stillOpen = await j(`${base}/api/pay/demo-ivy/invoice`)
+      assert.equal(stillOpen.status, 404)
+
+      const again = await send('payment_intent.processing', 'processing')
+      assert.equal(again.status, 200)
+      const succeeded = await send('payment_intent.succeeded', 'succeeded')
+      assert.equal(succeeded.status, 200)
+      const paid = await j(`${base}/api/pay/demo-ivy`)
+      assert.equal(paid.body.state, 'paid')
+      const invoice = await j(`${base}/api/pay/demo-ivy/invoice`)
+      assert.equal(invoice.status, 200)
+      assert.equal(invoice.body.surcharge, 0)
+    } finally {
       if (previousWebhook == null) delete process.env.STRIPE_WEBHOOK_SECRET
       else process.env.STRIPE_WEBHOOK_SECRET = previousWebhook
       await close()

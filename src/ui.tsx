@@ -121,6 +121,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         <NavLink to="/office/money" className={({ isActive }) => (isActive ? 'active' : '')}>Money</NavLink>
         <NavLink to="/office/settlement" className={({ isActive }) => (isActive ? 'active' : '')}>Sunday settlement</NavLink>
         <NavLink to="/office/catalog" className={({ isActive }) => (isActive ? 'active' : '')}>Service catalog</NavLink>
+        <NavLink to="/office/admin" className={({ isActive }) => (isActive ? 'active' : '')}>Admin</NavLink>
         <NavLink to="/office/settings" className={({ isActive }) => (isActive ? 'active' : '')}>Settings</NavLink>
         <p className="side-contact">
           {BRAND.legalName}
@@ -162,7 +163,7 @@ export function WhoButton() {
   const { data } = useData()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
-  const label = session?.role === 'owner' ? 'Office' : session?.name.split(' ')[0] ?? 'Switch'
+  const label = session?.role === 'technician' ? (session.name.split(' ')[0] ?? 'Switch') : 'Office'
 
   function pick(next: Session, to: string) {
     setSession(next)

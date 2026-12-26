@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
 import { createApp } from './app.ts'
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 
@@ -18,7 +19,6 @@ const signBody = JSON.stringify({
 })
 const ivyLines = [
   { name: 'Express Air Solutions', amountCents: 17900 },
-  { name: 'Card surcharge', amountCents: 537 },
 ]
 
 function listen(file: string) {
@@ -45,6 +45,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
   test('a live key is refused and a missing key stays local', async () => {
     assert.equal(stripeKeyKind(''), 'missing')
     assert.equal(stripeKeyKind(liveKey), 'live')
+    assert.deepEqual([...STRIPE_PAYMENT_METHOD_ORDER], ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay', 'link'])
+    assert.deepEqual([...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES], ['us_bank_account', 'crypto', 'cashapp'])
     assert.equal(stripeKeyKind(testKey), 'test')
     assert.equal(publishableKeyKind(livePublishable), 'live')
     assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey }).mode, 'local')
@@ -107,9 +109,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(raw.includes('4242'), false)
     const fields = new URLSearchParams(raw)
     assert.equal(fields.get('line_items[0][price_data][unit_amount]'), '17900')
-    assert.equal(fields.get('line_items[1][price_data][product_data][name]'), 'Card surcharge')
-    assert.equal(fields.get('line_items[1][price_data][unit_amount]'), '537')
-    assert.equal(fields.get('payment_method_types[0]'), 'card')
+    assert.equal(fields.get('line_items[1][price_data][product_data][name]'), null)
+    assert.equal(fields.get('payment_method_types[0]'), null)
+    assert.equal([...fields.keys()].some((key) => key.startsWith('payment_method_types')), false)
+    assert.equal(fields.get('excluded_payment_method_types[0]'), 'us_bank_account')
+    assert.equal(fields.get('excluded_payment_method_types[1]'), 'crypto')
+    assert.equal(fields.get('excluded_payment_method_types[2]'), 'cashapp')
     assert.equal(fields.get('metadata[payToken]'), 'demo-ivy')
     assert.match(fields.get('success_url') ?? '', /\{CHECKOUT_SESSION_ID\}/)
     const badHost = await createStripeTestCheckout({
@@ -146,12 +151,13 @@ describe('stripe test checkout', { concurrency: false }, () => {
         payment_status: 'paid',
         amount_total: 17900,
         metadata: { payToken: 'demo-ivy' },
-        payment_intent: { payment_method: { card: { brand: 'visa', last4: '4242', wallet: { type: 'apple_pay' } } } },
+        payment_intent: { id: 'pi_test_ivy', status: 'succeeded', payment_method: { type: 'card', card: { brand: 'visa', last4: '4242', funding: 'debit', wallet: { type: 'apple_pay' } } } },
       }), { status: 200 })
     })
     assert.equal(read.ok, true)
     if (read.ok) {
-      assert.equal(read.wallet, 'apple_pay')
+      assert.equal(read.method, 'apple_pay')
+      assert.equal(read.funding, 'debit')
       assert.equal(read.last4, '4242')
       assert.equal(read.amountCents, 17900)
     }
@@ -279,9 +285,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
         return new Response(JSON.stringify({
           livemode: false,
           payment_status: 'paid',
-          amount_total: 18437,
+          amount_total: 17900,
           metadata: { payToken: 'demo-ivy' },
-          payment_intent: { payment_method: { card: { brand: 'visa', last4: '4242', wallet: null } } },
+          payment_intent: { id: 'pi_test_ivy', status: 'succeeded', payment_method: { type: 'card', card: { brand: 'visa', last4: '4242', funding: 'debit', wallet: null } } },
         }), { status: 200 })
       }
       return original(input, init)
@@ -310,14 +316,106 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.equal((done.body.view as { state: string }).state, 'paid')
       const boot = await j(`${base}/api/bootstrap`)
       const payments = boot.body.payments as { reference: string; last4: string; method: string; amount: number; surcharge: number }[]
-      const payment = payments.find((entry) => entry.reference === 'cs_test_ivy')
+      const payment = payments.find((entry) => entry.reference === 'pi_test_ivy')
       assert.equal(payment?.last4, '4242')
       assert.equal(payment?.method, 'card')
       assert.equal(payment?.amount, 179)
-      assert.equal(payment?.surcharge, 5.37)
+      assert.equal(payment?.surcharge, 0)
       assert.equal(JSON.stringify(boot.body).includes(testKey), false)
       const queue = boot.body.crmOutbox as { reason: string }[]
       assert.ok(queue.some((entry) => entry.reason === 'not_configured'))
+    } finally {
+      globalThis.fetch = original
+      if (previous == null) delete process.env.STRIPE_SECRET_KEY
+      else process.env.STRIPE_SECRET_KEY = previous
+      if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
+      else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
+      await close()
+    }
+  })
+
+  test('the fee is quoted only after card funding is credit', async () => {
+    const previous = process.env.STRIPE_SECRET_KEY
+    const previousPublishable = process.env.STRIPE_PUBLISHABLE_KEY
+    process.env.STRIPE_SECRET_KEY = testKey
+    process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-quote-'))
+    const file = path.join(dir, 'store.json')
+    const { port, close } = await listen(file)
+    const original = globalThis.fetch
+    const intents: string[] = []
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      if (url.includes('/v1/confirmation_tokens/ctoken_credit')) {
+        return new Response(JSON.stringify({
+          livemode: false,
+          payment_method_preview: { type: 'card', card: { brand: 'visa', last4: '4242', funding: 'credit' } },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/confirmation_tokens/ctoken_debit')) {
+        return new Response(JSON.stringify({
+          livemode: false,
+          payment_method_preview: { type: 'card', card: { brand: 'visa', last4: '5556', funding: 'debit' } },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/confirmation_tokens/ctoken_ach')) {
+        return new Response(JSON.stringify({
+          livemode: false,
+          payment_method_preview: { type: 'us_bank_account', us_bank_account: { last4: '6789' } },
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/payment_intents' && init?.method === 'POST') {
+        const raw = String(init.body ?? '')
+        intents.push(raw)
+        const fields = new URLSearchParams(raw)
+        return new Response(JSON.stringify({
+          id: fields.get('metadata[surchargeCents]') === '537' ? 'pi_credit' : 'pi_plain',
+          client_secret: 'pi_test_secret_demo',
+          livemode: false,
+          amount: Number(fields.get('amount')),
+          status: 'requires_confirmation',
+          amount_details: { surcharge: { maximum_amount: 537, status: 'available' } },
+        }), { status: 200 })
+      }
+      return original(input, init)
+    }
+    try {
+      const base = `http://127.0.0.1:${port}`
+      const signed = await j(`${base}/api/pay/demo-ivy/sign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: signBody,
+      })
+      assert.equal(signed.status, 200)
+      const credit = await j(`${base}/api/pay/demo-ivy/intent/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmationTokenId: 'ctoken_credit', tip: 0 }),
+      })
+      assert.equal(credit.status, 200)
+      assert.equal(credit.body.funding, 'credit')
+      assert.equal(credit.body.surcharge, 5.37)
+      assert.equal(credit.body.total, 184.37)
+      const debit = await j(`${base}/api/pay/demo-ivy/intent/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmationTokenId: 'ctoken_debit', tip: 0 }),
+      })
+      assert.equal(debit.status, 200)
+      assert.equal(debit.body.surcharge, 0)
+      assert.equal(debit.body.total, 179)
+      const ach = await j(`${base}/api/pay/demo-ivy/intent/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmationTokenId: 'ctoken_ach', tip: 0 }),
+      })
+      assert.equal(ach.status, 400)
+      assert.match(String(ach.body.error), /not offered/)
+      assert.equal(intents.some((raw) => [...new URLSearchParams(raw).keys()].some((key) => key.startsWith('payment_method_types'))), false)
+      assert.equal(intents.some((raw) => new URLSearchParams(raw).get('automatic_payment_methods[enabled]') === 'true'), true)
+      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[0]') === 'us_bank_account'), true)
+      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[2]') === 'cashapp'), true)
+      assert.equal(JSON.stringify(credit.body).includes(testKey), false)
     } finally {
       globalThis.fetch = original
       if (previous == null) delete process.env.STRIPE_SECRET_KEY

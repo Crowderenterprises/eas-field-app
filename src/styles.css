@@ -276,7 +276,18 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .pay-unpaid, .pay-partial { background: var(--bad-bg); color: var(--bad); }
 .pay-pending, .pay-link_sent { background: var(--warn-bg); color: var(--warn); }
 .pay-paid { background: var(--good-bg); color: var(--good); }
-.badge { background: var(--fill); color: var(--on-fill); }
+.badge {
+  display: inline-flex;
+  align-self: flex-start;
+  width: fit-content;
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--on-fill);
+  font-size: 0.85rem;
+  font-weight: 750;
+}
 
 .hero { padding: 16px; display: flex; flex-direction: column; gap: 8px; }
 .dir-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }

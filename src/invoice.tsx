@@ -27,6 +27,8 @@ export type InvoiceView = {
   email: string
   business: string
   legalName: string
+  reviewUrl?: string
+  showReview?: boolean
 }
 
 export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
@@ -71,6 +73,9 @@ export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
       )}
       <p data-testid="invoice-preview">{invoice.preview}</p>
       <p className="small">{invoice.phone}<br />{invoice.email}</p>
+      {invoice.showReview && invoice.reviewUrl && (
+        <a className="btn" href={invoice.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
+      )}
       <button className="btn secondary" type="button" onClick={() => window.print()}>Print invoice</button>
     </article>
   )

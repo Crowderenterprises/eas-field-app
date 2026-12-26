@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { directionLinks, elapsedLabel, formatAddress, formatDay, formatTime, formatWhen, money, nyDateISO } from '../shared/format.ts'
+import { payOverTimeAvailable } from '../shared/billing.ts'
+import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.ts'
 import type { CatalogItem, Job } from '../shared/types.ts'
 import { api, post } from './api.ts'
@@ -153,7 +155,7 @@ export function MoneyPage() {
         return (
           <Link key={tech.id} to={`/office/techs/${tech.id}`} className="card">
             <div className="between"><strong>{tech.name}</strong><span className="money">{money(statement?.balance ?? 0)}</span></div>
-            <p className="muted">{Math.round(tech.commissionRate * 100)}% after the Mister Brush split</p>
+            <p className="muted">{payModeLabel(tech.payMode)} · {tech.payMode === 'flat' ? 'flat pay' : `${Math.round(tech.commissionRate * 100)}%`}</p>
           </Link>
         )
       })}
@@ -174,9 +176,11 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         <p className="muted">Balance · commission earned minus sample payouts</p>
         <p className="money" style={{ fontSize: '2.2rem', fontWeight: 750 }}>{money(statement.balance)}</p>
         <div className="between"><span>Earned</span><span className="money">{money(statement.earned)}</span></div>
-        <div className="between"><span>Tips tracked, not commissioned</span><span className="money">{money(statement.tips)}</span></div>
+        <div className="between"><span>Tips collected</span><span className="money">{money(statement.tips)}</span></div>
+        <div className="between"><span>Tip pay for this tech</span><span className="money">{money(statement.tipPay ?? 0)}</span></div>
+        <p className="small muted">This summary is only for this technician. A later pay-rule change does not rewrite a completed job.</p>
         <div className="between"><span>Sample payouts</span><span className="money">{money(statement.paidOut)}</span></div>
-        <p className="small muted">Mister Brush jobs pay commission on Express Air’s half only. Rate is {Math.round(statement.tech.commissionRate * 100)}%.</p>
+        <p className="small muted">{payModeLabel(statement.tech.payMode)}. Tips go 100% to this technician and stay out of the commission balance. Mister Brush jobs pay commission on Express Air’s half only.</p>
       </section>
       {statement.lines.map((line) => {
         const customer = data.customers.find((item) => item.id === line.customerId)
@@ -184,6 +188,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
           <article key={line.paymentId} className="card">
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
             <p className="muted">{formatDay(line.date, false)} · collected {money(line.amount)}{line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
+            <p className="small muted">{line.calculation}</p>
           </article>
         )
       })}
@@ -215,7 +220,7 @@ export function MorePage() {
     <div className="pad stack">
       <section className="card stack">
         <strong>{session?.name}</strong>
-        <p className="muted">{session?.role === 'owner' ? 'Office' : 'Technician'}</p>
+        <p className="muted">{session?.role === 'technician' ? 'Technician' : session?.role === 'office' ? 'Office' : 'Owner'}</p>
         <p>{data.settings.collectOnSite ? 'On-site payment is on.' : 'Invoice link is the first payment step.'}</p>
         <p className="small">{PAYMENT_POLICY}</p>
       </section>
@@ -225,7 +230,7 @@ export function MorePage() {
       </section>
       <Link className="card" to="/money">My money</Link>
       <Link className="card" to="/prices">Price list</Link>
-      {session?.role === 'owner' && <Link className="card" to="/office">Open the office board</Link>}
+      {session?.role !== 'technician' && <Link className="card" to="/office">Open the office board</Link>}
       <ContactLine />
     </div>
   )
@@ -329,6 +334,7 @@ export function EstimatePage() {
           <textarea value={note} disabled={existing?.status === 'signed'} onChange={(event) => setNote(event.target.value)} />
         </label>
         <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(total)}</p>
+        {payOverTimeAvailable(total, data.settings.payOverTimeMinimum) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
         <p className="small muted">Sample quote. Not a contract.</p>
       </section>
       {existing?.status === 'signed' ? (
@@ -376,6 +382,27 @@ export function EstimatePage() {
   )
 }
 
+function PriceImport() {
+  const save = useSave()
+  const [csv, setCsv] = useState('category,item,unit,recommended_price\n')
+  const [message, setMessage] = useState('')
+  return (
+    <form className="card stack" onSubmit={(event) => {
+      event.preventDefault()
+      void save.run(() => save.post<{ added: number; updated: number }>('/api/catalog/import', { csv })).then((result) => {
+        if (result) setMessage(`Imported. Added ${result.added}, updated ${result.updated}. Jobs already booked were not changed.`)
+      })
+    }}>
+      <h2>Import price book CSV</h2>
+      <p className="muted">Columns: category, item, unit, recommended_price. Sample items stay until you import the real list.</p>
+      <textarea value={csv} onChange={(event) => setCsv(event.target.value)} rows={5} />
+      {message && <p>{message}</p>}
+      {save.error && <p className="error">{save.error}</p>}
+      <button className="btn secondary" type="submit">Import CSV</button>
+    </form>
+  )
+}
+
 export function PriceList({ editing }: { editing: boolean }) {
   usePage(editing ? 'Catalog' : 'Prices', !editing)
   const { data } = useData()
@@ -383,7 +410,8 @@ export function PriceList({ editing }: { editing: boolean }) {
   const [draft, setDraft] = useState({ name: '', category: 'Air', price: 149, checklist: 'Walk the job\nBefore and after photos' })
   const groups = useMemo(() => {
     const map = new Map<string, CatalogItem[]>()
-    for (const item of data.catalog) {
+    const ordered = [...data.catalog].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name))
+    for (const item of ordered) {
       const list = map.get(item.category) ?? []
       list.push(item)
       map.set(item.category, list)
@@ -393,7 +421,8 @@ export function PriceList({ editing }: { editing: boolean }) {
 
   return (
     <div className="stack" style={{ marginTop: editing ? 12 : 0 }}>
-      <p className="muted">Sample prices. Editing a price does not change jobs already booked.</p>
+        <p className="muted">Sample price book. Each item is labeled sample until a real list is imported. Editing the book does not change jobs already booked.</p>
+        {editing && <PriceImport />}
       {groups.map(([category, items]) => (
         <section key={category} className="stack">
           <h2>{category}</h2>
@@ -413,7 +442,29 @@ export function PriceList({ editing }: { editing: boolean }) {
                   />
                 ) : <span className="money">{money(item.price)}</span>}
               </div>
-              <p className="muted">{item.description}</p>
+              <p className="muted">{item.sample ? 'Sample · ' : ''}{item.active === false ? 'Inactive · ' : ''}{item.category} · {item.unit || 'job'} · sort {item.sortOrder ?? 0} · {item.description}</p>
+              {editing && (
+                <div className="row">
+                  <label className="field">Unit
+                    <input defaultValue={item.unit || 'job'} onBlur={(event) => {
+                      const unit = event.target.value.trim()
+                      if (unit && unit !== item.unit) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, unit }))
+                    }} />
+                  </label>
+                  <label className="field">Sort
+                    <input inputMode="numeric" defaultValue={item.sortOrder ?? 0} onBlur={(event) => {
+                      const sortOrder = Number(event.target.value)
+                      if (sortOrder !== item.sortOrder) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, sortOrder }))
+                    }} />
+                  </label>
+                  <label className="row">
+                    <input type="checkbox" defaultChecked={item.active !== false} onChange={(event) => {
+                      void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, active: event.target.checked }))
+                    }} />
+                    <span>Active</span>
+                  </label>
+                </div>
+              )}
             </article>
           ))}
         </section>
@@ -466,9 +517,9 @@ export function Welcome() {
     setError('')
     try {
       const result = await post<{ token: string; viewer: { role: string; techId: string; name: string } }>('/api/auth/login', { username, password })
-      const role = result.viewer.role === 'owner' ? 'owner' : 'technician'
+      const role = result.viewer.role === 'owner' || result.viewer.role === 'office' ? result.viewer.role : 'technician'
       setSession({ role, techId: result.viewer.techId ?? '', name: result.viewer.name, token: result.token })
-      navigate(role === 'owner' ? '/office' : '/today')
+      navigate(role === 'technician' ? '/today' : '/office')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign in.')
       setPending(false)
@@ -527,6 +578,13 @@ export function Welcome() {
               </button>
             ))}
             <p className="small muted">You can switch from the header any time.</p>
+            <a className="btn secondary" href="/google-sign-in">Google sign-in</a>
+          </>
+        ) : mode === 'google' ? (
+          <>
+            <h2>Sign in</h2>
+            <a className="btn" href="/google-sign-in">Continue with Google</a>
+            <p className="muted">Only a Google account the office has added can sign in.</p>
           </>
         ) : mode === 'accounts' ? (
           <p>Ask the office for your login.</p>

@@ -29,7 +29,7 @@ export function GoLivePage({ office = false }: { office?: boolean }) {
     })
   }, [])
 
-  if (office && session?.role !== 'owner') {
+  if (office && session?.role === 'technician') {
     return <p className="pad">The office looks after setup.</p>
   }
 
@@ -107,7 +107,7 @@ function AddLogin({ techs }: { techs: { id: string; name: string }[] }) {
     setMessage('')
     setError('')
     try {
-      await post('/api/auth/accounts', { name, username, password, role, techId: role === 'owner' ? null : techId })
+      await post('/api/auth/accounts', { name, username, password, role, techId: role === 'technician' ? techId : null })
       setMessage(`${name} can sign in.`)
       setName('')
       setUsername('')
@@ -126,7 +126,8 @@ function AddLogin({ techs }: { techs: { id: string; name: string }[] }) {
       <input type="password" placeholder="Password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
       <select value={role} onChange={(event) => setRole(event.target.value)}>
         <option value="technician">Technician</option>
-        <option value="owner">Office</option>
+        <option value="office">Office</option>
+        <option value="owner">Owner</option>
       </select>
       {role === 'technician' && (
         <select value={techId} onChange={(event) => setTechId(event.target.value)}>
@@ -137,5 +138,230 @@ function AddLogin({ techs }: { techs: { id: string; name: string }[] }) {
       {error && <p className="error">{error}</p>}
       <button className="btn" type="submit">Save login</button>
     </form>
+  )
+}
+
+type CrmRow = {
+  id: string
+  summary: string
+  customerContact: string
+  contact: { name: string; phone: string; email: string }
+  note: string
+  tags: string[]
+  invoice: null | { jobId: string; lines: { name: string; price: number }[]; photos: { label: string; kind: string; fileName?: string; byteLength?: number }[] }
+  wouldMessageCustomer: false
+  wouldSend: false
+}
+
+type HighLevelPreview = {
+  kind: string
+  localId: string
+  method: string
+  url: string
+  body: Record<string, unknown>
+  wouldSend: false
+  wouldMessageCustomer: false
+}
+
+export function CrmDryRunPage() {
+  usePage('CRM dry-run')
+  const { session } = useSession()
+  const [rows, setRows] = useState<CrmRow[] | null>(null)
+  const [plan, setPlan] = useState<HighLevelPreview[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    Promise.all([
+      api<CrmRow[]>('/api/crm/dry-run'),
+      api<HighLevelPreview[]>('/api/highlevel/dry-run'),
+    ]).then(([crmRows, writes]) => {
+      setRows(crmRows)
+      setPlan(writes)
+    }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the dry-run.'))
+  }, [])
+  if (session?.role === 'technician') return <p className="pad">The office reviews the CRM dry-run.</p>
+  const media = plan?.filter((write) => write.kind === 'media') ?? []
+  const stages = plan?.filter((write) => write.kind === 'opportunity') ?? []
+  const appointments = plan?.filter((write) => write.kind === 'appointment') ?? []
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>CRM dry-run</h1>
+      <p className="muted">This is what would be written to HighLevel. Nothing is sent. Mister Brush customers stay do-not-disturb and are never messaged.</p>
+      {error && <p className="error">{error}</p>}
+      <article className="card stack" data-testid="crm-photo-uploads">
+        <strong>Photo files that would be uploaded</strong>
+        {media.length === 0 && <p>No job photos are waiting to upload.</p>}
+        {media.map((write) => (
+          <p key={write.localId}>
+            {String(write.body.name ?? write.localId)} · {String(write.body.contentType ?? 'image')} · {String(write.body.byteLength ?? 0)} bytes · {String(write.body.label ?? '')}
+          </p>
+        ))}
+      </article>
+      <article className="card stack" data-testid="crm-stage-moves">
+        <strong>Pipeline stage moves</strong>
+        {stages.map((write) => (
+          <p key={write.localId}>{write.localId}: {String(write.body.pipelineStage ?? '')}</p>
+        ))}
+      </article>
+      <article className="card stack" data-testid="crm-calendars">
+        <strong>Calendars</strong>
+        {appointments.map((write) => (
+          <p key={write.localId}>{write.localId}: {String(write.body.calendarName ?? write.body.calendarId ?? '')}</p>
+        ))}
+      </article>
+      {rows?.length === 0 && <p>Nothing is queued yet. Finish a job or record a payment and the row shows up here.</p>}
+      {rows?.map((row) => (
+        <article key={row.id} className="card stack" data-testid="crm-dry-run-row">
+          <strong>{row.summary}</strong>
+          <p>Would send: no. Would message the customer: no.</p>
+          <p>Contact: {row.customerContact === 'suppressed' ? 'held. Mister Brush, do not disturb.' : `${row.contact.name || 'No name'} · ${row.contact.phone || 'no phone'} · ${row.contact.email || 'no email'}`}</p>
+          <p>Note: {row.note}</p>
+          <p>Tags: {row.tags.join(', ')}</p>
+          {row.invoice && (
+            <div>
+              <p>Invoice for {row.invoice.jobId}</p>
+              {row.invoice.lines.map((line) => <p key={line.name}>{line.name} · ${line.price.toFixed(2)}</p>)}
+              <p>Photo files that would be uploaded: {row.invoice.photos.length === 0 ? 'none' : row.invoice.photos.map((photo) => `${photo.fileName ?? photo.label}${photo.byteLength ? ` (${photo.byteLength} bytes)` : ''}`).join(', ')}</p>
+            </div>
+          )}
+        </article>
+      ))}
+    </div>
+  )
+}
+
+type CalendarRow = { id: string; title: string; date: string; start: string; end: string; action: string; mode: string }
+
+export function CalendarDryRunPage() {
+  usePage('Calendar dry-run')
+  const { session } = useSession()
+  const [rows, setRows] = useState<CalendarRow[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    api<CalendarRow[]>('/api/calendar/dry-run').then(setRows).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the calendar dry-run.'))
+  }, [])
+  if (session?.role === 'technician') return <p className="pad">The office reviews the calendar dry-run.</p>
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>Calendar dry-run</h1>
+      <p className="muted">A booked job would create or update an event on the business calendar. Google is not called. Nothing is written.</p>
+      {error && <p className="error">{error}</p>}
+      {rows?.length === 0 && <p>No calendar dry-runs yet. Add or edit a job and the event shows up here.</p>}
+      {[...(rows ?? [])].reverse().map((row) => (
+        <article key={row.id} className="card stack">
+          <strong>{row.title}</strong>
+          <p>{row.action === 'create' ? 'Would create' : 'Would update'} {row.date} {row.start}–{row.end}. Dry-run. Not sent.</p>
+        </article>
+      ))}
+    </div>
+  )
+}
+
+type LoginRow = { id: string; username: string; name: string; role: string; active: boolean }
+
+export function UsersPage() {
+  usePage('Logins')
+  const { session } = useSession()
+  const { data } = useDataState()
+  const [rows, setRows] = useState<LoginRow[] | null>(null)
+  const [error, setError] = useState('')
+  const [authMode, setAuthMode] = useState('')
+  async function load() {
+    const list = await api<LoginRow[]>('/api/auth/accounts')
+    setRows(list)
+  }
+  useEffect(() => {
+    api<{ mode: string }>('/api/auth').then((body) => {
+      setAuthMode(body.mode)
+      if (body.mode === 'local') return load()
+      setRows([])
+      return undefined
+    }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load logins.'))
+  }, [])
+  if (session?.role === 'technician') return <p className="pad">The office manages logins.</p>
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>Logins</h1>
+      <p className="muted">Usernames stay off until sign-in is turned on. The sample switch is still the default.</p>
+      {error && <p className="error">{error}</p>}
+      {authMode !== 'local' && <p>Sign-in is off. The sample day does not use passwords.</p>}
+      {rows?.map((row) => (
+        <article key={row.id} className="card between">
+          <span><strong>{row.name}</strong> · {row.username} · {row.role}{row.active ? '' : ' · disabled'}</span>
+          {row.active && (
+            <button className="btn secondary" type="button" onClick={() => {
+              void post(`/api/auth/accounts/${row.id}/disable`).then(() => load()).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not disable that login.'))
+            }}>Disable</button>
+          )}
+        </article>
+      ))}
+      {authMode === 'local' && data && <AddLogin techs={data.techs.map((tech) => ({ id: tech.id, name: tech.name }))} />}
+    </div>
+  )
+}
+
+type AuditRow = { id: string; at: string; actor: string; role: string; action: string; detail: string }
+
+export function AuditPage() {
+  usePage('Audit log')
+  const { session } = useSession()
+  const [rows, setRows] = useState<AuditRow[] | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (session?.role !== 'owner') return
+    api<AuditRow[]>('/api/audit').then(setRows).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the audit log.'))
+  }, [session?.role])
+  if (session?.role !== 'owner') return <p className="pad">Only the owner can open the audit log.</p>
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>Audit log</h1>
+      <p className="muted">Payments, price changes, Zelle confirmations, and login changes.</p>
+      {error && <p className="error">{error}</p>}
+      {rows?.length === 0 && <p>Nothing recorded yet.</p>}
+      {[...(rows ?? [])].reverse().map((row) => (
+        <article key={row.id} className="card stack">
+          <strong>{row.action.replaceAll('_', ' ')}</strong>
+          <p>{row.detail}</p>
+          <p className="muted">{row.actor} · {row.role} · {row.at}</p>
+        </article>
+      ))}
+    </div>
+  )
+}
+
+export function ExportPage() {
+  usePage('Export')
+  const { session } = useSession()
+  const [error, setError] = useState('')
+  if (session?.role !== 'owner') return <p className="pad">Only the owner can export jobs, invoices, and payments.</p>
+  async function download(kind: string) {
+    setError('')
+    try {
+      const raw = localStorage.getItem('eas-demo-session-v1')
+      const sessionSaved = raw ? JSON.parse(raw) as { token?: string; role?: string } : null
+      const headers = new Headers()
+      if (sessionSaved?.token) headers.set('authorization', `Bearer ${sessionSaved.token}`)
+      if (sessionSaved?.role) headers.set('x-demo-role', sessionSaved.role)
+      const res = await fetch(`/api/export/${kind}`, { headers })
+      if (!res.ok) throw new Error('Could not export that file.')
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `${kind}.csv`
+      link.click()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not export that file.')
+    }
+  }
+  return (
+    <div className="stack" style={{ marginTop: 16 }}>
+      <h1>Export</h1>
+      <p className="muted">Downloads the sample jobs, invoices, and payments as CSV. Nothing is emailed.</p>
+      {error && <p className="error">{error}</p>}
+      <button className="btn" type="button" onClick={() => void download('jobs')}>Jobs CSV</button>
+      <button className="btn secondary" type="button" onClick={() => void download('invoices')}>Invoices CSV</button>
+      <button className="btn secondary" type="button" onClick={() => void download('payments')}>Payments CSV</button>
+    </div>
   )
 }

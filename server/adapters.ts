@@ -90,10 +90,31 @@ async function contactIdFrom(response: Response): Promise<string> {
   }
 }
 
+export type CalendarPlan = {
+  mode: 'off' | 'dry_run' | 'live'
+  send: boolean
+  missing: string[]
+}
+
+export function calendarPlan(env: NodeJS.ProcessEnv = process.env): CalendarPlan {
+  const missing: string[] = []
+  if (!env.GOOGLE_CALENDAR_ID?.trim()) missing.push('GOOGLE_CALENDAR_ID')
+  if (!env.GOOGLE_CALENDAR_CLIENT_EMAIL?.trim()) missing.push('GOOGLE_CALENDAR_CLIENT_EMAIL')
+  if (!env.GOOGLE_CALENDAR_PRIVATE_KEY?.trim()) missing.push('GOOGLE_CALENDAR_PRIVATE_KEY')
+  const send = env.GOOGLE_CALENDAR_SEND === '1' && missing.length === 0
+  return { mode: send ? 'live' : 'dry_run', send, missing }
+}
+
 export const googleCalendar = {
   id: 'google-calendar' as const,
-  async upsertJobEvent(_input: { jobId: string; title: string; date: string }): Promise<NotConfigured> {
-    return offline()
+  async upsertJobEvent(
+    input: { jobId: string; title: string; date: string; start?: string; end?: string },
+    deps: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch } = {},
+  ): Promise<NotConfigured | { ok: true; reason: 'sent' | 'dry_run' }> {
+    void deps
+    void input
+    // Live Google writes stay off in this build. Dry-run records the event the office can review.
+    return { ok: true, reason: 'dry_run' }
   },
 }
 
@@ -116,7 +137,7 @@ export const INTEGRATIONS = [
     id: 'google-calendar',
     name: 'Google Calendar',
     connected: false,
-    summary: 'Jobs stay in this app. A later adapter can mirror them onto the crew calendar.',
+    summary: 'Booked jobs are logged as a dry-run. Google Calendar is not called until he approves it.',
   },
   {
     id: 'stripe',

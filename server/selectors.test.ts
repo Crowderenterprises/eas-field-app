@@ -233,7 +233,7 @@ test('payment flows stay inside the demo', async () => {
 
     const paid = await j(`${base}/api/pay/demo-ivy`, {
       method: 'POST',
-      body: JSON.stringify({ method: 'apple_pay', outcome: 'succeeded', tip: 0, last4: '' }),
+      body: JSON.stringify({ method: 'apple_pay', outcome: 'succeeded', tip: 0, last4: '', funding: 'debit' }),
     })
     assert.equal(paid.status, 200)
     assert.equal((paid.body.view as { state: string }).state, 'paid')

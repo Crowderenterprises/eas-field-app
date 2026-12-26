@@ -14,3 +14,10 @@ const { app } = createApp(dataFile, store)
 app.listen(port, '0.0.0.0', () => {
   console.log(`Express Air listening on http://0.0.0.0:${port}`)
 })
+
+const pullMinutes = Number(process.env.HIGHLEVEL_PULL_MINUTES || 15)
+if (process.env.HIGHLEVEL_SEND === '1' && process.env.HIGHLEVEL_TOKEN && Number.isFinite(pullMinutes) && pullMinutes > 0) {
+  setInterval(() => {
+    store.reconcileHighLevel().catch(() => undefined)
+  }, pullMinutes * 60 * 1000).unref()
+}

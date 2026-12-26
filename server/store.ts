@@ -1,10 +1,13 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { cardSurchargeAmount, clampSurchargePercent } from '../shared/billing.ts'
-import { BRAND, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
+import { clampSurchargePercent, payOverTimeAvailable, surchargeForFunding, type CardFunding } from '../shared/billing.ts'
+import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { nyDateISO, round2 } from '../shared/format.ts'
+import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
+import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { shiftStore } from '../shared/shift.ts'
 import type {
   CatalogItem,
@@ -12,6 +15,7 @@ import type {
   Customer,
   Estimate,
   Invoice,
+  UnmatchedPayment,
   Job,
   JobLine,
   JobSource,
@@ -19,17 +23,39 @@ import type {
   PayMethod,
   Payment,
   AppUser,
+  AuditEntry,
+  PayTerms,
   Role,
   Settings,
   StoreData,
+  Tech,
 } from '../shared/types.ts'
-import { AccessError, authPlan, currentViewer, officeOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, officeOnly, ownerOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
-import { hashPassword, hashToken, newSessionToken, passwordMatches } from './passwords.ts'
-import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
-import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
+import { crmDryRun } from './crmDryRun.ts'
+import { invoicesCsv, jobsCsv, paymentsCsv } from './exportCsv.ts'
+import { hashPassword, hashToken, newSessionToken, passwordMatches, passwordNeedsRehash } from './passwords.ts'
+import {
+  confirmStripeTestIntent,
+  createStripeTestCheckout,
+  createStripeTestIntent,
+  publishableKeyKind,
+  readStripeConfirmationToken,
+  readStripePaymentMethod,
+  readStripeTestCheckout,
+  readStripeTestIntent,
+  stripeKeyKind,
+  stripePlan,
+  type MethodRead,
+  type PayKind,
+} from './stripeCheckout.ts'
+import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
+import { finishGoogleLogin, googleAllowedEmails, googleStartUrl } from './googleAuth.ts'
+import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
+import { loadHighLevelConfig } from './highlevelConfig.ts'
+import { parsePriceCsv } from './priceBook.ts'
 
 export class HttpError extends Error {
   status: number
@@ -67,7 +93,28 @@ function methodLabel(method: PayMethod): string {
   if (method === 'apple_pay') return 'Apple Pay (test)'
   if (method === 'google_pay') return 'Google Pay (test)'
   if (method === 'zelle') return 'Zelle'
+  if (method === 'ach') return 'US bank account (test)'
+  if (method === 'klarna') return 'Klarna (test)'
+  if (method === 'affirm') return 'Affirm (test)'
+  if (method === 'cash_app') return 'Cash App Pay (test)'
+  if (method === 'amazon_pay') return 'Amazon Pay (test)'
+  if (method === 'crypto') return 'Crypto (test)'
+  if (method === 'link') return 'Link (test)'
   return 'Card (test)'
+}
+
+const LINK_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay', 'zelle', 'affirm', 'klarna', 'amazon_pay', 'link']
+const CARD_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay']
+
+function fundingOf(value: unknown): CardFunding {
+  if (value === 'credit' || value === 'debit' || value === 'prepaid') return value
+  return 'unknown'
+}
+
+function feeFor(balance: number, percent: number, method: PayMethod, funding: CardFunding | 'non_card') {
+  if (!CARD_METHODS.includes(method) && method !== 'tap_to_pay') return { surcharge: 0, surchargePercent: 0 }
+  const surcharge = surchargeForFunding(balance, percent, funding)
+  return { surcharge, surchargePercent: surcharge > 0 ? percent : 0 }
 }
 
 function issueInvoice(data: StoreData, payment: Payment) {
@@ -101,6 +148,7 @@ function issueInvoice(data: StoreData, payment: Payment) {
     delivery: dnd ? 'suppressed' : 'would_send',
     preview,
     createdAt: new Date().toISOString(),
+    ...actorStamp(),
   }
   data.invoices.push(invoice)
   data.activity.push({
@@ -166,12 +214,38 @@ function ensureCollections(data: StoreData): boolean {
     data.sessions = []
     changed = true
   }
+  if (!Array.isArray(data.auditLog)) {
+    data.auditLog = []
+    changed = true
+  }
+  if (!Array.isArray(data.calendarOutbox)) {
+    data.calendarOutbox = []
+    changed = true
+  }
   if (!Array.isArray(data.invoices)) {
     data.invoices = []
     changed = true
   }
+  if (!Array.isArray(data.unmatchedPayments)) {
+    data.unmatchedPayments = []
+    changed = true
+  }
+  if (!Array.isArray(data.processedStripeIds)) {
+    data.processedStripeIds = []
+    changed = true
+  }
   if (typeof data.settings.cardSurchargePercent !== 'number') {
     data.settings.cardSurchargePercent = 3
+    changed = true
+  } else {
+    const capped = clampSurchargePercent(data.settings.cardSurchargePercent)
+    if (capped !== data.settings.cardSurchargePercent) {
+      data.settings.cardSurchargePercent = capped
+      changed = true
+    }
+  }
+  if (typeof data.settings.payOverTimeMinimum !== 'number') {
+    data.settings.payOverTimeMinimum = 500
     changed = true
   }
   for (const job of data.jobs) {
@@ -188,12 +262,188 @@ function ensureCollections(data: StoreData): boolean {
       payment.surchargePercent = 0
       changed = true
     }
+    if (typeof payment.recordedByName !== 'string') {
+      payment.recordedByName = 'Sample demo'
+      payment.recordedByUserId = null
+      changed = true
+    }
+  }
+  if (!Array.isArray(data.googleAllowlist)) { data.googleAllowlist = []; changed = true }
+  if (!Array.isArray(data.payRuleLog)) { data.payRuleLog = []; changed = true }
+  if (!Array.isArray(data.zipMoves)) { data.zipMoves = []; changed = true }
+  if (!Array.isArray(data.crmLinks)) { data.crmLinks = []; changed = true }
+  if (!Array.isArray(data.processedWebhooks)) { data.processedWebhooks = []; changed = true }
+  if (!Array.isArray(data.syncPlan)) { data.syncPlan = []; changed = true }
+  for (const [index, item] of data.catalog.entries()) {
+    if (!item.unit) { item.unit = 'job'; changed = true }
+    if (!item.sortOrder) { item.sortOrder = index + 1; changed = true }
+    if (typeof item.sample !== 'boolean') { item.sample = true; changed = true }
+  }
+  for (const tech of data.techs) {
+    if (tech.payMode !== 'flat' && tech.payMode !== 'percent' && tech.payMode !== 'percent_after_materials') { tech.payMode = 'percent'; changed = true }
+    if (!tech.flatByItem) { tech.flatByItem = {}; changed = true }
+    if (typeof tech.tipsEnabled !== 'boolean') { tech.tipsEnabled = true; changed = true }
+    if (!tech.tipSplit) { tech.tipSplit = 'tech'; changed = true }
+    if (typeof tech.tipTechShare !== 'number') { tech.tipTechShare = 1; changed = true }
+    if (!Array.isArray(tech.areas)) { tech.areas = []; changed = true }
+    const zips = tech.areas.filter((area) => area.kind === 'zip' && /^\d{5}$/.test(area.value))
+    if (zips.length !== tech.areas.length) { tech.areas = zips; changed = true }
+  }
+  for (const job of data.jobs) {
+    if (typeof job.recordedByName !== 'string') {
+      job.recordedByName = 'Sample demo'
+      job.recordedByUserId = null
+      changed = true
+    }
+    if (!job.updatedAt) { job.updatedAt = job.createdAt; changed = true }
+    if (job.payTerms === undefined) { job.payTerms = null; changed = true }
+    if (job.status === 'completed' && job.techId && !job.payTerms) {
+      const tech = data.techs.find((entry) => entry.id === job.techId)
+      if (tech) { job.payTerms = termsFor(tech, job.date); changed = true }
+    }
+    for (const line of job.lines) {
+      if (typeof line.quantity !== 'number') { line.quantity = 1; changed = true }
+      if (!line.unit) { line.unit = 'job'; changed = true }
+      if (line.standardPrice === undefined) { line.standardPrice = line.catalogId ? line.price : null; changed = true }
+      if (typeof line.changedFromStandard !== 'boolean') {
+        line.changedFromStandard = !line.catalogId || (line.standardPrice != null && line.price !== line.standardPrice)
+        changed = true
+      }
+      if (typeof line.partsMaterials !== 'boolean') {
+        const item = line.catalogId ? data.catalog.find((entry) => entry.id === line.catalogId) : undefined
+        line.partsMaterials = isMaterialsCategory(item?.category)
+        changed = true
+      }
+    }
+  }
+  for (const photo of data.photos) {
+    if (typeof photo.recordedByName !== 'string') {
+      photo.recordedByName = 'Sample demo'
+      photo.recordedByUserId = null
+      changed = true
+    }
+  }
+  for (const invoice of data.invoices ?? []) {
+    if (typeof invoice.recordedByName !== 'string') {
+      invoice.recordedByName = 'Sample demo'
+      invoice.recordedByUserId = null
+      changed = true
+    }
+  }
+  for (const entry of data.auditLog) {
+    if (entry.userId === undefined) { entry.userId = null; changed = true }
+  }
+  for (const user of data.users) {
+    if (user.nameConfirmed === undefined) { user.nameConfirmed = true; changed = true }
+  }
+  if (!data.settings.reviewUrl || data.settings.reviewUrl.includes('example.com')) {
+    data.settings.reviewUrl = REVIEW_URL
+    changed = true
   }
   return changed
 }
 
 function withoutSecrets(data: StoreData): StoreData {
-  return { ...data, users: [], sessions: [] }
+  const viewer = currentViewer()
+  return {
+    ...data,
+    users: [],
+    sessions: [],
+    auditLog: !viewer || viewer.role === 'owner' ? (data.auditLog ?? []) : [],
+  }
+}
+
+function audit(data: StoreData, action: AuditEntry['action'], detail: string) {
+  if (!Array.isArray(data.auditLog)) data.auditLog = []
+  const viewer = currentViewer()
+  data.auditLog.push({
+    id: uid('aud'),
+    at: new Date().toISOString(),
+    actor: viewer?.name ?? 'Sample demo',
+    role: viewer?.role ?? 'demo',
+    action,
+    detail,
+    userId: viewer?.userId ?? null,
+  })
+}
+
+function actorStamp() {
+  const viewer = currentViewer()
+  return {
+    recordedByName: viewer?.name?.trim() || (viewer ? 'Signed in' : 'Sample demo'),
+    recordedByUserId: viewer?.userId ?? null,
+  }
+}
+
+function assignZips(data: StoreData, techId: string, zips: string[]) {
+  const viewer = currentViewer()
+  const now = new Date().toISOString()
+  if (!Array.isArray(data.zipMoves)) data.zipMoves = []
+  for (const zip of zips) {
+    for (const other of data.techs) {
+      if (other.id === techId) continue
+      if (!other.areas.some((area) => area.value === zip)) continue
+      other.areas = other.areas.filter((area) => area.value !== zip)
+      data.zipMoves.push({
+        id: uid('zip'),
+        zip,
+        fromTechId: other.id,
+        toTechId: techId,
+        at: now,
+        actor: viewer?.name ?? 'Sample demo',
+        actorUserId: viewer?.userId ?? null,
+      })
+      audit(data, 'pay_rule', `ZIP ${zip} moved from ${other.name} to ${data.techs.find((tech) => tech.id === techId)?.name ?? techId}.`)
+    }
+  }
+  const tech = data.techs.find((entry) => entry.id === techId)
+  if (!tech) return
+  const previous = new Set(tech.areas.map((area) => area.value))
+  tech.areas = zips.map((zip) => ({ id: uid('area'), kind: 'zip' as const, value: zip }))
+  for (const zip of zips) {
+    if (previous.has(zip)) continue
+    const alreadyLogged = data.zipMoves.some((move) => move.zip === zip && move.toTechId === techId && move.at === now)
+    if (alreadyLogged) continue
+    data.zipMoves.push({
+      id: uid('zip'),
+      zip,
+      fromTechId: null,
+      toTechId: techId,
+      at: now,
+      actor: viewer?.name ?? 'Sample demo',
+      actorUserId: viewer?.userId ?? null,
+    })
+  }
+}
+
+function termsFor(tech: Tech, effectiveDate: string): PayTerms {
+  return {
+    mode: tech.payMode === 'flat' || tech.payMode === 'percent_after_materials' ? tech.payMode : 'percent',
+    commissionRate: tech.commissionRate,
+    flatByItem: { ...(tech.flatByItem ?? {}) },
+    tipsEnabled: tech.tipsEnabled !== false,
+    tipSplit: tech.tipSplit ?? 'tech',
+    tipTechShare: tech.tipTechShare ?? 1,
+    effectiveDate,
+  }
+}
+
+async function noteCalendar(data: StoreData, job: { id: string; date: string; start: string; end: string; customerId: string }, action: 'create' | 'update') {
+  const customer = data.customers.find((entry) => entry.id === job.customerId)
+  const title = customer?.name ?? 'Job'
+  await googleCalendar.upsertJobEvent({ jobId: job.id, title, date: job.date, start: job.start, end: job.end })
+  if (!Array.isArray(data.calendarOutbox)) data.calendarOutbox = []
+  data.calendarOutbox.push({
+    id: uid('cal'),
+    jobId: job.id,
+    action,
+    title,
+    date: job.date,
+    start: job.start,
+    end: job.end,
+    mode: 'dry_run',
+    createdAt: new Date().toISOString(),
+  })
 }
 
 export class Store {
@@ -275,6 +525,17 @@ export class Store {
 
   private async update<T>(fn: (data: StoreData) => T | Promise<T>): Promise<T> {
     const task = this.queue.then(async () => {
+      if (this.backend === 'postgres') {
+        if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+        return withLockedDocument(this.db, async (loaded) => {
+          const data = loaded ?? this.data
+          ensureCollections(data)
+          shiftStore(data, nyDateISO())
+          const result = await fn(data)
+          this.data = data
+          return { data, result }
+        })
+      }
       shiftStore(this.data, nyDateISO())
       const result = await fn(this.data)
       await this.persist(this.data)
@@ -289,6 +550,13 @@ export class Store {
 
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
     const task = this.queue.then(async () => {
+      if (this.backend === 'postgres' && this.db) {
+        const loaded = await readAppDocument(this.db)
+        if (loaded) {
+          ensureCollections(loaded)
+          this.data = loaded
+        }
+      }
       if (shiftStore(this.data, nyDateISO())) await this.persist(this.data)
       return fn(this.data)
     })
@@ -313,12 +581,13 @@ export class Store {
 
   reset() {
     officeOnly()
-    return this.update(() => {
-      const users = this.data.users ?? []
-      const sessions = this.data.sessions ?? []
-      this.data = createSeed(nyDateISO())
-      this.data.users = users
-      this.data.sessions = sessions
+    return this.update((data) => {
+      const users = data.users ?? []
+      const sessions = data.sessions ?? []
+      const seeded = createSeed(nyDateISO())
+      for (const key of Object.keys(data)) delete (data as Record<string, unknown>)[key]
+      Object.assign(data, seeded, { users, sessions })
+      this.data = data
       return { ok: true as const }
     })
   }
@@ -352,6 +621,7 @@ export class Store {
   }
 
   async saveCatalog(input: Partial<CatalogItem> & { id?: string }) {
+    officeOnly()
     const name = text(input.name, 80)
     if (!name) throw new HttpError(400, 'Service name is required.')
     const price = amountOf(input.price ?? 0, 'Price')
@@ -365,9 +635,13 @@ export class Store {
         item.name = name
         item.category = text(input.category, 40) || item.category
         item.description = text(input.description, 180)
+        const previous = item.price
         item.price = price
         item.checklist = checklist
         if (typeof input.active === 'boolean') item.active = input.active
+        if (input.unit) item.unit = text(input.unit, 20) || item.unit
+        if (input.sortOrder != null && Number.isFinite(Number(input.sortOrder))) item.sortOrder = Number(input.sortOrder)
+        if (previous !== price) audit(data, 'price_change', `Catalog price for ${item.name} changed from $${previous.toFixed(2)} to $${price.toFixed(2)}.`)
         return clone(item)
       }
       const item: CatalogItem = {
@@ -378,6 +652,9 @@ export class Store {
         price,
         checklist,
         active: true,
+        unit: text(input.unit, 20) || 'job',
+        sortOrder: Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : data.catalog.length + 1,
+        sample: input.sample !== false,
       }
       data.catalog.push(item)
       return clone(item)
@@ -393,6 +670,18 @@ export class Store {
     return this.update((data) => {
       const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
       tech.commissionRate = round2(percent / 100)
+      if (tech.payMode === 'flat') tech.payMode = 'percent'
+      const viewer = currentViewer()
+      data.payRuleLog.push({
+        id: uid('payrule'),
+        techId: tech.id,
+        at: new Date().toISOString(),
+        effectiveDate: nyDateISO(),
+        actor: viewer?.name ?? 'Sample demo',
+        actorUserId: viewer?.userId ?? null,
+        detail: `Commission set to ${percent}% starting ${nyDateISO()}. Past completed jobs keep the earlier rate.`,
+      })
+      audit(data, 'pay_rule', `Pay rule for ${tech.name} changed. Effective ${nyDateISO()}.`)
       return clone(tech)
     })
   }
@@ -421,10 +710,19 @@ export class Store {
       if (split !== undefined) data.settings.misterBrushSplit = split
       if (input.cardSurchargePercent != null) {
         const percent = Number(input.cardSurchargePercent)
-        if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
-          throw new HttpError(400, 'Card surcharge needs to be between 0% and 100%.')
+        if (!Number.isFinite(percent) || percent < 0 || percent > 3) {
+          throw new HttpError(400, 'Card surcharge needs to be between 0% and 3%.')
         }
-        data.settings.cardSurchargePercent = clampSurchargePercent(percent)
+        const next = clampSurchargePercent(percent)
+        if (next !== data.settings.cardSurchargePercent) {
+          audit(data, 'price_change', `Card surcharge changed from ${data.settings.cardSurchargePercent}% to ${next}%.`)
+        }
+        data.settings.cardSurchargePercent = next
+      }
+      if (input.payOverTimeMinimum != null) {
+        const minimum = Number(input.payOverTimeMinimum)
+        if (!Number.isFinite(minimum) || minimum < 0) throw new HttpError(400, 'Pay-over-time amount needs to be zero or more.')
+        data.settings.payOverTimeMinimum = round2(minimum)
       }
       return clone(data.settings)
     })
@@ -433,7 +731,9 @@ export class Store {
   private jobFrom(data: StoreData, input: Record<string, unknown>, existing?: Job): Job {
     const customerId = text(input.customerId ?? existing?.customerId, 40)
     must(data.customers.find((c) => c.id === customerId), 'Pick a customer.')
-    const techIdRaw = input.techId === undefined ? existing?.techId ?? null : input.techId
+    const customer = data.customers.find((c) => c.id === customerId)
+    const suggested = !existing && input.techId === undefined ? techIdForZip(data.techs, customer?.zip ?? '') : null
+    const techIdRaw = input.techId === undefined ? existing?.techId ?? suggested : input.techId
     const techId = techIdRaw ? text(techIdRaw, 40) : null
     if (techId) must(data.techs.find((t) => t.id === techId), 'Pick a technician.')
     const date = text(input.date ?? existing?.date, 10)
@@ -458,21 +758,38 @@ export class Store {
           catalogId,
           name: item.name,
           price: item.price,
+          quantity: 1,
+          unit: item.unit || 'job',
+          standardPrice: item.price,
+          changedFromStandard: false,
+          partsMaterials: isMaterialsCategory(item.category),
           checklist: checklistFrom(item.checklist),
         }
         return line
       })
     }
     if (Array.isArray(input.lines)) {
-      lines = (input.lines as { id?: string; name?: string; price?: number; catalogId?: string | null }[]).map((line) => {
+      lines = (input.lines as { id?: string; name?: string; price?: number; catalogId?: string | null; partsMaterials?: boolean }[]).map((line) => {
         const previous = existing?.lines.find((item) => item.id === line.id)
         const price = amountOf(line.price, 'Line price')
+        const catalogId = previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null)
+        const item = catalogId ? data.catalog.find((entry) => entry.id === catalogId) : undefined
+        const standard = item?.price ?? previous?.standardPrice ?? null
+        const quantity = Number((line as { quantity?: number }).quantity ?? previous?.quantity ?? 1)
+        const partsMaterials = typeof line.partsMaterials === 'boolean'
+          ? line.partsMaterials
+          : previous?.partsMaterials ?? isMaterialsCategory(item?.category)
         return {
           id: previous?.id ?? uid('line'),
-          catalogId: previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null),
+          catalogId,
           name: text(line.name, 80) || previous?.name || 'Service',
           price,
-          checklist: previous?.checklist ?? checklistFrom(['Walk the job', 'Before and after photos', 'Customer walkthrough']),
+          quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+          unit: previous?.unit || item?.unit || 'job',
+          standardPrice: standard,
+          changedFromStandard: !catalogId || (standard != null && price !== standard) || quantity !== 1,
+          partsMaterials,
+          checklist: previous?.checklist ?? checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
         }
       })
       if (lines.length === 0) throw new HttpError(400, 'Pick at least one service.')
@@ -494,6 +811,10 @@ export class Store {
       paySignName: existing?.paySignName ?? '',
       paySignDataUrl: existing?.paySignDataUrl ?? '',
       paySignedAt: existing?.paySignedAt ?? null,
+      recordedByName: existing?.recordedByName || actorStamp().recordedByName,
+      recordedByUserId: existing?.recordedByUserId ?? actorStamp().recordedByUserId,
+      updatedAt: new Date().toISOString(),
+      payTerms: existing?.payTerms ?? null,
     }
   }
 
@@ -504,8 +825,8 @@ export class Store {
       data.jobs.push(job)
       const customer = data.customers.find((c) => c.id === job.customerId)
       await highlevel.pushContact({ name: customer?.name ?? '', phone: customer?.phone ?? '' })
-      await googleCalendar.upsertJobEvent({ jobId: job.id, title: customer?.name ?? 'Job', date: job.date })
-      data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created in the demo. Calendar is not connected.', createdAt: new Date().toISOString() })
+      await noteCalendar(data, job, 'create')
+      data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created in the demo. Calendar stayed in dry-run. Nothing was written to Google.', createdAt: new Date().toISOString() })
       return clone(job)
     })
   }
@@ -515,9 +836,13 @@ export class Store {
     return this.update(async (data) => {
       const index = data.jobs.findIndex((job) => job.id === id)
       if (index < 0) throw new HttpError(404, 'Job not found.')
-      const job = this.jobFrom(data, input, data.jobs[index])
+      const before = data.jobs[index]
+      const previousPrice = before.lines.reduce((sum, line) => sum + line.price, 0)
+      const job = this.jobFrom(data, input, before)
       data.jobs[index] = job
-      await googleCalendar.upsertJobEvent({ jobId: job.id, title: job.id, date: job.date })
+      const nextPrice = job.lines.reduce((sum, line) => sum + line.price, 0)
+      if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from $${previousPrice.toFixed(2)} to $${nextPrice.toFixed(2)}.`)
+      await noteCalendar(data, job, 'update')
       return clone(job)
     })
   }
@@ -544,6 +869,12 @@ export class Store {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
       job.status = status
+      job.updatedAt = new Date().toISOString()
+      Object.assign(job, actorStamp())
+      if (status === 'completed' && job.techId) {
+        const tech = data.techs.find((entry) => entry.id === job.techId)
+        if (tech) job.payTerms = termsFor(tech, nyDateISO())
+      }
       const note = status === 'on_my_way' ? 'Status set to On my way. No text was sent.' : `Status set to ${status.replaceAll('_', ' ')}.`
       data.activity.push({ id: uid('act'), jobId: id, text: note, createdAt: new Date().toISOString() })
       if (status === 'completed') {
@@ -585,15 +916,17 @@ export class Store {
         label: text(input.label, 40) || (kind === 'before' ? 'Before' : 'After'),
         dataUrl,
         createdAt: new Date().toISOString(),
+        ...actorStamp(),
       }
       data.photos.push(photo)
       return clone(photo)
     })
   }
 
-  async recordTap(id: string, input: { amount?: number; tip?: number; outcome?: string }) {
+  async recordTap(id: string, input: { amount?: number; tip?: number; outcome?: string; funding?: string }) {
     const outcome = input.outcome === 'declined' ? 'declined' : 'succeeded'
     const tip = tipOf(input.tip)
+    const funding = fundingOf(input.funding)
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
@@ -602,6 +935,7 @@ export class Store {
       const reference = `TEST-${outcome === 'succeeded' ? 'TAP' : 'DECLINE'}-${uid('x').slice(-4).toUpperCase()}`
       const percent = cardPercent(data)
       const charged = outcome === 'succeeded' ? amount : 0
+      const fee = outcome === 'succeeded' ? feeFor(charged, percent, 'tap_to_pay', funding) : { surcharge: 0, surchargePercent: 0 }
       const payment = {
         id: uid('pay'),
         jobId: id,
@@ -609,16 +943,20 @@ export class Store {
         status: outcome === 'succeeded' ? 'succeeded' as const : 'failed' as const,
         amount: charged,
         tip: outcome === 'succeeded' ? tip : 0,
-        surcharge: outcome === 'succeeded' ? cardSurchargeAmount(charged, percent) : 0,
-        surchargePercent: outcome === 'succeeded' ? percent : 0,
+        surcharge: fee.surcharge,
+        surchargePercent: fee.surchargePercent,
         reference,
         brand: outcome === 'succeeded' ? 'Visa' : '',
         last4: outcome === 'succeeded' ? '4242' : '',
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
-      if (outcome === 'succeeded') issueInvoice(data, payment)
+      if (outcome === 'succeeded') {
+        issueInvoice(data, payment)
+        audit(data, 'payment', `Tap to Pay test payment ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
+      }
       data.activity.push({
         id: uid('act'),
         jobId: id,
@@ -661,8 +999,10 @@ export class Store {
         last4: '',
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
+      audit(data, 'payment', `Zelle ${payment.reference} marked pending for $${payment.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: id,
@@ -680,7 +1020,8 @@ export class Store {
   }
 
   async resolvePayment(paymentId: string, action: 'confirm' | 'clear') {
-    officeOnly()
+    if (action === 'confirm') ownerOnly()
+    else officeOnly()
     return this.update(async (data) => {
       const payment = must(data.payments.find((entry) => entry.id === paymentId), 'Payment not found.')
       if (payment.status !== 'pending') throw new HttpError(400, 'That payment is not waiting on the bank.')
@@ -695,6 +1036,7 @@ export class Store {
         })
         const job = data.jobs.find((entry) => entry.id === payment.jobId)
         issueInvoice(data, payment)
+        audit(data, 'zelle_confirm', `Zelle ${payment.reference} confirmed for $${payment.amount.toFixed(2)}.`)
         await queueCrm(data, {
           kind: 'payment_recorded',
           jobId: payment.jobId,
@@ -813,30 +1155,40 @@ export class Store {
       email: BRAND.email,
       business: BRAND.name,
       legalName: BRAND.legalName,
+      reviewUrl: data.settings.reviewUrl || REVIEW_URL,
+      showReview: invoice.delivery !== 'suppressed',
     }
   }
 
   async payToken(token: string, body: Record<string, unknown>) {
     assertNoCardFields(body)
     const method = body.method
-    if (method !== 'card' && method !== 'apple_pay' && method !== 'google_pay' && method !== 'zelle') {
-      throw new HttpError(400, 'Choose card, Apple Pay, Google Pay, or Zelle.')
+    if (method === 'check' || method === 'cheque') throw new HttpError(400, 'Checks are not accepted.')
+    if (typeof method === 'string' && isDroppedPayMethod(method)) {
+      throw new HttpError(400, 'That payment method is not offered.')
+    }
+    if (!LINK_METHODS.includes(method as PayMethod)) {
+      throw new HttpError(400, 'Choose a payment method on this page, or Zelle.')
     }
     if (method === 'zelle') return this.payLinkZelle(token, body.tip)
     const outcome = body.outcome === 'failed' ? 'failed' : 'succeeded'
     const tip = tipOf(body.tip)
     const last4 = method === 'card' && /^\d{4}$/.test(String(body.last4 ?? '')) ? String(body.last4) : ''
+    const funding = CARD_METHODS.includes(method as PayMethod) ? fundingOf(body.funding) : 'non_card'
+    if (CARD_METHODS.includes(method as PayMethod) && funding === 'unknown' && outcome === 'succeeded') {
+      throw new HttpError(400, 'Choose credit, debit, or prepaid before paying.')
+    }
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
       requireSigned(job)
-      if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+      if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, view }
       if (outcome === 'failed') {
         data.payments.push({
           id: uid('pay'),
           jobId: view.jobId,
-          method,
+          method: method as PayMethod,
           status: 'failed',
           amount: 0,
           tip: 0,
@@ -847,37 +1199,59 @@ export class Store {
           last4: '',
           createdAt: new Date().toISOString(),
           confirmedAt: null,
+        ...actorStamp(),
         })
         data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer pay page practice decline. No card was charged.', createdAt: new Date().toISOString() })
         return { alreadyPaid: false as const, paid: false as const, view: this.publicPay(data, token) }
       }
-      const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
+      const brands: Record<string, string> = {
+        card: 'Visa',
+        apple_pay: 'Apple Pay',
+        google_pay: 'Google Pay',
+        klarna: 'Klarna',
+        affirm: 'Affirm',
+        amazon_pay: 'Amazon Pay',
+        link: 'Link',
+      }
       const percent = cardPercent(data)
+      const fee = feeFor(view.balance, percent, method as PayMethod, funding)
+      const settlesLater = false
       const payment: Payment = {
         id: uid('pay'),
         jobId: view.jobId,
         method: method as PayMethod,
-        status: 'succeeded',
+        status: settlesLater ? 'pending' : 'succeeded',
         amount: view.balance,
         tip,
-        surcharge: cardSurchargeAmount(view.balance, percent),
-        surchargePercent: percent,
+        surcharge: fee.surcharge,
+        surchargePercent: fee.surchargePercent,
         reference: `TEST-LINK-${uid('x').slice(-4).toUpperCase()}`,
-        brand: brands[method] ?? 'Card',
+        brand: brands[String(method)] ?? 'Card',
         last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
-      issueInvoice(data, payment)
-      data.activity.push({ id: uid('act'), jobId: view.jobId, text: 'Customer paid on the TEST pay page. No live charge was made.', createdAt: new Date().toISOString() })
+      if (!settlesLater) issueInvoice(data, payment)
+      audit(data, 'payment', `Pay link test payment ${payment.reference} recorded for $${payment.amount.toFixed(2)}.`)
+      data.activity.push({
+        id: uid('act'),
+        jobId: view.jobId,
+        text: settlesLater
+          ? 'Customer started a TEST bank payment. The invoice waits until it settles. No live charge was made.'
+          : 'Customer paid on the TEST pay page. No live charge was made.',
+        createdAt: new Date().toISOString(),
+      })
       await queueCrm(data, {
         kind: 'payment_recorded',
         jobId: view.jobId,
-        summary: `Test ${method.replaceAll('_', ' ')} payment recorded on the pay link. No live charge was made.`,
+        summary: settlesLater
+          ? 'Test bank payment is processing on the pay link. The invoice is not final yet.'
+          : `Test ${String(method).replaceAll('_', ' ')} payment recorded on the pay link. No live charge was made.`,
         customerContact: customerContactFor(job),
       })
-      return { alreadyPaid: false as const, paid: true as const, view: this.publicPay(data, token) }
+      return { alreadyPaid: false as const, paid: !settlesLater, view: this.publicPay(data, token) }
     })
   }
 
@@ -887,7 +1261,7 @@ export class Store {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
       requireSigned(job)
-      if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+      if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
       if (view.balance <= 0) return { alreadyPaid: true as const, paid: false as const, view }
       const payment = {
         id: uid('pay'),
@@ -903,8 +1277,10 @@ export class Store {
         last4: '',
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
       data.payments.push(payment)
+      audit(data, 'payment', `Zelle ${payment.reference} marked pending from the pay link for $${payment.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
@@ -938,9 +1314,12 @@ export class Store {
       date: job.date,
       ...money,
       held: data.payments.some((payment) => payment.jobId === job.id && payment.status === 'pending'),
+      pendingMethod: data.payments.find((payment) => payment.jobId === job.id && payment.status === 'pending')?.method ?? null,
       signed: signedJob(job),
       signatureName: job.paySignName,
       surchargePercent: cardPercent(data),
+      payOverTime: payOverTimeAvailable(money.balance, data.settings.payOverTimeMinimum),
+      payOverTimeMinimum: data.settings.payOverTimeMinimum,
       invoiceId: [...(data.invoices ?? [])].reverse().find((entry) => entry.jobId === job.id)?.id ?? null,
       business: BRAND.name,
       legalName: BRAND.legalName,
@@ -963,11 +1342,9 @@ export class Store {
     const view = await this.payView(token)
     if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
     if (stripePlan().mode !== 'stripe_test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
-    if (view.held) throw new HttpError(409, 'A Zelle payment is waiting on the office. This link is paused.')
+    if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
     if (view.balance <= 0) return { alreadyPaid: true as const, view }
-    const surcharge = cardSurchargeAmount(view.balance, view.surchargePercent)
     const lines = [{ name: 'Express Air Solutions', amountCents: Math.round(view.balance * 100) }]
-    if (surcharge > 0) lines.push({ name: 'Card surcharge', amountCents: Math.round(surcharge * 100) })
     if (tip > 0) lines.push({ name: 'Tip', amountCents: Math.round(tip * 100) })
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const started = await createStripeTestCheckout({
@@ -1002,82 +1379,474 @@ export class Store {
         : 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.'
       throw new HttpError(400, message)
     }
-    return this.recordCheckout(token, sessionId, read.amountCents, read.wallet, read.last4, read.brand)
+    const reference = read.paymentIntentId || sessionId
+    return this.recordStripePayment(token, reference, read.amountCents, read, read.status === 'paid' ? 'succeeded' : 'pending')
+  }
+
+  async quoteStripeIntent(token: string, confirmationTokenId: string, tipInput: unknown) {
+    this.requireStripeTest()
+    const view = await this.payView(token)
+    if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
+    if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
+    if (view.balance <= 0) return { alreadyPaid: true as const, view }
+    const tip = tipOf(tipInput)
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
+    if (!read.ok) throw new HttpError(read.reason === 'live_key' || read.reason === 'live_session' ? 400 : 502, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    if (isDroppedPayMethod(read.method)) throw new HttpError(400, 'That payment method is not offered.')
+    const fee = feeFor(view.balance, view.surchargePercent, read.method, read.funding)
+    const amountCents = Math.round(round2(view.balance + fee.surcharge + tip) * 100)
+    const started = await createStripeTestIntent({
+      secret,
+      token,
+      jobId: view.jobId,
+      amountCents,
+      surchargeCents: Math.round(fee.surcharge * 100),
+      tipCents: Math.round(tip * 100),
+      balanceCents: Math.round(view.balance * 100),
+    })
+    if (!started.ok) {
+      const message = started.reason === 'surcharge'
+        ? 'That credit-card fee is higher than Stripe allows for this card. Nothing was charged.'
+        : 'Stripe test payment did not start. Nothing was charged.'
+      throw new HttpError(502, message)
+    }
+    return {
+      paymentIntentId: started.id,
+      clientSecret: started.clientSecret,
+      publishableKey: stripePlan().publishableKey,
+      funding: read.funding,
+      method: read.method,
+      surcharge: fee.surcharge,
+      surchargePercent: fee.surchargePercent,
+      tip,
+      balance: view.balance,
+      total: round2(view.balance + fee.surcharge + tip),
+    }
+  }
+
+  async confirmStripeIntent(token: string, input: { paymentIntentId?: string; confirmationTokenId?: string }, origin: string) {
+    this.requireStripeTest()
+    if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) throw new HttpError(400, 'Could not build the return link.')
+    const paymentIntentId = String(input.paymentIntentId ?? '')
+    const confirmationTokenId = String(input.confirmationTokenId ?? '')
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const view = await this.payView(token)
+    if (!view.signed) throw new HttpError(400, 'Sign and type your name before paying.')
+    const quoted = await readStripeTestIntent({ secret, paymentIntentId })
+    if (!quoted.ok || quoted.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+    const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
+    if (!read.ok) throw new HttpError(400, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    if (isDroppedPayMethod(read.method)) throw new HttpError(400, 'That payment method is not offered.')
+    const fee = feeFor(view.balance, view.surchargePercent, read.method, read.funding)
+    const expected = Math.round(round2(view.balance + fee.surcharge + quoted.tipCents / 100) * 100)
+    if (quoted.amountCents !== expected || quoted.surchargeCents !== Math.round(fee.surcharge * 100)) {
+      throw new HttpError(409, 'The fee changed after the card was checked. Review the total before paying.')
+    }
+    const confirmed = await confirmStripeTestIntent({
+      secret,
+      paymentIntentId,
+      confirmationTokenId,
+      returnUrl: `${origin}/pay/${encodeURIComponent(token)}?intent=${encodeURIComponent(paymentIntentId)}`,
+      amountCents: quoted.amountCents,
+      surchargeCents: quoted.surchargeCents,
+    })
+    if (!confirmed.ok) throw new HttpError(502, 'Stripe test payment did not confirm. Nothing was recorded as paid.')
+    return this.settleIntent(token, confirmed, read)
+  }
+
+  async finishStripeIntent(token: string, paymentIntentId: string) {
+    this.requireStripeTest()
+    const secret = process.env.STRIPE_SECRET_KEY ?? ''
+    const intent = await readStripeTestIntent({ secret, paymentIntentId })
+    if (!intent.ok || intent.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+    let method: MethodRead = { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }
+    return this.settleIntent(token, intent, method)
   }
 
   async recordStripeWebhook(event: unknown) {
     const body = event as {
       type?: string
       livemode?: boolean
-      data?: { object?: { id?: string; livemode?: boolean; payment_status?: string; amount_total?: number; client_reference_id?: string; metadata?: { payToken?: string } } }
+      data?: {
+        object?: {
+          id?: string
+          livemode?: boolean
+          payment_status?: string
+          amount_total?: number
+          amount?: number
+          status?: string
+          client_reference_id?: string
+          payment_intent?: string | { id?: string }
+          payment_method?: string | { id?: string }
+          metadata?: Record<string, string> & { payToken?: string; surchargeCents?: string; tipCents?: string }
+          amount_received?: number
+          created?: number
+          description?: string | null
+          payment_method_details?: { type?: string; card_present?: { brand?: string; last4?: string; funding?: string }; interac_present?: { brand?: string; last4?: string; funding?: string } }
+          charges?: { data?: { payment_method_details?: { type?: string } }[] }
+        }
+      }
     }
     if (body.livemode === true || body.data?.object?.livemode === true) {
       return { ignored: true as const, reason: 'live' }
     }
-    if (body.type !== 'checkout.session.completed') return { ignored: true as const }
-    const session = body.data?.object
-    if (!session || session.payment_status !== 'paid') return { ignored: true as const, reason: 'unpaid' }
-    const token = session.metadata?.payToken || session.client_reference_id || ''
-    const sessionId = session.id ?? ''
-    const amountCents = session.amount_total
+    const object = body.data?.object
+    if (body.type === 'payment_intent.succeeded' || body.type === 'charge.succeeded') {
+      const inPerson = this.inPersonEvent(body.type, object)
+      if (inPerson) return this.recordInPersonPayment(inPerson)
+    }
+    if (body.type === 'payment_intent.processing' || body.type === 'payment_intent.succeeded' || body.type === 'payment_intent.payment_failed') {
+      const token = object?.metadata?.payToken ?? ''
+      const intentId = object?.id ?? ''
+      const amountCents = object?.amount
+      if (!token) return { ignored: true as const, reason: 'no_pay_link' }
+      if (!intentId.startsWith('pi_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
+        throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+      }
+      const method = await this.webhookMethod(object?.payment_method)
+      if (body.type === 'payment_intent.processing') return this.recordStripePayment(token, intentId, amountCents, method, 'pending')
+      if (body.type === 'payment_intent.payment_failed') return this.recordStripePayment(token, intentId, amountCents, method, 'failed')
+      return this.recordStripePayment(token, intentId, amountCents, method, 'succeeded')
+    }
+    if (body.type !== 'checkout.session.completed' && body.type !== 'checkout.session.async_payment_succeeded' && body.type !== 'checkout.session.async_payment_failed') {
+      return { ignored: true as const }
+    }
+    const session = object
+    const token = session?.metadata?.payToken || session?.client_reference_id || ''
+    const sessionId = session?.id ?? ''
+    const intentId = typeof session?.payment_intent === 'string' ? session.payment_intent : session?.payment_intent?.id ?? ''
+    const reference = intentId.startsWith('pi_') ? intentId : sessionId
+    const amountCents = session?.amount_total
     if (!token || !sessionId.startsWith('cs_test_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
       throw new HttpError(400, 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.')
     }
-    return this.recordCheckout(token, sessionId, amountCents, 'card', '', 'Card')
+    if (body.type === 'checkout.session.async_payment_failed') {
+      return this.recordStripePayment(token, reference, amountCents, { method: 'ach', funding: 'non_card', last4: '', brand: 'US bank account' }, 'failed')
+    }
+    if (body.type === 'checkout.session.completed' && session?.payment_status !== 'paid') {
+      return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }, 'pending')
+    }
+    return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }, 'succeeded')
   }
 
-  private async recordCheckout(
+  private inPersonEvent(type: string, object: {
+    id?: string
+    amount?: number
+    amount_received?: number
+    created?: number
+    description?: string | null
+    metadata?: Record<string, string> | { payToken?: string }
+    payment_intent?: string | { id?: string }
+    payment_method_details?: { type?: string; card_present?: { brand?: string; last4?: string; funding?: string }; interac_present?: { brand?: string; last4?: string; funding?: string } }
+    charges?: { data?: { payment_method_details?: { type?: string } }[] }
+  } | undefined) {
+    if (!object) return null
+    const metadata = object.metadata ?? {}
+    if (metadata.payToken) return null
+    const details = object.payment_method_details
+    const present = details?.type === 'card_present' || details?.type === 'interac_present'
+      || object.charges?.data?.some((charge) => charge.payment_method_details?.type === 'card_present' || charge.payment_method_details?.type === 'interac_present')
+    const checkoutSession = 'checkout_session' in object || 'session' in object
+    const noted = Boolean(readTapReference(`${object.description ?? ''} ${Object.values(metadata).join(' ')}`))
+    if (!present && checkoutSession) return null
+    if (!present && type === 'charge.succeeded') {
+      const online = Boolean(details?.type && details.type !== 'card_present' && details.type !== 'interac_present')
+      if (online && !noted) return null
+    }
+    const intentId = type === 'payment_intent.succeeded'
+      ? object.id ?? ''
+      : typeof object.payment_intent === 'string' ? object.payment_intent : object.payment_intent?.id ?? ''
+    const chargeId = type === 'charge.succeeded' ? object.id ?? '' : ''
+    const paymentId = intentId.startsWith('pi_') ? intentId : chargeId
+    const amountCents = typeof object.amount_received === 'number' ? object.amount_received : object.amount
+    if (!paymentId || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) return null
+    const card = details?.card_present ?? details?.interac_present
+    const created = typeof object.created === 'number' ? new Date(object.created * 1000) : new Date()
+    return {
+      paymentId,
+      chargeId,
+      amount: round2(amountCents / 100),
+      description: object.description ?? '',
+      metadata,
+      funding: card?.funding ?? '',
+      last4: card?.last4 && /^\d{4}$/.test(card.last4) ? card.last4 : '',
+      brand: card?.brand?.slice(0, 20) || 'Card',
+      day: nyDateISO(created),
+    }
+  }
+
+  private async recordInPersonPayment(input: {
+    paymentId: string
+    chargeId: string
+    amount: number
+    description: string
+    metadata: Record<string, string>
+    funding: string
+    last4: string
+    brand: string
+    day: string
+  }) {
+    return this.update(async (data) => {
+      if (!Array.isArray(data.processedStripeIds)) data.processedStripeIds = []
+      if (!Array.isArray(data.unmatchedPayments)) data.unmatchedPayments = []
+      const ids = [input.paymentId, input.chargeId].filter(Boolean)
+      if (ids.some((id) => data.processedStripeIds.includes(id) || data.payments.some((payment) => payment.reference === id) || data.unmatchedPayments.some((row) => row.stripePaymentId === id || row.chargeId === id))) {
+        return { ignored: true as const, reason: 'duplicate' }
+      }
+      const haystack = `${input.description} ${Object.values(input.metadata).join(' ')}`
+      const reference = readTapReference(haystack) ?? ''
+      const percent = cardPercent(data)
+      let jobId: string | null = null
+      let reason = ''
+      if (reference) {
+        jobId = jobIdForTapReference(data.jobs.map((job) => job.id), reference)
+        const job = jobId ? data.jobs.find((entry) => entry.id === jobId) : undefined
+        if (!job) {
+          jobId = null
+          reason = `Reference ${tapReference(reference)} did not match a job.`
+        } else if (jobMoney(data, job).balance <= 0) {
+          jobId = null
+          reason = `Reference ${tapReference(job.id)} is already paid.`
+        } else if (input.amount + 0.001 < jobMoney(data, job).balance) {
+          jobId = null
+          reason = `Reference ${tapReference(job.id)} was found, but the amount is less than the balance.`
+        }
+      } else {
+        const candidates = data.jobs.filter((job) => {
+          if (!job.techId || job.date !== input.day) return false
+          const balance = jobMoney(data, job).balance
+          return balance > 0 && tapAmountMatches(balance, input.amount, percent)
+        })
+        if (candidates.length === 1) jobId = candidates[0].id
+        else reason = candidates.length === 0
+          ? 'No EAS reference, and the amount did not match an open job for that day.'
+          : 'No EAS reference, and more than one open job matched that amount.'
+      }
+      for (const id of ids) data.processedStripeIds.push(id)
+      if (!jobId) {
+        const row: UnmatchedPayment = {
+          id: uid('unmatched'),
+          stripePaymentId: input.paymentId,
+          chargeId: input.chargeId,
+          amount: input.amount,
+          description: input.description,
+          reference,
+          funding: input.funding,
+          last4: input.last4,
+          brand: input.brand,
+          createdAt: new Date().toISOString(),
+          reason: reason || 'Could not match this Tap to Pay payment.',
+        }
+        data.unmatchedPayments.push(row)
+        audit(data, 'payment', `Unmatched Tap to Pay ${row.stripePaymentId} for $${row.amount.toFixed(2)}. ${row.reason}`)
+        return { matched: false as const, unmatchedId: row.id }
+      }
+      const payment = await this.attachTapPayment(data, jobId, input)
+      return { matched: true as const, jobId, paymentId: payment.id }
+    })
+  }
+
+  private async attachTapPayment(data: StoreData, jobId: string, input: { paymentId: string; amount: number; funding: string; last4: string; brand: string }) {
+    const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+    const balance = jobMoney(data, job).balance
+    if (balance <= 0) throw new HttpError(400, 'That job is already paid.')
+    if (input.amount + 0.001 < balance) throw new HttpError(400, 'That Tap to Pay amount is less than the balance.')
+    const percent = cardPercent(data)
+    const split = tapChargeSplit(balance, input.amount, percent)
+    const funding = fundingOf(input.funding)
+    const surcharge = funding === 'debit' || funding === 'prepaid' ? 0 : split.surcharge
+    const payment: Payment = {
+      id: uid('pay'),
+      jobId,
+      method: 'tap_to_pay',
+      status: 'succeeded',
+      amount: split.amount,
+      tip: surcharge > 0 ? split.tip : round2(split.tip + split.surcharge),
+      surcharge,
+      surchargePercent: surcharge > 0 ? percent : 0,
+      reference: input.paymentId,
+      brand: input.brand || 'Card',
+      last4: input.last4,
+      createdAt: new Date().toISOString(),
+      confirmedAt: null,
+      ...actorStamp(),
+    }
+    if (payment.amount - balance > 0.001) throw new HttpError(400, 'That Tap to Pay amount is higher than the balance.')
+    data.payments.push(payment)
+    issueInvoice(data, payment)
+    audit(data, 'payment', `Tap to Pay ${payment.reference} matched to ${job.id} for $${payment.amount.toFixed(2)}.`)
+    data.activity.push({
+      id: uid('act'),
+      jobId,
+      text: `Tap to Pay from the Stripe app matched ${payment.reference}. No customer message was sent.`,
+      createdAt: new Date().toISOString(),
+    })
+    await queueCrm(data, {
+      kind: 'payment_recorded',
+      jobId,
+      summary: `Tap to Pay ${payment.reference} matched to the job. No customer message was sent.`,
+      customerContact: customerContactFor(job),
+    })
+    return payment
+  }
+
+  listUnmatched() {
+    officeOnly()
+    return this.read((data) => clone(data.unmatchedPayments ?? []))
+  }
+
+  async attachUnmatched(id: string, jobId: string) {
+    officeOnly()
+    return this.update(async (data) => {
+      const row = must((data.unmatchedPayments ?? []).find((entry) => entry.id === id), 'That unmatched payment is not in the list.')
+      if (data.payments.some((payment) => payment.reference === row.stripePaymentId)) {
+        throw new HttpError(409, 'That Stripe payment is already attached.')
+      }
+      const payment = await this.attachTapPayment(data, jobId, {
+        paymentId: row.stripePaymentId,
+        amount: row.amount,
+        funding: row.funding,
+        last4: row.last4,
+        brand: row.brand,
+      })
+      data.unmatchedPayments = data.unmatchedPayments.filter((entry) => entry.id !== id)
+      audit(data, 'payment', `Office attached Tap to Pay ${row.stripePaymentId} to ${jobId}.`)
+      return { payment: clone(payment) }
+    })
+  }
+
+  async markTapPaid(jobId: string, input: { stripePaymentId?: string; amount?: number; funding?: string }) {
+    officeOnly()
+    const stripePaymentId = text(input.stripePaymentId, 80)
+    if (!/^((pi|ch)_[A-Za-z0-9_]+)$/.test(stripePaymentId)) throw new HttpError(400, 'Enter the Stripe payment id.')
+    return this.update(async (data) => {
+      if (!Array.isArray(data.processedStripeIds)) data.processedStripeIds = []
+      const existing = data.payments.find((payment) => payment.reference === stripePaymentId)
+      if (existing) return { payment: clone(existing), already: true as const }
+      const unmatched = (data.unmatchedPayments ?? []).find((row) => row.stripePaymentId === stripePaymentId || row.chargeId === stripePaymentId)
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      const amount = unmatched?.amount ?? (input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount))
+      const payment = await this.attachTapPayment(data, jobId, {
+        paymentId: unmatched?.stripePaymentId ?? stripePaymentId,
+        amount,
+        funding: unmatched?.funding || String(input.funding ?? ''),
+        last4: unmatched?.last4 ?? '',
+        brand: unmatched?.brand ?? 'Card',
+      })
+      if (unmatched) data.unmatchedPayments = data.unmatchedPayments.filter((row) => row.id !== unmatched.id)
+      if (!data.processedStripeIds.includes(payment.reference)) data.processedStripeIds.push(payment.reference)
+      audit(data, 'payment', `Office marked ${jobId} paid by Tap to Pay ${payment.reference}.`)
+      return { payment: clone(payment), already: false as const }
+    })
+  }
+
+  private requireStripeTest() {
+    const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
+    const publishable = publishableKeyKind(process.env.STRIPE_PUBLISHABLE_KEY)
+    if (kind === 'live' || kind === 'invalid' || publishable === 'live' || publishable === 'invalid') {
+      throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
+    }
+    if (stripePlan().mode !== 'stripe_test') throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
+  }
+
+  private async webhookMethod(paymentMethod: string | { id?: string } | undefined): Promise<MethodRead> {
+    const id = typeof paymentMethod === 'string' ? paymentMethod : paymentMethod?.id ?? ''
+    if (!id.startsWith('pm_') || stripeKeyKind(process.env.STRIPE_SECRET_KEY) !== 'test') {
+      return { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }
+    }
+    const read = await readStripePaymentMethod({ secret: process.env.STRIPE_SECRET_KEY ?? '', paymentMethodId: id })
+    if (!read.ok) return { method: 'card', funding: 'unknown', last4: '', brand: 'Card' }
+    return read
+  }
+
+  private async settleIntent(token: string, intent: { id: string; status: string; amountCents: number }, method: MethodRead) {
+    if (intent.status === 'processing') return this.recordStripePayment(token, intent.id, intent.amountCents, method, 'pending')
+    if (intent.status === 'succeeded') return this.recordStripePayment(token, intent.id, intent.amountCents, method, 'succeeded')
+    if (intent.status === 'requires_action' || intent.status === 'requires_confirmation') {
+      return { paid: false as const, requiresAction: intent.status === 'requires_action', clientSecret: 'clientSecret' in intent ? String((intent as { clientSecret?: string }).clientSecret ?? '') : '', view: await this.payView(token) }
+    }
+    if (intent.status === 'requires_payment_method' || intent.status === 'canceled') {
+      return this.recordStripePayment(token, intent.id, intent.amountCents, method, 'failed')
+    }
+    return { paid: false as const, view: await this.payView(token) }
+  }
+
+  private async recordStripePayment(
     token: string,
-    sessionId: string,
+    reference: string,
     amountCents: number,
-    wallet: PayMethod,
-    last4: string,
-    brand: string,
+    method: MethodRead | { method: PayKind; funding: CardFunding | 'non_card'; last4: string; brand: string },
+    status: 'pending' | 'succeeded' | 'failed',
   ) {
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
       requireSigned(job)
-      const existing = data.payments.find((entry) => entry.reference === sessionId)
-      if (existing) return { paid: existing.status === 'succeeded', view: this.publicPay(data, token) }
-      if (view.balance <= 0) return { paid: true as const, view }
+      const existing = data.payments.find((entry) => entry.reference === reference)
+      if (existing?.status === 'succeeded') return { paid: true as const, view: this.publicPay(data, token) }
+      if (existing?.status === 'failed' && status !== 'succeeded') return { paid: false as const, view: this.publicPay(data, token) }
+      if (view.balance <= 0 && !existing) return { paid: true as const, view }
       const percent = cardPercent(data)
-      const surcharge = cardSurchargeAmount(view.balance, percent)
+      const fee = feeFor(view.balance, percent, method.method, method.funding)
       const total = round2(amountCents / 100)
-      if (total + 0.001 < round2(view.balance + surcharge)) throw new HttpError(400, 'That checkout does not cover this job.')
-      const tip = round2(total - view.balance - surcharge)
-      if (tip < 0 || tip > 5000) throw new HttpError(400, 'That checkout amount does not match this job.')
-      const brands: Record<string, string> = { card: 'Visa', apple_pay: 'Apple Pay', google_pay: 'Google Pay' }
-      const payment: Payment = {
+      const chargedFee = total + 0.001 >= round2(view.balance + fee.surcharge) ? fee.surcharge : 0
+      const surcharge = method.funding === 'credit' ? chargedFee : 0
+      if (status !== 'failed' && amountCents > 0 && total + 0.001 < view.balance) {
+        throw new HttpError(400, 'That checkout does not cover this job.')
+      }
+      const tip = status === 'failed' || amountCents <= 0 ? 0 : round2(Math.max(0, total - view.balance - surcharge))
+      if (tip > 5000) throw new HttpError(400, 'That checkout amount does not match this job.')
+      const payment: Payment = existing ?? {
         id: uid('pay'),
         jobId: view.jobId,
-        method: wallet === 'apple_pay' || wallet === 'google_pay' ? wallet : 'card',
-        status: 'succeeded',
-        amount: view.balance,
+        method: method.method,
+        status,
+        amount: status === 'failed' ? 0 : view.balance,
         tip,
-        surcharge,
-        surchargePercent: percent,
-        reference: sessionId,
-        brand: brands[wallet] ?? brand,
-        last4,
+        surcharge: status === 'failed' ? 0 : surcharge,
+        surchargePercent: status === 'failed' || surcharge <= 0 ? 0 : percent,
+        reference,
+        brand: method.brand,
+        last4: method.last4,
         createdAt: new Date().toISOString(),
         confirmedAt: null,
+        ...actorStamp(),
       }
-      data.payments.push(payment)
-      issueInvoice(data, payment)
+      if (existing) {
+        existing.status = status
+        existing.method = method.method
+        existing.amount = status === 'failed' ? 0 : view.balance
+        existing.tip = tip
+        existing.surcharge = status === 'failed' ? 0 : surcharge
+        existing.surchargePercent = status === 'failed' || surcharge <= 0 ? 0 : percent
+        existing.brand = method.brand || existing.brand
+        existing.last4 = method.last4 || existing.last4
+      } else {
+        data.payments.push(payment)
+      }
+      const saved = existing ?? payment
+      if (status === 'succeeded') issueInvoice(data, saved)
+      audit(data, 'payment', `Stripe test payment ${saved.reference} ${status} for $${saved.amount.toFixed(2)}.`)
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
-        text: 'Customer paid on the Stripe TEST checkout. No live charge was made.',
+        text: status === 'succeeded'
+          ? 'Customer paid on the Stripe TEST checkout. No live charge was made.'
+          : status === 'pending'
+            ? 'Stripe TEST payment is processing. The invoice waits until it settles. No live charge was made.'
+            : 'Stripe TEST payment failed. No invoice was created.',
         createdAt: new Date().toISOString(),
       })
-      await queueCrm(data, {
-        kind: 'payment_recorded',
-        jobId: view.jobId,
-        summary: 'Stripe test checkout recorded on the pay link. No live charge was made.',
-        customerContact: customerContactFor(job),
-      })
-      return { paid: true as const, view: this.publicPay(data, token) }
+      if (status === 'succeeded') {
+        await queueCrm(data, {
+          kind: 'payment_recorded',
+          jobId: view.jobId,
+          summary: 'Stripe test payment recorded on the pay link. No live charge was made.',
+          customerContact: customerContactFor(job),
+        })
+      }
+      return { paid: status === 'succeeded', view: this.publicPay(data, token) }
     })
   }
 
@@ -1236,6 +2005,11 @@ export class Store {
             catalogId: item?.id ?? null,
             name: line.name,
             price: line.price,
+            quantity: 1,
+            unit: item?.unit || 'job',
+            standardPrice: item?.price ?? null,
+            changedFromStandard: !item || line.price !== item.price,
+            partsMaterials: isMaterialsCategory(item?.category),
             checklist: checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
           }
         }),
@@ -1245,6 +2019,9 @@ export class Store {
         paySignName: '',
         paySignDataUrl: '',
         paySignedAt: null,
+        ...actorStamp(),
+        updatedAt: new Date().toISOString(),
+        payTerms: null,
       }
       data.jobs.push(job)
       estimate.jobId = job.id
@@ -1307,6 +2084,7 @@ export class Store {
         passwordHash,
         passwordSalt,
         active: true,
+        nameConfirmed: true,
       }
       data.users.push(account)
     })
@@ -1319,7 +2097,7 @@ export class Store {
       const session = data.sessions.find((entry) => entry.tokenHash === tokenHash && entry.expiresAt > new Date().toISOString())
       const user = session ? data.users.find((entry) => entry.id === session.userId && entry.active) : undefined
       if (!user) return null
-      return { role: user.role, techId: user.techId, name: user.name }
+      return { role: user.role, techId: user.techId, name: user.name, userId: user.id }
     })
   }
 
@@ -1332,15 +2110,20 @@ export class Store {
       if (!user || !passwordMatches(password, user.passwordSalt, user.passwordHash)) {
         throw new AccessError(401, data.users.length === 0 ? 'The office login is not set up yet.' : 'That username or password is not right.')
       }
+      if (passwordNeedsRehash(user.passwordHash)) {
+        const next = hashPassword(password)
+        user.passwordHash = next.passwordHash
+        user.passwordSalt = next.passwordSalt
+      }
       const { token, tokenHash } = newSessionToken()
       data.sessions.push({
         id: uid('sess'),
         userId: user.id,
         tokenHash,
         createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+        expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
       })
-      return { token, viewer: { role: user.role, techId: user.techId ?? '', name: user.name } }
+      return { token, viewer: { role: user.role, techId: user.techId ?? '', name: user.name, userId: user.id } }
     })
   }
 
@@ -1353,7 +2136,9 @@ export class Store {
     if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new HttpError(400, 'Username needs 3 to 40 letters or numbers.')
     if (password.length < 8 || password.length > 200) throw new HttpError(400, 'Password needs at least 8 characters.')
     if (!name) throw new HttpError(400, 'Name is required.')
-    const role: Role = input.role === 'owner' ? 'owner' : 'technician'
+    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : 'technician'
+    const viewer = currentViewer()
+    if (role === 'owner' && viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can add another owner.')
     const techId = role === 'technician' ? text(input.techId, 40) : null
     if (role === 'technician' && !techId) throw new HttpError(400, 'Pick the technician this login belongs to.')
     const { passwordSalt, passwordHash } = hashPassword(password)
@@ -1369,9 +2154,510 @@ export class Store {
         passwordHash,
         passwordSalt,
         active: true,
+        nameConfirmed: true,
       }
       data.users.push(account)
+      audit(data, 'user_change', `Login ${username} added as ${role}.`)
       return { id: account.id, username, name, role, techId }
     })
+  }
+
+  listAccounts() {
+    officeOnly()
+    return this.read((data) => data.users.map((user) => ({
+      id: user.id,
+      username: user.username,
+      name: user.name,
+      role: user.role,
+      techId: user.techId,
+      active: user.active,
+    })))
+  }
+
+  async disableAccount(id: string) {
+    if (authPlan().mode !== 'local') throw new AccessError(503, 'Sign-in is not turned on.')
+    officeOnly()
+    return this.update((data) => {
+      const user = must(data.users.find((entry) => entry.id === id), 'Login not found.')
+      const viewer = currentViewer()
+      if (viewer?.userId && viewer.userId === user.id) throw new HttpError(400, 'You cannot disable your own login.')
+      if (user.role === 'owner' && viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can disable an owner login.')
+      if (user.role === 'owner' && data.users.filter((entry) => entry.role === 'owner' && entry.active).length < 2) {
+        throw new HttpError(400, 'Keep at least one owner login.')
+      }
+      user.active = false
+      data.sessions = data.sessions.filter((session) => session.userId !== user.id)
+      audit(data, 'user_change', `Login ${user.username} disabled.`)
+      return { id: user.id, username: user.username, active: false }
+    })
+  }
+
+  auditLog() {
+    ownerOnly()
+    return this.read((data) => clone(data.auditLog ?? []))
+  }
+
+  exportCsv(kind: string) {
+    ownerOnly()
+    return this.read((data) => {
+      if (kind === 'jobs') return jobsCsv(data)
+      if (kind === 'invoices') return invoicesCsv(data)
+      if (kind === 'payments') return paymentsCsv(data)
+      throw new HttpError(400, 'Export jobs, invoices, or payments.')
+    })
+  }
+
+  crmPreview() {
+    officeOnly()
+    return this.read((data) => crmDryRun(data))
+  }
+
+  calendarPreview() {
+    officeOnly()
+    return this.read((data) => clone(data.calendarOutbox ?? []))
+  }
+
+  async importPriceCsv(csv: string) {
+    officeOnly()
+    let rows
+    try {
+      rows = parsePriceCsv(csv)
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : 'Could not read that CSV.')
+    }
+    return this.update((data) => {
+      let added = 0
+      let updated = 0
+      for (const row of rows) {
+        const existing = data.catalog.find((item) => item.category.toLowerCase() === row.category.toLowerCase() && item.name.toLowerCase() === row.item.toLowerCase())
+        if (existing) {
+          existing.unit = row.unit
+          existing.price = round2(row.recommendedPrice)
+          existing.sample = false
+          updated += 1
+        } else {
+          data.catalog.push({
+            id: uid('cat'),
+            name: row.item,
+            category: row.category,
+            description: 'Imported price book item.',
+            price: round2(row.recommendedPrice),
+            checklist: ['Walk the job', 'Before and after photos', 'Customer walkthrough'],
+            active: true,
+            unit: row.unit,
+            sortOrder: data.catalog.length + 1,
+            sample: false,
+          })
+          added += 1
+        }
+      }
+      audit(data, 'price_change', `Price book import added ${added} and updated ${updated}. Existing jobs were not changed.`)
+      return { added, updated }
+    })
+  }
+
+  async savePayRule(techId: string, input: Record<string, unknown>) {
+    officeOnly()
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const effectiveDate = text(input.effectiveDate, 10) || nyDateISO()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) throw new HttpError(400, 'Pick an effective date.')
+      if (input.payMode === 'flat' || input.payMode === 'percent' || input.payMode === 'percent_after_materials') tech.payMode = input.payMode
+      if (input.commissionPercent != null) {
+        const percent = Number(input.commissionPercent)
+        if (!Number.isFinite(percent) || percent < 0 || percent > 80) throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+        tech.commissionRate = round2(percent / 100)
+      }
+      if (input.flatByItem && typeof input.flatByItem === 'object') {
+        const next: Record<string, number> = {}
+        for (const [key, value] of Object.entries(input.flatByItem as Record<string, unknown>)) {
+          const amount = Number(value)
+          if (Number.isFinite(amount) && amount >= 0) next[key] = round2(amount)
+        }
+        tech.flatByItem = next
+      }
+      if (typeof input.tipsEnabled === 'boolean') tech.tipsEnabled = input.tipsEnabled
+      if (input.tipSplit === 'tech' || input.tipSplit === 'house' || input.tipSplit === 'split') tech.tipSplit = input.tipSplit
+      if (input.tipTechShare != null) {
+        const share = Number(input.tipTechShare)
+        if (!Number.isFinite(share) || share < 0 || share > 1) throw new HttpError(400, 'Tip share needs to be between 0 and 1.')
+        tech.tipTechShare = round2(share)
+      }
+      if (typeof input.zips === 'string' || Array.isArray(input.areas)) {
+        let zips: string[]
+        try {
+          zips = typeof input.zips === 'string'
+            ? parseZips(input.zips)
+            : parseZips((input.areas as { value?: string }[]).map((area) => String(area.value ?? '')).join(' '))
+        } catch (error) {
+          throw new HttpError(400, error instanceof Error ? error.message : 'ZIP codes need to be 5 digits.')
+        }
+        assignZips(data, tech.id, zips)
+      }
+      const viewer = currentViewer()
+      const payLabel = tech.payMode === 'flat' ? 'flat pay' : tech.payMode === 'percent_after_materials' ? `${Math.round(tech.commissionRate * 100)}% after parts and materials` : `${Math.round(tech.commissionRate * 100)}% of the job total`
+      const detail = `${tech.name}: ${payLabel}, tips ${tech.tipsEnabled ? '100% to the tech' : 'off'}, ZIPs ${tech.areas.map((area) => area.value).join(', ') || 'none'}. Effective ${effectiveDate}. Past completed jobs keep the earlier rule.`
+      data.payRuleLog.push({
+        id: uid('payrule'),
+        techId: tech.id,
+        at: new Date().toISOString(),
+        effectiveDate,
+        actor: viewer?.name ?? 'Sample demo',
+        actorUserId: viewer?.userId ?? null,
+        detail,
+      })
+      audit(data, 'pay_rule', detail)
+      return clone(tech)
+    })
+  }
+
+  payAdmin() {
+    officeOnly()
+    return this.read((data) => ({
+      techs: clone(data.techs),
+      catalog: clone(data.catalog),
+      payRuleLog: clone(data.payRuleLog ?? []),
+      zipMoves: clone(data.zipMoves ?? []),
+      googleAllowlist: clone(data.googleAllowlist ?? []),
+    }))
+  }
+
+  async moveZip(input: { zip?: string; toTechId?: string }) {
+    officeOnly()
+    const zip = String(input.zip ?? '').trim()
+    if (!/^\d{5}$/.test(zip)) throw new HttpError(400, 'Enter a 5-digit ZIP code.')
+    const toTechId = text(input.toTechId, 40)
+    return this.update((data) => {
+      must(data.techs.find((tech) => tech.id === toTechId), 'Pick a technician.')
+      const holder = data.techs.find((tech) => tech.areas.some((area) => area.value === zip))
+      if (holder?.id === toTechId) return { zip, toTechId, moved: false }
+      const next = new Set((data.techs.find((tech) => tech.id === toTechId)?.areas ?? []).map((area) => area.value))
+      next.add(zip)
+      assignZips(data, toTechId, [...next])
+      return { zip, toTechId, moved: true }
+    })
+  }
+
+  async updateJobLines(jobId: string, lines: unknown) {
+    if (!Array.isArray(lines) || lines.length === 0) throw new HttpError(400, 'Keep at least one line on the job.')
+    return this.update((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      ownJob(data, jobId)
+      const catalogBefore = JSON.stringify(data.catalog)
+      for (const raw of lines) {
+        const line = raw as { id?: string; catalogId?: string | null; name?: string; price?: number; quantity?: number; partsMaterials?: boolean }
+        const previous = line.id ? job.lines.find((entry) => entry.id === line.id) : undefined
+        const quantity = Number(line.quantity ?? previous?.quantity ?? 1)
+        const price = amountOf(line.price ?? previous?.price, 'Line price')
+        const catalogId = previous?.catalogId ?? (line.catalogId ? String(line.catalogId) : null)
+        const item = catalogId ? data.catalog.find((entry) => entry.id === catalogId) : undefined
+        const standard = item?.price ?? previous?.standardPrice ?? null
+        const viewer = currentViewer()
+        if (typeof line.partsMaterials === 'boolean' && viewer && viewer.role === 'technician') {
+          throw new HttpError(403, 'The office sets the parts and materials flag.')
+        }
+        const partsMaterials = typeof line.partsMaterials === 'boolean'
+          ? line.partsMaterials
+          : previous?.partsMaterials ?? isMaterialsCategory(item?.category)
+        const next = {
+          id: previous?.id ?? uid('line'),
+          catalogId,
+          name: text(line.name, 80) || previous?.name || 'Custom line',
+          price,
+          quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+          unit: previous?.unit || item?.unit || 'job',
+          standardPrice: standard,
+          changedFromStandard: !catalogId || (standard != null && price !== standard) || quantity !== 1,
+          partsMaterials,
+          checklist: previous?.checklist ?? checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
+        }
+        if (previous) Object.assign(previous, next)
+        else job.lines.push(next)
+      }
+      job.updatedAt = new Date().toISOString()
+      Object.assign(job, actorStamp())
+      if (JSON.stringify(data.catalog) !== catalogBefore) throw new HttpError(500, 'A job line must not change the standard price book.')
+      audit(data, 'price_change', `Job ${job.id} lines were changed on that job only.`)
+      return clone(job)
+    })
+  }
+
+  listGoogleAllowlist() {
+    officeOnly()
+    return this.read((data) => clone(data.googleAllowlist ?? []))
+  }
+
+  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string }) {
+    officeOnly()
+    const email = text(input.email, 120).toLowerCase()
+    if (!email.includes('@') || email.includes(' ')) throw new HttpError(400, 'Enter the Google account email.')
+    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : 'technician'
+    const techId = role === 'technician' ? text(input.techId, 40) : null
+    if (role === 'technician' && !techId) throw new HttpError(400, 'Pick the technician this Google account belongs to.')
+    return this.update((data) => {
+      if (role === 'technician') must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const existing = data.googleAllowlist.find((entry) => entry.email === email)
+      if (existing) {
+        existing.role = role
+        existing.techId = techId
+        existing.active = true
+        if (input.name) existing.name = text(input.name, 80)
+      } else {
+        data.googleAllowlist.push({
+          id: uid('gacc'),
+          email,
+          role,
+          techId,
+          name: text(input.name, 80),
+          active: true,
+        })
+      }
+      audit(data, 'user_change', `Google account ${email} allowed as ${role}.`)
+      return { email, role, techId }
+    })
+  }
+
+  googleStart(redirectUri: string, state: string) {
+    const plan = authPlan()
+    if (plan.mode !== 'google' || !plan.ready) throw new AccessError(503, 'Google sign-in is not turned on.')
+    return { url: googleStartUrl({ clientId: process.env.GOOGLE_CLIENT_ID!.trim(), redirectUri, state }) }
+  }
+
+  async finishGoogle(code: string, redirectUri: string, fetchImpl: typeof fetch = globalThis.fetch) {
+    if (authPlan().mode !== 'google') throw new AccessError(503, 'Google sign-in is not turned on.')
+    const profile = await finishGoogleLogin(code, redirectUri, process.env, fetchImpl)
+    const allowed = googleAllowedEmails()
+    return this.update((data) => {
+      const entry = data.googleAllowlist.find((row) => row.email === profile.email && row.active)
+      if (!entry) throw new AccessError(403, 'The office has not added that Google account.')
+      if (allowed.length > 0 && !allowed.includes(profile.email)) throw new AccessError(403, 'That Google account is not on the allowed list.')
+      let user = data.users.find((row) => row.username === profile.email)
+      if (!user) {
+        user = {
+          id: uid('user'),
+          username: profile.email,
+          name: entry.role === 'technician' ? entry.name : (entry.name || profile.name || entry.email),
+          role: entry.role,
+          techId: entry.techId,
+          passwordHash: '',
+          passwordSalt: '',
+          active: true,
+          nameConfirmed: entry.role !== 'technician',
+        }
+        data.users.push(user)
+      } else {
+        user.role = entry.role
+        user.techId = entry.techId
+        user.active = true
+      }
+      const needsName = user.role === 'technician' && user.nameConfirmed !== true
+      const { token, tokenHash } = newSessionToken()
+      data.sessions.push({
+        id: uid('sess'),
+        userId: user.id,
+        tokenHash,
+        createdAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
+      })
+      return {
+        token,
+        needsName,
+        viewer: { role: user.role, techId: user.techId ?? '', name: user.name, userId: user.id },
+      }
+    })
+  }
+
+  async saveOwnName(name: string) {
+    const viewer = currentViewer()
+    if (!viewer?.userId) throw new AccessError(401, 'Sign in is required.')
+    const fullName = text(name, 80)
+    if (fullName.split(/\s+/).length < 2) throw new HttpError(400, 'Enter your full name.')
+    return this.update((data) => {
+      const user = must(data.users.find((entry) => entry.id === viewer.userId), 'Login not found.')
+      user.name = fullName
+      user.nameConfirmed = true
+      const allow = data.googleAllowlist.find((entry) => entry.email === user.username)
+      if (allow) allow.name = fullName
+      if (user.techId) {
+        const tech = data.techs.find((entry) => entry.id === user.techId)
+        if (tech) tech.name = fullName
+      }
+      return { name: fullName }
+    })
+  }
+
+  async syncHighLevel(fetchImpl: typeof fetch = globalThis.fetch) {
+    officeOnly()
+    return this.update(async (data) => {
+      const writes = outboundPlan(data)
+      const now = new Date().toISOString()
+      data.syncPlan = writes.map((write) => ({
+        id: uid('sync'),
+        direction: 'out' as const,
+        kind: write.kind,
+        summary: `${write.method} ${write.kind} ${write.localId}. ${write.body.dnd ? 'Mister Brush, do not disturb. ' : ''}No customer message.`,
+        wouldSend: false as const,
+        createdAt: now,
+      }))
+      if (!highlevelSendOn()) {
+        return { mode: 'dry_run' as const, writes: data.syncPlan.length, sent: 0 }
+      }
+      let sent = 0
+      for (const write of outboundPlan(data)) {
+        const kind = write.kind === 'tags' ? 'contact' : write.kind
+        const linked = data.crmLinks.find((link) => link.kind === kind && link.localId === write.localId)
+        if (linked && write.kind !== 'opportunity' && write.kind !== 'appointment') continue
+        const saved = await sendWrites([write], process.env, fetchImpl)
+        const row = saved[0]
+        if (!row) continue
+        sent += 1
+        const existing = data.crmLinks.find((link) => link.kind === kind && link.localId === row.localId)
+        if (existing) {
+          existing.remoteId = row.remoteId
+          existing.updatedAt = now
+        } else {
+          data.crmLinks.push({ kind: kind as StoreData['crmLinks'][number]['kind'], localId: row.localId, remoteId: row.remoteId, updatedAt: now })
+        }
+      }
+      return { mode: 'sent' as const, writes: writes.length, sent }
+    })
+  }
+
+  syncPreview() {
+    officeOnly()
+    return this.read((data) => outboundPlan(data).map((write) => {
+      const shown = previewWrite(write)
+      return {
+        kind: shown.kind,
+        localId: shown.localId,
+        method: shown.method,
+        url: shown.url,
+        body: shown.body,
+        wouldSend: false as const,
+        wouldMessageCustomer: false as const,
+      }
+    }))
+  }
+
+  async receiveHighLevel(secret: string, body: Record<string, unknown>, trusted = false) {
+    if (!trusted) {
+      if (!process.env.HIGHLEVEL_WEBHOOK_SECRET?.trim()) throw new HttpError(503, 'HighLevel webhook is not configured.')
+      if (!webhookSecretOk(secret)) throw new AccessError(401, 'HighLevel webhook secret did not match.')
+    }
+    const change = parseInbound(body)
+    return this.update((data) => {
+      if (data.processedWebhooks.includes(change.eventId)) return { ok: true as const, duplicate: true }
+      data.processedWebhooks.push(change.eventId)
+      const link = data.crmLinks.find((entry) => entry.remoteId === change.remoteId)
+      if (change.kind === 'contact') {
+        const customer = link ? data.customers.find((entry) => entry.id === link.localId) : data.customers.find((entry) => entry.name === change.name)
+        if (customer) {
+          const brushJob = data.jobs.some((job) => job.customerId === customer.id && isDnd(job))
+          const brush = brushJob || Boolean(change.dnd || change.tags?.some((tag) => /mister brush|do-not-disturb/i.test(tag)))
+          const incoming = Date.parse(change.updatedAt)
+          const local = Date.parse(link?.updatedAt ?? '')
+          if (link && Number.isFinite(local) && Number.isFinite(incoming) && incoming < local) {
+            audit(data, 'crm_sync', `Kept the app contact for ${customer.name}. The HighLevel change was older. No customer message was sent.`)
+          } else {
+            if (change.name) customer.name = change.name
+            if (!brush && change.phone) customer.phone = change.phone
+            if (!brush && change.email?.includes('@') && !change.email.toLowerCase().includes('enterprisescrowder')) customer.email = change.email
+            if (brush && !customer.notes.includes('Mister Brush')) customer.notes = `${customer.notes} Mister Brush. Do not message.`.trim()
+            audit(data, 'crm_sync', `HighLevel contact ${change.remoteId} applied with last-write-wins. No customer message was sent.`)
+          }
+        }
+      }
+      if (change.kind === 'appointment' && link) {
+        const job = data.jobs.find((entry) => entry.id === link.localId)
+        if (job && change.startTime) {
+          const incoming = Date.parse(change.updatedAt)
+          const local = Date.parse(job.updatedAt)
+          if (!Number.isFinite(local) || incoming >= local) {
+            job.start = change.startTime.slice(11, 16) || job.start
+            job.date = change.startTime.slice(0, 10) || job.date
+            job.updatedAt = change.updatedAt
+            audit(data, 'crm_sync', `HighLevel appointment ${change.remoteId} won last-write-wins for job ${job.id}.`)
+          } else {
+            audit(data, 'crm_sync', `Kept the app appointment for job ${job.id}. The HighLevel change was older.`)
+          }
+        }
+      }
+      if (change.kind === 'opportunity' && link) {
+        const job = data.jobs.find((entry) => entry.id === link.localId)
+        if (job) {
+          const incoming = Date.parse(change.updatedAt)
+          const local = Date.parse(job.updatedAt)
+          if (!Number.isFinite(local) || incoming >= local) {
+            const stages = loadHighLevelConfig().stages
+            if (change.stage === 'Completed' || change.stage === stages.jobCompleted.id || change.stage === stages.paid.id) job.status = 'completed'
+            job.updatedAt = change.updatedAt
+            audit(data, 'crm_sync', `HighLevel opportunity ${change.remoteId} won last-write-wins for job ${job.id}.`)
+          } else {
+            audit(data, 'crm_sync', `Kept the app opportunity for job ${job.id}. The HighLevel change was older.`)
+          }
+        }
+      }
+      if (!link && change.remoteId && change.kind === 'contact') {
+        const localId = data.customers.find((entry) => entry.name === change.name)?.id
+        if (localId) {
+          data.crmLinks.push({
+            kind: 'contact',
+            localId,
+            remoteId: change.remoteId,
+            updatedAt: change.updatedAt,
+          })
+        }
+      } else if (link) {
+        const incoming = Date.parse(change.updatedAt)
+        const local = Date.parse(link.updatedAt)
+        if (!Number.isFinite(local) || incoming >= local) link.updatedAt = change.updatedAt
+      }
+      data.syncPlan.push({
+        id: uid('sync'),
+        direction: 'in',
+        kind: change.kind,
+        summary: `Inbound ${change.kind} ${change.remoteId}. No customer message.`,
+        wouldSend: false,
+        createdAt: new Date().toISOString(),
+      })
+      return { ok: true as const, duplicate: false }
+    })
+  }
+
+  async reconcileHighLevel(fetchImpl: typeof fetch = globalThis.fetch) {
+    officeOnly()
+    if (!highlevelSendOn()) {
+      return this.update((data) => {
+        data.syncPlan.push({
+          id: uid('sync'),
+          direction: 'in',
+          kind: 'pull',
+          summary: 'Would pull contacts, appointments, and opportunities from HighLevel. Nothing was requested.',
+          wouldSend: false,
+          createdAt: new Date().toISOString(),
+        })
+        return { mode: 'dry_run' as const, pulled: 0 }
+      })
+    }
+    const token = process.env.HIGHLEVEL_TOKEN!.trim()
+    const location = process.env.HIGHLEVEL_LOCATION_ID?.trim() || 'Dbs7UaJZQxQa9Id1tniu'
+    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' }
+    const urls = [
+      `https://services.leadconnectorhq.com/contacts/?locationId=${location}`,
+      `https://services.leadconnectorhq.com/opportunities/search?location_id=${location}`,
+      `https://services.leadconnectorhq.com/calendars/events?locationId=${location}`,
+    ]
+    let pulled = 0
+    for (const url of urls) {
+      const response = await fetchImpl(url, { headers })
+      if (!response.ok) continue
+      const body = await response.json() as { contacts?: Record<string, unknown>[]; opportunities?: Record<string, unknown>[]; events?: Record<string, unknown>[] }
+      const rows = body.contacts ?? body.opportunities ?? body.events ?? []
+      for (const row of rows) {
+        await this.receiveHighLevel('', { ...row, type: url.includes('opportunit') ? 'opportunity' : url.includes('calendar') ? 'appointment' : 'contact' }, true)
+        pulled += 1
+      }
+    }
+    return { mode: 'pulled' as const, pulled }
   }
 }

@@ -1,11 +1,13 @@
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useDataState } from './data.tsx'
 import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
-import { LinkFlow, PayHub, PayPage, TapFlow, ZelleFlow } from './flows.tsx'
+import { LinkFlow, PayHub, PayPage, TapFlow, TapStripeFlow, ZelleFlow } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
-import { GoLivePage } from './goLive.tsx'
+import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
+import { AdminPage } from './admin.tsx'
+import { GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
 import { StaffInvoicePage } from './invoice.tsx'
-import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance } from './office.tsx'
+import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
 import { useSession } from './session.tsx'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
 
@@ -13,7 +15,7 @@ function Home() {
   const { ready, session } = useSession()
   if (!ready) return <Loading />
   if (!session) return <Navigate to="/welcome" replace />
-  return <Navigate to={session.role === 'owner' ? '/office' : '/today'} replace />
+  return <Navigate to={session.role === 'technician' ? '/today' : '/office'} replace />
 }
 
 function RequireSession() {
@@ -42,7 +44,7 @@ function TechLayout() {
 
 function OfficeLayout() {
   const { session } = useSession()
-  if (session?.role !== 'owner') return <Navigate to="/today" replace />
+  if (session?.role === 'technician') return <Navigate to="/today" replace />
   return (
     <PageState>
       <OfficeChrome>
@@ -58,6 +60,8 @@ export function App() {
       <Route path="/pay/:token" element={<PayPage />} />
       <Route path="/pay/:token/invoice" element={<PayPage />} />
       <Route path="/welcome" element={<Welcome />} />
+      <Route path="/google-sign-in" element={<GoogleSignInPage />} />
+      <Route path="/google-name" element={<GoogleNamePage />} />
       <Route path="/" element={<Home />} />
       <Route element={<RequireSession />}>
         <Route element={<DataGate />}>
@@ -69,6 +73,7 @@ export function App() {
             <Route path="/jobs/:id/pay" element={<PayHub />} />
             <Route path="/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/jobs/:id/tap" element={<TapFlow />} />
+            <Route path="/jobs/:id/tap-stripe" element={<TapStripeFlow />} />
             <Route path="/jobs/:id/link" element={<LinkFlow />} />
             <Route path="/jobs/:id/zelle" element={<ZelleFlow />} />
             <Route path="/jobs/:id/photos" element={<PhotosPage />} />
@@ -92,11 +97,18 @@ export function App() {
             <Route path="/office/jobs/:id" element={<JobForm />} />
             <Route path="/office/team" element={<TeamPage />} />
             <Route path="/office/money" element={<OfficeMoney />} />
+            <Route path="/office/unmatched" element={<UnmatchedPage />} />
             <Route path="/office/invoices/:id" element={<StaffInvoicePage />} />
             <Route path="/office/settlement" element={<SettlementPage />} />
             <Route path="/office/catalog" element={<CatalogScreen />} />
             <Route path="/office/settings" element={<SettingsPage />} />
             <Route path="/office/go-live" element={<GoLivePage office />} />
+            <Route path="/office/crm" element={<CrmDryRunPage />} />
+            <Route path="/office/calendar" element={<CalendarDryRunPage />} />
+            <Route path="/office/users" element={<UsersPage />} />
+            <Route path="/office/audit" element={<AuditPage />} />
+            <Route path="/office/export" element={<ExportPage />} />
+            <Route path="/office/admin" element={<AdminPage />} />
             <Route path="/office/techs/:id" element={<TechBalance />} />
           </Route>
         </Route>

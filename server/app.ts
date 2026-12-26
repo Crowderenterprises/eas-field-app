@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -6,6 +7,7 @@ import { AccessError, authPlan, bearerToken, rejectPassword, runAs, verifyAccess
 import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
+import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
 import { HttpError, Store } from './store.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -26,11 +28,41 @@ function publicOrigin(req: Request): string {
   return `${proto}://${host}`
 }
 
+export function appBaseUrl(req: Request): string {
+  const configured = process.env.APP_BASE_URL?.trim()
+  if (configured) {
+    let url: URL
+    try {
+      url = new URL(configured)
+    } catch {
+      throw new HttpError(500, 'APP_BASE_URL needs to be a full http or https address.')
+    }
+    if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || (url.pathname !== '/' && url.pathname !== '')) {
+      throw new HttpError(500, 'APP_BASE_URL needs to be a full http or https address.')
+    }
+    return url.origin
+  }
+  const host = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0]?.trim().toLowerCase()
+  if (host === 'eas-field-app.onrender.com') return 'https://eas-field-app.onrender.com'
+  return publicOrigin(req)
+}
+
+function cookieValue(req: Request, name: string) {
+  const raw = req.headers.cookie ?? ''
+  for (const part of raw.split(';')) {
+    const [key, ...rest] = part.trim().split('=')
+    if (key === name) return decodeURIComponent(rest.join('='))
+  }
+  return ''
+}
+
 function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
   if (req.method === 'POST' && req.path === '/api/stripe/webhook') return true
   if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
   if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
+  if (req.method === 'GET' && (req.path === '/api/auth/google/start' || req.path === '/api/auth/google/callback')) return true
+  if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
   return false
 }
 
@@ -67,7 +99,7 @@ export function createApp(dataFile: string, existing?: Store) {
       return
     }
     const token = bearerToken(req)
-    if (plan.mode === 'local') {
+    if (plan.mode === 'local' || plan.mode === 'google') {
       store.viewerForToken(token).then((viewer) => {
         if (!viewer) {
           next(new AccessError(401, 'Sign in is required.'))
@@ -94,7 +126,7 @@ export function createApp(dataFile: string, existing?: Store) {
       mode: plan.mode,
       accountsReady: plan.ready,
       storesPasswords: plan.storesPasswords,
-      missing: plan.mode === 'demo' ? ['AUTH_MODE=local', 'LOCAL_ADMIN_USERNAME', 'LOCAL_ADMIN_PASSWORD'] : plan.missing,
+      missing: plan.mode === 'demo' ? [] : plan.missing,
     })
   })
 
@@ -117,11 +149,117 @@ export function createApp(dataFile: string, existing?: Store) {
   app.post('/api/auth/login', asyncRoute(async (req, res) => {
     const username = String(req.body?.username ?? '')
     const password = String(req.body?.password ?? '')
-    res.json(await store.login(username, password))
+    const key = loginKey(req.ip || 'unknown', username)
+    if (loginBlocked(key)) {
+      res.status(429).json({ error: 'Too many sign-in tries. Wait 15 minutes and try again.' })
+      return
+    }
+    try {
+      const result = await store.login(username, password)
+      clearLoginFailures(key)
+      res.json(result)
+    } catch (error) {
+      if (error instanceof AccessError && error.status === 401) noteLoginFailure(key)
+      throw error
+    }
   }))
 
   app.post('/api/auth/accounts', asyncRoute(async (req, res) => {
     res.json(await store.createAccount(req.body ?? {}))
+  }))
+
+  app.get('/api/auth/accounts', asyncRoute(async (_req, res) => {
+    res.json(await store.listAccounts())
+  }))
+
+  app.post('/api/auth/accounts/:id/disable', asyncRoute(async (req, res) => {
+    res.json(await store.disableAccount(req.params.id))
+  }))
+
+  app.get('/api/audit', asyncRoute(async (_req, res) => {
+    res.json(await store.auditLog())
+  }))
+
+  app.get('/api/export/:kind', asyncRoute(async (req, res) => {
+    const csv = await store.exportCsv(req.params.kind.replace(/\.csv$/, ''))
+    res.setHeader('content-type', 'text/csv; charset=utf-8')
+    res.setHeader('content-disposition', `attachment; filename="${req.params.kind.replace(/\.csv$/, '')}.csv"`)
+    res.send(csv)
+  }))
+
+  app.get('/api/crm/dry-run', asyncRoute(async (_req, res) => {
+    res.json(await store.crmPreview())
+  }))
+
+  app.get('/api/calendar/dry-run', asyncRoute(async (_req, res) => {
+    res.json(await store.calendarPreview())
+  }))
+
+  app.get('/api/auth/google/start', asyncRoute(async (req, res) => {
+    const state = randomBytes(16).toString('hex')
+    res.setHeader('set-cookie', `eas_google_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`)
+    const started = store.googleStart(`${appBaseUrl(req)}/api/auth/google/callback`, state)
+    res.redirect(started.url)
+  }))
+
+  app.get('/api/auth/google/callback', asyncRoute(async (req, res) => {
+    const code = String(req.query.code ?? '')
+    const state = String(req.query.state ?? '')
+    if (!state || state !== cookieValue(req, 'eas_google_state')) {
+      throw new AccessError(401, 'Google sign-in state did not match.')
+    }
+    const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
+    const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' ? '/today' : '/office'
+    res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
+  }))
+
+  app.post('/api/auth/name', asyncRoute(async (req, res) => {
+    res.json(await store.saveOwnName(String(req.body?.name ?? '')))
+  }))
+
+  app.get('/api/auth/google/allowlist', asyncRoute(async (_req, res) => {
+    res.json(await store.listGoogleAllowlist())
+  }))
+
+  app.post('/api/auth/google/allowlist', asyncRoute(async (req, res) => {
+    res.json(await store.saveGoogleAllow(req.body ?? {}))
+  }))
+
+  app.get('/api/pay-admin', asyncRoute(async (_req, res) => {
+    res.json(await store.payAdmin())
+  }))
+
+  app.patch('/api/pay-admin/:techId', asyncRoute(async (req, res) => {
+    res.json(await store.savePayRule(req.params.techId, req.body ?? {}))
+  }))
+
+  app.post('/api/service-areas/move', asyncRoute(async (req, res) => {
+    res.json(await store.moveZip(req.body ?? {}))
+  }))
+
+  app.post('/api/catalog/import', asyncRoute(async (req, res) => {
+    res.json(await store.importPriceCsv(String(req.body?.csv ?? '')))
+  }))
+
+  app.post('/api/jobs/:id/lines', asyncRoute(async (req, res) => {
+    res.json(await store.updateJobLines(req.params.id, req.body?.lines))
+  }))
+
+  app.get('/api/highlevel/dry-run', asyncRoute(async (_req, res) => {
+    res.json(await store.syncPreview())
+  }))
+
+  app.post('/api/highlevel/sync', asyncRoute(async (_req, res) => {
+    res.json(await store.syncHighLevel())
+  }))
+
+  app.post('/api/highlevel/reconcile', asyncRoute(async (_req, res) => {
+    res.json(await store.reconcileHighLevel())
+  }))
+
+  app.post('/api/highlevel/webhook', asyncRoute(async (req, res) => {
+    const secret = req.get('x-highlevel-secret') || String(req.body?.secret ?? '')
+    res.json(await store.receiveHighLevel(secret, req.body ?? {}))
   }))
 
   app.get('/api/integrations', (_req, res) => {
@@ -184,6 +322,18 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.recordTap(req.params.id, req.body ?? {}))
   }))
 
+  app.post('/api/jobs/:id/payments/tap-office', asyncRoute(async (req, res) => {
+    res.json(await store.markTapPaid(req.params.id, req.body ?? {}))
+  }))
+
+  app.get('/api/unmatched', asyncRoute(async (_req, res) => {
+    res.json(await store.listUnmatched())
+  }))
+
+  app.post('/api/unmatched/:id/attach', asyncRoute(async (req, res) => {
+    res.json(await store.attachUnmatched(req.params.id, String(req.body?.jobId ?? '')))
+  }))
+
   app.post('/api/jobs/:id/payments/zelle', asyncRoute(async (req, res) => {
     res.json(await store.recordZelle(req.params.id, req.body ?? {}))
   }))
@@ -226,6 +376,18 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/pay/:token/checkout/complete', asyncRoute(async (req, res) => {
     res.json(await store.completeCheckout(req.params.token, String(req.body?.sessionId ?? '')))
+  }))
+
+  app.post('/api/pay/:token/intent/quote', asyncRoute(async (req, res) => {
+    res.json(await store.quoteStripeIntent(req.params.token, String(req.body?.confirmationTokenId ?? ''), req.body?.tip))
+  }))
+
+  app.post('/api/pay/:token/intent/confirm', asyncRoute(async (req, res) => {
+    res.json(await store.confirmStripeIntent(req.params.token, req.body ?? {}, publicOrigin(req)))
+  }))
+
+  app.post('/api/pay/:token/intent/finish', asyncRoute(async (req, res) => {
+    res.json(await store.finishStripeIntent(req.params.token, String(req.body?.paymentIntentId ?? '')))
   }))
 
   app.post('/api/pay/:token', asyncRoute(async (req, res) => {

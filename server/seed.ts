@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { surchargePercentFromEnv } from '../shared/billing.ts'
-import { BRAND, ZELLE } from '../shared/brand.ts'
+import { BRAND, REVIEW_URL, ZELLE } from '../shared/brand.ts'
 import { addDays, timestampNY, weekRange } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
 import { previousWeek } from '../shared/selectors.ts'
@@ -63,6 +63,9 @@ const catalog: CatalogItem[] = [
     description: 'Whole-home supply and return cleaning. Sample price.',
     price: 349,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: [
       'Walk the system with the customer',
       'Cover registers and protect floors',
@@ -80,6 +83,9 @@ const catalog: CatalogItem[] = [
     description: 'Lint removal from the dryer run to the exterior hood. Sample price.',
     price: 129,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: [
       'Locate the exterior hood',
       'Note the lint level',
@@ -95,6 +101,9 @@ const catalog: CatalogItem[] = [
     description: 'Coil and drain treatment. Sample price.',
     price: 179,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: [
       'Filter condition noted',
       'Coil access opened',
@@ -110,6 +119,9 @@ const catalog: CatalogItem[] = [
     description: 'Sweep and visual check of the flue. Sample price.',
     price: 219,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: [
       'Visual inspection',
       'Sweep the flue',
@@ -125,6 +137,9 @@ const catalog: CatalogItem[] = [
     description: 'Look over the firebox, flue, and cap. Sample price.',
     price: 149,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: ['Firebox look-over', 'Flue look-over', 'Cap and crown noted', 'Findings explained'],
   },
   {
@@ -134,7 +149,22 @@ const catalog: CatalogItem[] = [
     description: 'Minor chimney repair after a look-over. Sample price.',
     price: 289,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: ['Diagnose the issue', 'Explain the repair', 'Complete the repair', 'Photos', 'Customer walkthrough'],
+  },
+  {
+    id: 'cat_filter',
+    name: 'Sample replacement filter',
+    category: 'Add-ons/Materials',
+    description: 'Parts and materials sample. Not on a paid sample job.',
+    price: 24,
+    active: true,
+    unit: 'each',
+    sortOrder: 0,
+    sample: true,
+    checklist: ['Confirm the filter size', 'Install the filter'],
   },
   {
     id: 'cat_cap',
@@ -143,9 +173,18 @@ const catalog: CatalogItem[] = [
     description: 'Cap supply and fit. Sample price.',
     price: 189,
     active: true,
+    unit: 'job',
+    sortOrder: 0,
+    sample: true,
     checklist: ['Confirm the flue size', 'Remove the old cap', 'Fit the new cap', 'Photos'],
   },
 ]
+
+for (const [index, item] of catalog.entries()) {
+  item.unit = 'job'
+  item.sortOrder = index + 1
+  item.sample = true
+}
 
 function linesFor(jobId: string, catalogIds: string[], doneCount = 0): JobLine[] {
   return catalogIds.map((catalogId) => {
@@ -156,6 +195,11 @@ function linesFor(jobId: string, catalogIds: string[], doneCount = 0): JobLine[]
       catalogId,
       name: item.name,
       price: item.price,
+      quantity: 1,
+      unit: item.unit || 'job',
+      standardPrice: item.price,
+      changedFromStandard: false,
+      partsMaterials: item.category === 'Add-ons/Materials',
       checklist: item.checklist.map((label, index) => ({
         id: `chk_${index}`,
         label,
@@ -197,6 +241,10 @@ function makeJob(input: JobInput): Job {
     paySignName: '',
     paySignDataUrl: '',
     paySignedAt: null,
+    recordedByName: 'Sample office',
+    recordedByUserId: null,
+    updatedAt: timestampNY(input.date, 6, 30),
+    payTerms: null,
   }
 }
 
@@ -223,6 +271,8 @@ function paid(
     last4: method === 'tap_to_pay' || method === 'card' ? '4242' : '',
     createdAt: when,
     confirmedAt: method === 'zelle' ? when : null,
+    recordedByName: 'Sample office',
+    recordedByUserId: null,
     ...extra,
   }
 }
@@ -271,6 +321,7 @@ export function createSeed(today: string): StoreData {
     makeJob({ id: 'job_lina', customerId: 'cust_lina', techId: 'tech_alicia', date: monday === today ? today : monday, start: '11:00', end: '13:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5, officeNotes: 'Mister Brush. Paid on the test pay page.' }),
     makeJob({ id: 'job_blake', customerId: 'cust_blake', techId: 'tech_devin', date: yesterday, start: '09:00', end: '10:30', status: 'completed', catalogIds: ['cat_dryer'], doneCount: 5, officeNotes: 'Customer said they sent Zelle. Office has not checked the bank.' }),
     makeJob({ id: 'job_ivy', customerId: 'cust_ivy', techId: 'tech_alicia', date: yesterday, start: '15:00', end: '16:30', status: 'completed', catalogIds: ['cat_ac'], doneCount: 5, officeNotes: 'Test pay link was recorded as sent. The customer has not paid.' }),
+    makeJob({ id: 'job_hope', customerId: 'cust_nina', techId: 'tech_devin', date: yesterday, start: '11:00', end: '13:30', status: 'completed', catalogIds: ['cat_duct', 'cat_dryer', 'cat_ac'], doneCount: 5, officeNotes: 'Sample balance at or over the pay-over-time amount. The customer has not paid.' }),
     makeJob({ id: 'job_elena', customerId: 'cust_elena', techId: 'tech_alicia', date: prev.end, start: '09:00', end: '11:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5 }),
     makeJob({ id: 'job_greg', customerId: 'cust_greg', techId: 'tech_marcus', date: addDays(prev.start, 4), start: '10:00', end: '12:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_duct'], doneCount: 7 }),
     makeJob({ id: 'job_tasha', customerId: 'cust_tasha', techId: 'tech_devin', date: prev.start, start: '08:00', end: '09:30', status: 'completed', source: 'mister_brush', catalogIds: ['cat_dryer'], doneCount: 5 }),
@@ -297,6 +348,8 @@ export function createSeed(today: string): StoreData {
       last4: '',
       createdAt: timestampNY(yesterday, 10, 40),
       confirmedAt: null,
+      recordedByName: 'Sample office',
+      recordedByUserId: null,
     },
   ]
 
@@ -333,23 +386,40 @@ export function createSeed(today: string): StoreData {
       createdAt: timestampNY(yesterday, 16, 40),
       jobId: null,
     },
+    {
+      id: 'est_greg',
+      customerId: 'cust_greg',
+      techId: 'tech_marcus',
+      status: 'draft',
+      lines: [
+        { id: 'est_greg_1', name: 'Air duct cleaning', price: 349 },
+        { id: 'est_greg_2', name: 'Chimney repair', price: 289 },
+      ],
+      note: 'Sample quote over the pay-over-time amount. Not a contract.',
+      signatureName: '',
+      signatureDataUrl: '',
+      signedAt: null,
+      createdAt: timestampNY(today, 7, 40),
+      jobId: null,
+    },
   ]
 
-  return {
+  const data: StoreData = {
     anchorDate: today,
     settings: {
       collectOnSite: true,
       zelleName: ZELLE.name,
       zelleContact: ZELLE.tag,
       zelleMemo: ZELLE.memo,
-      reviewUrl: 'https://example.com/express-air-review-test',
+      reviewUrl: REVIEW_URL,
       misterBrushSplit: 0.5,
       cardSurchargePercent: surchargePercentFromEnv(),
+      payOverTimeMinimum: 500,
     },
     techs: [
-      { id: 'tech_marcus', name: 'Marcus Hale', phone: '(404) 555-0191', commissionRate: 0.3, color: '#2F6DB5', active: true },
-      { id: 'tech_alicia', name: 'Alicia Nguyen', phone: '(404) 555-0192', commissionRate: 0.28, color: '#247C7B', active: true },
-      { id: 'tech_devin', name: 'Devin Brooks', phone: '(404) 555-0193', commissionRate: 0.25, color: '#1B354B', active: true },
+      sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', '30309', '30305', '30080']),
+      sampleTech('tech_alicia', 'Alicia Nguyen', '(404) 555-0192', 0.28, '#247C7B', ['30308', '30306', '30310', '30312', '30317']),
+      sampleTech('tech_devin', 'Devin Brooks', '(404) 555-0193', 0.25, '#1B354B', ['30316', '30328', '30337', '30345', '30030', '30319']),
     ],
     customers,
     catalog,
@@ -363,6 +433,14 @@ export function createSeed(today: string): StoreData {
         createdAt: timestampNY(yesterday, 16, 45),
         sentVia: 'sms',
         sentAt: timestampNY(yesterday, 16, 46),
+      },
+      {
+        token: 'demo-hope',
+        jobId: 'job_hope',
+        amount: 657,
+        createdAt: timestampNY(yesterday, 13, 40),
+        sentVia: null,
+        sentAt: null,
       },
     ],
     messages: [
@@ -395,7 +473,7 @@ export function createSeed(today: string): StoreData {
         id: 'rev_owen',
         jobId: 'job_owen',
         channel: 'sms',
-        preview: reviewPreview('sms', 'Owen Grant', 'https://example.com/express-air-review-test'),
+        preview: reviewPreview('sms', 'Owen Grant', REVIEW_URL),
         createdAt: timestampNY(yesterday, 10, 20),
       },
     ],
@@ -425,11 +503,79 @@ export function createSeed(today: string): StoreData {
         label: 'After',
         dataUrl: IVY_AFTER_PHOTO,
         createdAt: timestampNY(yesterday, 16, 20),
+        recordedByName: 'Alicia Nguyen',
+        recordedByUserId: null,
       },
     ],
     invoices: [],
     crmOutbox: [],
+    auditLog: [],
+    calendarOutbox: [],
     users: [],
     sessions: [],
+    googleAllowlist: [],
+    payRuleLog: [],
+    zipMoves: [],
+    crmLinks: [],
+    processedWebhooks: [],
+    processedStripeIds: [],
+    unmatchedPayments: [
+      {
+        id: 'unmatched_sample',
+        stripePaymentId: 'pi_test_unmatched_sample',
+        chargeId: 'ch_test_unmatched_sample',
+        amount: 12.34,
+        description: 'Sample Tap to Pay with no job reference',
+        reference: '',
+        funding: 'credit',
+        last4: '4242',
+        brand: 'Visa',
+        createdAt: timestampNY(today, 12, 10),
+        reason: 'No EAS reference, and the amount did not match exactly one open job.',
+      },
+    ],
+    syncPlan: [],
+  }
+  for (const [index, item] of data.catalog.entries()) {
+    item.unit = item.unit || 'job'
+    item.sortOrder = item.sortOrder || index + 1
+    item.sample = true
+    if (!item.description.includes('Sample')) item.description = `${item.description} Sample item.`
+  }
+  for (const job of data.jobs) {
+    if (job.status !== 'completed' || !job.techId) continue
+    const tech = data.techs.find((entry) => entry.id === job.techId)
+    if (!tech) continue
+    job.payTerms = {
+      mode: tech.payMode,
+      commissionRate: tech.commissionRate,
+      flatByItem: { ...tech.flatByItem },
+      tipsEnabled: tech.tipsEnabled,
+      tipSplit: tech.tipSplit,
+      tipTechShare: tech.tipTechShare,
+      effectiveDate: job.date,
+    }
+  }
+  return data
+}
+
+function sampleTech(id: string, name: string, phone: string, commissionRate: number, color: string, areas: string[]): StoreData['techs'][number] {
+  return {
+    id,
+    name,
+    phone,
+    commissionRate,
+    color,
+    active: true,
+    payMode: 'percent',
+    flatByItem: {},
+    tipsEnabled: true,
+    tipSplit: 'tech',
+    tipTechShare: 1,
+    areas: areas.map((value, index) => ({
+      id: `${id}_area_${index}`,
+      kind: 'zip',
+      value,
+    })),
   }
 }

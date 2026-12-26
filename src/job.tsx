@@ -4,10 +4,55 @@ import { BRAND, PHOTO_LABELS } from '../shared/brand.ts'
 import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, NEXT_STATUS, PREV_STATUS } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
 import { isDnd, jobMoney, openShift } from '../shared/selectors.ts'
-import type { Job } from '../shared/types.ts'
+import type { Job, JobLine } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ContactLine, PayChip, StatusChip, usePage } from './ui.tsx'
+
+function JobLineEdit({ jobId, line, office }: { jobId: string; line: JobLine; office: boolean }) {
+  const save = useSave()
+  const [price, setPrice] = useState(String(line.price))
+  const [quantity, setQuantity] = useState(String(line.quantity ?? 1))
+  const [parts, setParts] = useState(line.partsMaterials)
+  return (
+    <form className="stack" style={{ margin: '6px 0 10px' }} onSubmit={(event) => {
+      event.preventDefault()
+      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ id: line.id, price: Number(price), quantity: Number(quantity), ...(office ? { partsMaterials: parts } : {}) }] }))
+    }}>
+      <div className="row">
+        <input aria-label={`${line.name} quantity`} value={quantity} onChange={(event) => setQuantity(event.target.value)} style={{ width: 64 }} />
+        <input aria-label={`${line.name} price`} value={price} onChange={(event) => setPrice(event.target.value)} style={{ width: 88 }} />
+        <button className="btn secondary" type="submit" disabled={save.pending}>Update this job only</button>
+      </div>
+      {office ? (
+        <label className="row">
+          <input type="checkbox" checked={parts} onChange={(event) => setParts(event.target.checked)} />
+          <span>Parts / materials</span>
+        </label>
+      ) : line.partsMaterials ? <p className="small muted">Parts / materials. The office sets this flag.</p> : null}
+    </form>
+  )
+}
+
+function CustomLine({ jobId }: { jobId: string }) {
+  const save = useSave()
+  const [name, setName] = useState('')
+  const [price, setPrice] = useState('')
+  return (
+    <form className="stack" style={{ marginTop: 12 }} onSubmit={(event) => {
+      event.preventDefault()
+      void save.run(() => save.post(`/api/jobs/${jobId}/lines`, { lines: [{ name, price: Number(price), quantity: 1 }] })).then(() => {
+        setName('')
+        setPrice('')
+      })
+    }}>
+      <p className="small muted">A custom line stays on this job only. The standard price book does not change.</p>
+      <input placeholder="Custom line" value={name} onChange={(event) => setName(event.target.value)} />
+      <input placeholder="Price" inputMode="decimal" value={price} onChange={(event) => setPrice(event.target.value)} />
+      <button className="btn secondary" type="submit" disabled={save.pending || !name || !price}>Add custom line</button>
+    </form>
+  )
+}
 
 function useCrewJobs(mode: 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -46,7 +91,7 @@ export function JobsHome({ mode }: { mode: 'today' | 'upcoming' | 'past' }) {
           <p className="muted">{shift ? `Since ${formatTimeLabel(shift.inAt)}` : 'Tap to clock in for the day.'}</p>
         </Link>
       )}
-      {session?.role === 'owner' && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
+      {session?.role !== 'technician' && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
       {jobs.length === 0 && (
         <div className="card">
           <h2>{mode === 'today' ? 'Nothing on the list today.' : mode === 'upcoming' ? 'No upcoming jobs.' : 'No past jobs yet.'}</h2>
@@ -139,6 +184,9 @@ export function JobDetail() {
         )}
         {next === 'on_my_way' && <p className="small muted">On my way is a status only. No text is sent.</p>}
         {dnd && <p className="small">Mister Brush job. Do not text this customer.</p>}
+        {job.status === 'completed' && !dnd && (
+          <a className="btn secondary" href={data.settings.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
+        )}
         {prev && (
           <button className="btn ghost" type="button" disabled={save.pending} onClick={() => setStatus(prev)}>
             Step status back
@@ -165,9 +213,10 @@ export function JobDetail() {
         {job.lines.map((line) => (
           <div key={line.id}>
             <div className="between" style={{ paddingTop: 10 }}>
-              <strong>{line.name}</strong>
+              <strong>{line.name}{line.changedFromStandard ? ' · changed from standard' : ''}</strong>
               <span className="money">{money(line.price)}</span>
             </div>
+            <JobLineEdit jobId={job.id} line={line} office={session?.role === 'owner' || session?.role === 'office'} />
             {line.checklist.map((item) => (
               <button
                 key={item.id}
@@ -181,6 +230,7 @@ export function JobDetail() {
             ))}
           </div>
         ))}
+        <CustomLine jobId={job.id} />
       </section>
 
       <section className="card">
@@ -195,7 +245,7 @@ export function JobDetail() {
           <Link className="link-row" to={`/jobs/${job.id}/review`}>Ask for a review</Link>
         )}
         {customer && <Link className="link-row" to={`/customers/${customer.id}`}>Customer history</Link>}
-        {session?.role === 'owner' && <Link className="link-row" to={`/office/jobs/${job.id}`}>Office editor</Link>}
+        {session?.role !== 'technician' && <Link className="link-row" to={`/office/jobs/${job.id}`}>Office editor</Link>}
       </section>
       {(job.customerNotes || job.officeNotes) && (
         <section className="card stack">
