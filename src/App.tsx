@@ -7,6 +7,7 @@ import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, U
 import { AdminPage } from './admin.tsx'
 import { GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
 import { StaffInvoicePage } from './invoice.tsx'
+import { rememberTapTestReturn, TapTestPage } from './tapTest.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
 import { useSession } from './session.tsx'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
@@ -23,6 +24,16 @@ function RequireSession() {
   if (!ready) return <Loading />
   if (!session) return <Navigate to="/welcome" replace />
   return <Outlet />
+}
+
+function TapTestGate() {
+  const { ready, session } = useSession()
+  if (!ready) return <Loading />
+  if (!session) {
+    rememberTapTestReturn()
+    return <Navigate to="/welcome" replace />
+  }
+  return <TapTestPage />
 }
 
 function DataGate() {
@@ -61,6 +72,7 @@ export function App() {
       <Route path="/pay/:token/invoice" element={<PayPage />} />
       <Route path="/tap/return" element={<TapReturnPage />} />
       <Route path="/welcome" element={<Welcome />} />
+      <Route path="/tap-test" element={<TapTestGate />} />
       <Route path="/google-sign-in" element={<GoogleSignInPage />} />
       <Route path="/google-name" element={<GoogleNamePage />} />
       <Route path="/" element={<Home />} />

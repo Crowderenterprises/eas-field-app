@@ -39,7 +39,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const next = { role, techId: hash.get('techId') ?? '', name: hash.get('name') ?? '', token } as Session
       localStorage.setItem(KEY, JSON.stringify(next))
       setSessionState(next)
-      window.history.replaceState(null, '', window.location.pathname)
+      let back = ''
+      try {
+        if (sessionStorage.getItem('eas-after-sign-in') === '/tap-test') {
+          sessionStorage.removeItem('eas-after-sign-in')
+          back = '/tap-test'
+        }
+      } catch {
+        back = ''
+      }
+      if (back) window.location.replace(back)
+      else window.history.replaceState(null, '', window.location.pathname)
     } else {
       setSessionState(read())
     }

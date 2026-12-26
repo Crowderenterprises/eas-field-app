@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, post } from './api.ts'
 import { useSession } from './session.tsx'
+import { takeTapTestReturn } from './tapTest.tsx'
 import { Logo, usePage } from './ui.tsx'
 
 export function GoogleSignInPage() {
@@ -43,7 +44,7 @@ export function GoogleNamePage() {
     try {
       const saved = await post<{ name: string }>('/api/auth/name', { name })
       if (session) setSession({ ...session, name: saved.name })
-      navigate('/today')
+      navigate(takeTapTestReturn() ?? '/today')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save that name.')
     }
