@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { surchargeConfirmText } from '../shared/billing.ts'
 import { money, round2 } from '../shared/format.ts'
 import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
 import { post } from './api.ts'
@@ -167,7 +168,7 @@ export function StripePay({
         <>
           <div className="between"><span>Job amount</span><span className="money">{money(quote.balance)}</span></div>
           {quote.surcharge > 0 && (
-            <div className="between" data-testid="card-surcharge"><span>Credit card fee ({quote.surchargePercent}%)</span><span className="money">{money(quote.surcharge)}</span></div>
+            <div className="between" data-testid="card-surcharge"><span>{surchargeConfirmText(quote.surcharge, quote.surchargePercent)}</span><span className="money">{money(quote.surcharge)}</span></div>
           )}
           <div className="between"><span>Tip</span><span className="money">{money(quote.tip)}</span></div>
           <div className="between"><strong>Total to pay</strong><strong className="money">{money(quote.total)}</strong></div>

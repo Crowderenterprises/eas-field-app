@@ -63,6 +63,7 @@ function isOpenApi(req: Request) {
   if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
   if (req.method === 'GET' && (req.path === '/api/auth/google/start' || req.path === '/api/auth/google/callback')) return true
   if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
+  if (req.method === 'POST' && req.path === '/api/tap/return') return true
   return false
 }
 
@@ -322,6 +323,14 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.recordTap(req.params.id, req.body ?? {}))
   }))
 
+  app.post('/api/jobs/:id/tap/start', asyncRoute(async (req, res) => {
+    res.json(await store.startTapLaunch(req.params.id, req.body ?? {}, appBaseUrl(req)))
+  }))
+
+  app.post('/api/tap/return', asyncRoute(async (req, res) => {
+    res.json(await store.finishTapReturn(req.body ?? {}))
+  }))
+
   app.post('/api/jobs/:id/payments/tap-office', asyncRoute(async (req, res) => {
     res.json(await store.markTapPaid(req.params.id, req.body ?? {}))
   }))
@@ -336,6 +345,10 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/payments/zelle', asyncRoute(async (req, res) => {
     res.json(await store.recordZelle(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/payments/:id/refund', asyncRoute(async (req, res) => {
+    res.json(await store.refundPayment(req.params.id, req.body?.amount))
   }))
 
   app.post('/api/payments/:id/resolve', asyncRoute(async (req, res) => {

@@ -339,6 +339,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
     const previousPublishable = process.env.STRIPE_PUBLISHABLE_KEY
     process.env.STRIPE_SECRET_KEY = testKey
     process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
+    const previousSurcharge = process.env.SURCHARGE_ENABLED
+    process.env.SURCHARGE_ENABLED = 'true'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-quote-'))
     const file = path.join(dir, 'store.json')
     const { port, close } = await listen(file)
@@ -350,6 +352,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
         return new Response(JSON.stringify({
           livemode: false,
           payment_method_preview: { type: 'card', card: { brand: 'visa', last4: '4242', funding: 'credit' } },
+        }), { status: 200 })
+      }
+      if (url.includes('/v1/confirmation_tokens/ctoken_unknown')) {
+        return new Response(JSON.stringify({
+          livemode: false,
+          payment_method_preview: { type: 'card', card: { brand: 'visa', last4: '1111' } },
         }), { status: 200 })
       }
       if (url.includes('/v1/confirmation_tokens/ctoken_debit')) {
@@ -404,6 +412,15 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.equal(debit.status, 200)
       assert.equal(debit.body.surcharge, 0)
       assert.equal(debit.body.total, 179)
+      const unknown = await j(`${base}/api/pay/demo-ivy/intent/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmationTokenId: 'ctoken_unknown', tip: 0 }),
+      })
+      assert.equal(unknown.status, 200)
+      assert.equal(unknown.body.funding, 'unknown')
+      assert.equal(unknown.body.surcharge, 0)
+      assert.equal(unknown.body.total, 179)
       const ach = await j(`${base}/api/pay/demo-ivy/intent/quote`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -422,6 +439,196 @@ describe('stripe test checkout', { concurrency: false }, () => {
       else process.env.STRIPE_SECRET_KEY = previous
       if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
       else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
+      if (previousSurcharge == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previousSurcharge
+      await close()
+    }
+  })
+
+  test('a Stripe maximum below our fee lowers the quote and the 4242 payment still succeeds', async () => {
+    const previous = process.env.STRIPE_SECRET_KEY
+    const previousPublishable = process.env.STRIPE_PUBLISHABLE_KEY
+    const previousSurcharge = process.env.SURCHARGE_ENABLED
+    process.env.STRIPE_SECRET_KEY = testKey
+    process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
+    process.env.SURCHARGE_ENABLED = 'true'
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-stripe-cap-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const original = globalThis.fetch
+    let intentAmount = 0
+    let intentSurcharge = 0
+    const updates: string[] = []
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      if (url.includes('/v1/confirmation_tokens/ctoken_4242')) {
+        return new Response(JSON.stringify({
+          livemode: false,
+          payment_method_preview: { type: 'card', card: { brand: 'visa', last4: '4242', funding: 'credit' } },
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/payment_intents' && init?.method === 'POST') {
+        const fields = new URLSearchParams(String(init.body ?? ''))
+        intentAmount = Number(fields.get('amount'))
+        intentSurcharge = Number(fields.get('metadata[surchargeCents]') ?? 0)
+        return new Response(JSON.stringify({
+          id: 'pi_hope_4242',
+          client_secret: 'pi_hope_4242_secret_demo',
+          livemode: false,
+          amount: intentAmount,
+          status: 'requires_confirmation',
+          amount_details: { surcharge: { maximum_amount: 1200, status: 'available' } },
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/payment_intents/pi_hope_4242' && init?.method === 'POST' && !url.endsWith('/confirm')) {
+        const fields = new URLSearchParams(String(init.body ?? ''))
+        updates.push(String(init.body ?? ''))
+        intentAmount = Number(fields.get('amount'))
+        intentSurcharge = Number(fields.get('metadata[surchargeCents]') ?? 0)
+        return new Response(JSON.stringify({
+          id: 'pi_hope_4242',
+          client_secret: 'pi_hope_4242_secret_demo',
+          livemode: false,
+          amount: intentAmount,
+          status: 'requires_confirmation',
+          metadata: { payToken: 'demo-hope', surchargeCents: String(intentSurcharge), tipCents: '0' },
+        }), { status: 200 })
+      }
+      if (url.startsWith('https://api.stripe.com/v1/payment_intents/pi_hope_4242') && (!init?.method || init.method === 'GET')) {
+        return new Response(JSON.stringify({
+          id: 'pi_hope_4242',
+          client_secret: 'pi_hope_4242_secret_demo',
+          livemode: false,
+          amount: intentAmount,
+          status: 'requires_confirmation',
+          metadata: { payToken: 'demo-hope', surchargeCents: String(intentSurcharge), tipCents: '0' },
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/payment_intents/pi_hope_4242/confirm' && init?.method === 'POST') {
+        const fields = new URLSearchParams(String(init.body ?? ''))
+        assert.equal(fields.get('amount'), String(intentAmount))
+        assert.equal(fields.get('amount_details[surcharge][amount]'), '1200')
+        return new Response(JSON.stringify({
+          id: 'pi_hope_4242',
+          client_secret: 'pi_hope_4242_secret_demo',
+          livemode: false,
+          amount: intentAmount,
+          status: 'succeeded',
+          metadata: { payToken: 'demo-hope', surchargeCents: String(intentSurcharge), tipCents: '0' },
+        }), { status: 200 })
+      }
+      return original(input, init)
+    }
+    try {
+      const base = `http://127.0.0.1:${port}`
+      const signed = await j(`${base}/api/pay/demo-hope/sign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          signatureName: 'Nina Patel',
+          signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        }),
+      })
+      assert.equal(signed.status, 200)
+      const quote = await j(`${base}/api/pay/demo-hope/intent/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmationTokenId: 'ctoken_4242', tip: 0 }),
+      })
+      assert.equal(quote.status, 200)
+      assert.equal(quote.body.surcharge, 12)
+      assert.equal(quote.body.total, 669)
+      assert.equal(String(quote.body.error ?? '').includes('higher than Stripe allows'), false)
+      assert.equal(updates.some((body) => body.includes('amount=66900') && body.includes('metadata%5BsurchargeCents%5D=1200')), true)
+      const confirmed = await j(`${base}/api/pay/demo-hope/intent/confirm`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ paymentIntentId: 'pi_hope_4242', confirmationTokenId: 'ctoken_4242' }),
+      })
+      assert.equal(confirmed.status, 200)
+      assert.equal(confirmed.body.paid, true)
+      const invoice = await j(`${base}/api/pay/demo-hope/invoice`)
+      assert.equal(invoice.status, 200)
+      assert.equal(invoice.body.surcharge, 12)
+      assert.equal(invoice.body.total, 669)
+    } finally {
+      globalThis.fetch = original
+      if (previous == null) delete process.env.STRIPE_SECRET_KEY
+      else process.env.STRIPE_SECRET_KEY = previous
+      if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
+      else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
+      if (previousSurcharge == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previousSurcharge
+      await close()
+    }
+  })
+
+  test('a Stripe maximum of zero charges no fee and still quotes the payment', async () => {
+    const previous = process.env.STRIPE_SECRET_KEY
+    const previousPublishable = process.env.STRIPE_PUBLISHABLE_KEY
+    const previousSurcharge = process.env.SURCHARGE_ENABLED
+    process.env.STRIPE_SECRET_KEY = testKey
+    process.env.STRIPE_PUBLISHABLE_KEY = testPublishable
+    process.env.SURCHARGE_ENABLED = 'true'
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-stripe-zero-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const original = globalThis.fetch
+    globalThis.fetch = async (input, init) => {
+      const url = String(input)
+      if (url.includes('/v1/confirmation_tokens/ctoken_4242')) {
+        return new Response(JSON.stringify({
+          livemode: false,
+          payment_method_preview: { type: 'card', card: { brand: 'visa', last4: '4242', funding: 'credit' } },
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/payment_intents' && init?.method === 'POST') {
+        const fields = new URLSearchParams(String(init.body ?? ''))
+        return new Response(JSON.stringify({
+          id: 'pi_hope_zero',
+          client_secret: 'pi_hope_zero_secret_demo',
+          livemode: false,
+          amount: Number(fields.get('amount')),
+          status: 'requires_confirmation',
+          amount_details: { surcharge: { maximum_amount: 0, status: 'unavailable' } },
+        }), { status: 200 })
+      }
+      if (url === 'https://api.stripe.com/v1/payment_intents/pi_hope_zero' && init?.method === 'POST') {
+        const fields = new URLSearchParams(String(init.body ?? ''))
+        return new Response(JSON.stringify({
+          id: 'pi_hope_zero',
+          client_secret: 'pi_hope_zero_secret_demo',
+          livemode: false,
+          amount: Number(fields.get('amount')),
+          status: 'requires_confirmation',
+        }), { status: 200 })
+      }
+      return original(input, init)
+    }
+    try {
+      const base = `http://127.0.0.1:${port}`
+      await j(`${base}/api/pay/demo-hope/sign`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          signatureName: 'Nina Patel',
+          signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        }),
+      })
+      const quote = await j(`${base}/api/pay/demo-hope/intent/quote`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ confirmationTokenId: 'ctoken_4242', tip: 0 }),
+      })
+      assert.equal(quote.status, 200)
+      assert.equal(quote.body.surcharge, 0)
+      assert.equal(quote.body.total, 657)
+    } finally {
+      globalThis.fetch = original
+      if (previous == null) delete process.env.STRIPE_SECRET_KEY
+      else process.env.STRIPE_SECRET_KEY = previous
+      if (previousPublishable == null) delete process.env.STRIPE_PUBLISHABLE_KEY
+      else process.env.STRIPE_PUBLISHABLE_KEY = previousPublishable
+      if (previousSurcharge == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previousSurcharge
       await close()
     }
   })

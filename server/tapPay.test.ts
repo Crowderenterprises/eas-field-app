@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { cardSurchargeAmount } from '../shared/billing.ts'
+import { creditSurchargeAmount, surchargePlanFromEnv } from '../shared/billing.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import { tapReference } from '../shared/tapPay.ts'
 import type { Job, StoreData } from '../shared/types.ts'
@@ -112,17 +112,20 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
   })
 
   test('one exact amount on the same day matches the assigned open job, including the credit fee', async () => {
+    const previous = process.env.SURCHARGE_ENABLED
+    process.env.SURCHARGE_ENABLED = 'true'
+    try {
     await withWebhook(async (base, send) => {
       const before = await j(`${base}/api/bootstrap`)
       const data = before.body as unknown as StoreData
       const today = String(before.body.today)
       const balance = balanceOf(before.body, 'job_helen')
-      const fee = cardSurchargeAmount(balance, data.settings.cardSurchargePercent)
+      const fee = creditSurchargeAmount(balance, 'tap', surchargePlanFromEnv())
       const charged = Math.round((balance + fee) * 100) / 100
       const sameDay = data.jobs.filter((job) => {
         if (!job.techId || job.date !== today) return false
         const open = jobMoney(data, job).balance
-        return open > 0 && (Math.abs(open - charged) < 0.001 || Math.abs(open + cardSurchargeAmount(open, data.settings.cardSurchargePercent) - charged) < 0.001)
+        return open > 0 && (Math.abs(open - charged) < 0.001 || Math.abs(open + creditSurchargeAmount(open, 'tap', surchargePlanFromEnv()) - charged) < 0.001)
       })
       assert.equal(sameDay.length, 1)
       assert.equal(sameDay[0].id, 'job_helen')
@@ -137,6 +140,10 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
       assert.equal(balanceOf(after.body, 'job_helen'), 0)
       assert.equal((after.body.invoices as { jobId: string }[]).some((row) => row.jobId === 'job_helen'), true)
     })
+    } finally {
+      if (previous == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previous
+    }
   })
 
   test('an ambiguous amount goes to unmatched payments and the office can attach it', async () => {

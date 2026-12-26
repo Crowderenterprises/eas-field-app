@@ -126,6 +126,20 @@ export type Payment = {
   confirmedAt: string | null
   recordedByName: string
   recordedByUserId: string | null
+  surchargeRefunded?: number
+  refundedAmount?: number
+}
+
+export type SurchargeRefund = {
+  id: string
+  paymentId: string
+  jobId: string
+  stripePaymentId: string
+  amount: number
+  funding: string
+  status: 'refunded' | 'needed'
+  reason: string
+  createdAt: string
 }
 
 export type PayLink = {
@@ -220,6 +234,19 @@ export type Settings = {
   misterBrushSplit: number
   cardSurchargePercent: number
   payOverTimeMinimum: number
+  tapToPayProvider: 'payment_for_stripe' | 'stripe_dashboard'
+}
+
+export type TapAttempt = {
+  nonce: string
+  jobId: string
+  amountCents: number
+  feeCents: number
+  tipCents: number
+  cardChoice: 'credit' | 'debit' | 'prepaid' | 'unknown'
+  createdAt: string
+  usedAt: string | null
+  paymentRef: string | null
 }
 
 export type Invoice = {
@@ -391,6 +418,8 @@ export type StoreData = {
   processedWebhooks: string[]
   processedStripeIds: string[]
   unmatchedPayments: UnmatchedPayment[]
+  tapAttempts: TapAttempt[]
+  surchargeRefunds: SurchargeRefund[]
   syncPlan: SyncPlanRow[]
 }
 

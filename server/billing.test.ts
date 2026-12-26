@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { cardSurchargeAmount, surchargePercentFromEnv } from '../shared/billing.ts'
+import { creditSurchargeAmount, proportionalSurchargeRefund, surchargePlanFromEnv } from '../shared/billing.ts'
 import { createApp } from './app.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
 
@@ -41,16 +41,24 @@ async function sign(base: string, token: string, name: string) {
 }
 
 describe('card surcharge, signature, invoice, and zelle confirm', { concurrency: false }, () => {
-  test('surcharge math leaves tips and zelle alone and can be zero', () => {
-    assert.equal(surchargePercentFromEnv({}), 3)
-    assert.equal(surchargePercentFromEnv({ CARD_SURCHARGE_PERCENT: '0' }), 0)
-    assert.equal(surchargePercentFromEnv({ CARD_SURCHARGE_PERCENT: '5' }), 3)
-    assert.equal(cardSurchargeAmount(179, 3), 5.37)
-    assert.equal(cardSurchargeAmount(179, 0), 0)
-    assert.equal(cardSurchargeAmount(100, 3), 3)
+  test('surcharge math uses processing cost, the 3% cap, and stays off by default', () => {
+    const off = surchargePlanFromEnv({})
+    assert.equal(off.enabled, false)
+    assert.equal(creditSurchargeAmount(179, 'online', off), 0)
+    const on = surchargePlanFromEnv({ SURCHARGE_ENABLED: 'true' })
+    assert.equal(on.enabled, true)
+    assert.equal(creditSurchargeAmount(179, 'online', on), 5.37)
+    assert.equal(creditSurchargeAmount(10, 'online', on), 0.3)
+    assert.equal(creditSurchargeAmount(478, 'tap', on), 13.06)
+    assert.equal(creditSurchargeAmount(478, 'online', on), 14.16)
+    const withApp = surchargePlanFromEnv({ SURCHARGE_ENABLED: '1', TAP_APP_FEE_PERCENT: '1.2' })
+    assert.equal(creditSurchargeAmount(478, 'tap', withApp), 14.34)
+    assert.equal(proportionalSurchargeRefund(5.37, 184.37, 92.185), 2.69)
   })
 
   test('pay page requires a signature, records the surcharge, and previews the invoice', async () => {
+    const previous = process.env.SURCHARGE_ENABLED
+    process.env.SURCHARGE_ENABLED = 'true'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-bill-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
@@ -107,22 +115,19 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       const queue = boot.body.crmOutbox as { reason: string }[]
       assert.ok(queue.every((entry) => entry.reason === 'not_configured'))
     } finally {
+      if (previous == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previous
       await close()
     }
   })
 
   test('a zero surcharge stays off the card total', async () => {
+    const previous = process.env.SURCHARGE_ENABLED
+    delete process.env.SURCHARGE_ENABLED
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-zero-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
     try {
-      const saved = await j(`${base}/api/settings`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', 'x-demo-role': 'owner' },
-        body: JSON.stringify({ cardSurchargePercent: 0 }),
-      })
-      assert.equal(saved.status, 200)
-      assert.equal((saved.body as { cardSurchargePercent: number }).cardSurchargePercent, 0)
       await sign(base, 'demo-ivy', 'Ivy Chen')
       const paid = await j(`${base}/api/pay/demo-ivy`, {
         method: 'POST',
@@ -134,6 +139,8 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       assert.equal(invoice.body.surcharge, 0)
       assert.equal(invoice.body.total, 179)
     } finally {
+      if (previous == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previous
       await close()
     }
   })
@@ -285,6 +292,8 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
   })
 
   test('credit cards pay the fee, and debit, prepaid, and non-card methods do not', async () => {
+    const previous = process.env.SURCHARGE_ENABLED
+    process.env.SURCHARGE_ENABLED = 'true'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-fund-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
@@ -356,6 +365,44 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
       assert.equal(check.status, 400)
       assert.match(String(check.body.error), /Checks/)
     } finally {
+      if (previous == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previous
+      await close()
+    }
+  })
+
+  test('a sale refund returns the surcharge in proportion to the refunded amount', async () => {
+    const previous = process.env.SURCHARGE_ENABLED
+    process.env.SURCHARGE_ENABLED = 'true'
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-refund-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const base = `http://127.0.0.1:${port}`
+    try {
+      await sign(base, 'demo-ivy', 'Ivy Chen')
+      const paid = await j(`${base}/api/pay/demo-ivy`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ method: 'card', outcome: 'succeeded', tip: 0, last4: '4242', funding: 'credit' }),
+      })
+      assert.equal(paid.status, 200)
+      const boot = await j(`${base}/api/bootstrap`)
+      const payment = (boot.body.payments as { id: string; jobId: string; surcharge: number; amount: number; tip: number }[])
+        .find((entry) => entry.jobId === 'job_ivy')
+      assert.equal(payment?.surcharge, 5.37)
+      const total = (payment?.amount ?? 0) + (payment?.surcharge ?? 0) + (payment?.tip ?? 0)
+      const half = Math.round((total / 2) * 100) / 100
+      const refunded = await j(`${base}/api/payments/${payment!.id}/refund`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'owner' },
+        body: JSON.stringify({ amount: half }),
+      })
+      assert.equal(refunded.status, 200)
+      assert.equal(refunded.body.surchargeRefund, proportionalSurchargeRefund(5.37, total, half))
+      const invoice = await j(`${base}/api/pay/demo-ivy/invoice`)
+      assert.equal(invoice.body.surcharge, Math.round((5.37 - Number(refunded.body.surchargeRefund)) * 100) / 100)
+    } finally {
+      if (previous == null) delete process.env.SURCHARGE_ENABLED
+      else process.env.SURCHARGE_ENABLED = previous
       await close()
     }
   })

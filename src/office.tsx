@@ -448,6 +448,15 @@ export function UnmatchedPage() {
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Unmatched payments</h1>
       <p className="muted">Tap to Pay from the Stripe app lands here when the job reference is missing and the amount does not match exactly one open job.</p>
+      <h2>Surcharge refunds</h2>
+      {(data.surchargeRefunds ?? []).length === 0 && <p className="muted">No surcharge refunds.</p>}
+      {(data.surchargeRefunds ?? []).map((row) => (
+        <article key={row.id} className="card stack" data-testid="surcharge-refund-row">
+          <div className="between"><strong>{money(row.amount)}</strong><span className="muted">{row.status}</span></div>
+          <p>{row.reason}</p>
+          <p className="muted">{row.jobId} · {row.stripePaymentId}</p>
+        </article>
+      ))}
       {unmatched.length === 0 && <p className="muted">No unmatched payments.</p>}
       {unmatched.map((row) => (
         <article key={row.id} className="card stack" data-testid="unmatched-row">
@@ -593,14 +602,22 @@ export function SettingsPage() {
         </label>
         <p className="small muted">The tag on the bank account. Do not enter an email.</p>
         <label className="field">Zelle note<textarea value={settings.zelleMemo} onChange={(event) => setSettings({ ...settings, zelleMemo: event.target.value })} /></label>
-        <label className="field">Card surcharge percent
-          <input inputMode="decimal" value={settings.cardSurchargePercent} onChange={(event) => setSettings({ ...settings, cardSurchargePercent: Number(event.target.value) })} />
-        </label>
-        <p className="small muted">Credit cards only, 3% maximum. Shown before the customer confirms. Debit, prepaid, bank, and pay-over-time methods have no fee. Zelle has no fee. Tips are not charged a fee. Set 0 to turn it off.</p>
+        <p className="small muted">Credit card surcharge follows processing cost, rounded to the cent, and never more than 3% of the job. It stays off until SURCHARGE_ENABLED is on. Debit, prepaid, cash, Zelle, and financing have no surcharge. Tips are not surcharged. The price book does not include this fee, and there is no cash discount on top of it.</p>
         <label className="field">Pay over time from
           <input inputMode="decimal" value={settings.payOverTimeMinimum} onChange={(event) => setSettings({ ...settings, payOverTimeMinimum: Number(event.target.value) })} />
         </label>
         <p className="small muted">Estimates and pay links at or over this amount show “Pay over time available.” The default is $500.</p>
+        <label className="field">Tap to Pay provider
+          <select
+            data-testid="tap-provider"
+            value={settings.tapToPayProvider ?? 'payment_for_stripe'}
+            onChange={(event) => setSettings({ ...settings, tapToPayProvider: event.target.value === 'stripe_dashboard' ? 'stripe_dashboard' : 'payment_for_stripe' })}
+          >
+            <option value="payment_for_stripe">Payment for Stripe</option>
+            <option value="stripe_dashboard">Stripe Dashboard app</option>
+          </select>
+        </label>
+        <p className="small muted">Payment for Stripe opens from the job Tap to Pay button. The Stripe Dashboard app keeps the older amount-and-reference steps.</p>
         <label className="field">Mister Brush split (0.5 is 50%)
           <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />
         </label>
@@ -614,7 +631,7 @@ export function SettingsPage() {
         <h2>Not connected</h2>
         <p><strong>HighLevel CRM.</strong> Two-way sync is built and stays off. Nothing is sent, and no customer message is sent.</p>
         <p><strong>Google Calendar.</strong> Jobs stay in this app until a calendar adapter is turned on.</p>
-        <p><strong>Stripe.</strong> Techs take Tap to Pay in the Stripe Dashboard mobile app. This app matches that payment to the job. The practice tap is still on the phone.</p>
+        <p><strong>Stripe.</strong> Techs take Tap to Pay in Payment for Stripe, or in the Stripe Dashboard app if that provider is selected. This app marks the job paid only after Stripe confirms the charge. The practice tap is still on the phone.</p>
         <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
         <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
         <Link className="btn secondary" to="/office/crm">CRM dry-run</Link>

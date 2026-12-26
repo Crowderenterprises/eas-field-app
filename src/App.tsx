@@ -1,7 +1,7 @@
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useDataState } from './data.tsx'
 import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
-import { LinkFlow, PayHub, PayPage, TapFlow, TapStripeFlow, ZelleFlow } from './flows.tsx'
+import { LinkFlow, PayHub, PayPage, TapFlow, TapReturnPage, TapStripeFlow, ZelleFlow } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage } from './job.tsx'
 import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
 import { AdminPage } from './admin.tsx'
@@ -59,6 +59,7 @@ export function App() {
     <Routes>
       <Route path="/pay/:token" element={<PayPage />} />
       <Route path="/pay/:token/invoice" element={<PayPage />} />
+      <Route path="/tap/return" element={<TapReturnPage />} />
       <Route path="/welcome" element={<Welcome />} />
       <Route path="/google-sign-in" element={<GoogleSignInPage />} />
       <Route path="/google-name" element={<GoogleNamePage />} />
