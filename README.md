@@ -29,7 +29,7 @@ Open http://localhost:3000. Pick Office or a technician on the welcome screen. T
 - Text and email only show a preview, then the app records that a demo message was "sent."
 - The route map is a sketch of the day's stops, not live traffic.
 - HighLevel, Google Calendar, and Stripe adapters return "not configured" until the approvals in `GO-LIVE.md`. Nothing in this build charges a card or writes to the live CRM.
-- Tap to Pay defaults to the Stripe Terminal app. The tap screen copies a description with the job code, customer name, services, and date, and shows Copy description, Copy amount, and Open Stripe Terminal. `STRIPE_TERMINAL_IOS_URL` sets the iPhone open link. The Stripe Dashboard app is the fallback. Payment for Stripe stays available when `TAP_APP=payment_for_stripe`. The practice tap stays on the phone.
+- Tap to Pay defaults to the Stripe Terminal app. The tap screen shows the amount in large numbers, copies a description with the job code, customer name, services, and date, and shows Copy description and Open Stripe Terminal. Terminal’s amount screen is a keypad, so the tech types the amount shown above. The hint is: In Terminal: type the amount shown above, paste into Description, then Charge. `STRIPE_TERMINAL_IOS_URL` sets the iPhone open link. The Stripe Dashboard app is the fallback. Payment for Stripe stays available when `TAP_APP=payment_for_stripe`. The practice tap stays on the phone.
 - Light mode is the sample look. Dark mode is in the header, and each person on a shared phone keeps their own choice.
 
 Business contact shown to customers: (470) 470-4078 and support@expressairsolutions.com.

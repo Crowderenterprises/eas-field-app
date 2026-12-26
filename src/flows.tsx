@@ -368,14 +368,12 @@ function StripeAppTapFlow() {
       <p className="small" data-testid="tap-stripe-description">{description}</p>
       <button className="btn tap-launch" type="button" data-testid="tap-copy-description" onClick={() => void copy('description', description)}>Copy description</button>
       {copied === 'description' && <p className="small">Copied the description.</p>}
-      <button className="btn tap-launch" type="button" data-testid="tap-copy-amount" onClick={() => void copy('amount', enter.toFixed(2))}>Copy amount</button>
-      {copied === 'amount' && <p className="small">Copied the amount.</p>}
       {data.surchargePlan.disclosureVisible && <p className="muted">No card surcharge on Tap to Pay.</p>}
       {save.error && <p className="error">{save.error}</p>}
       <button className="btn tap-launch" type="button" data-testid="tap-open-stripe-app" disabled={save.pending} onClick={() => void openApp()}>
         {openLabel}
       </button>
-      <p className="small" data-testid="tap-terminal-hint">In Terminal: type the amount, paste into Description, then Charge.</p>
+      <p className="small" data-testid="tap-terminal-hint">In Terminal: type the amount shown above, paste into Description, then Charge.</p>
       {payState === 'paid' && <p data-testid="tap-paid">Paid ✓</p>}
       {payState === 'waiting' && <p data-testid="tap-waiting">Waiting for payment…</p>}
       {office && payState !== 'paid' && (

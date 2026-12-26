@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { jobMoney } from '../shared/selectors.ts'
 import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, terminalIosUrl } from '../shared/stripeApps.ts'
 import { tapDescription, tapReference } from '../shared/tapPay.ts'
@@ -109,6 +110,17 @@ describe('stripe terminal open links and description', () => {
     assert.equal(terminalIosUrl(''), STRIPE_TERMINAL_APP_STORE)
     assert.equal(terminalIosUrl('stripe://'), 'stripe://')
     assert.equal(terminalIosUrl('javascript:alert(1)'), STRIPE_TERMINAL_APP_STORE)
+  })
+
+  test('the tap screen keeps the big amount and drops Copy amount', () => {
+    const screen = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'flows.tsx'), 'utf8')
+    assert.match(screen, /data-testid="tap-stripe-amount"/)
+    assert.match(screen, /data-testid="tap-copy-description"/)
+    assert.match(screen, /data-testid="tap-open-stripe-app"/)
+    assert.match(screen, /In Terminal: type the amount shown above, paste into Description, then Charge\./)
+    assert.equal(screen.includes('tap-copy-amount'), false)
+    assert.equal(screen.includes('Copy amount'), false)
+    assert.equal(screen.includes('Copied the amount.'), false)
   })
 })
 
