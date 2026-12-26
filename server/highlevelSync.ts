@@ -1,12 +1,14 @@
 import { timingSafeEqual } from 'node:crypto'
-import { isDnd } from '../shared/selectors.ts'
-import type { Customer, Job, StoreData } from '../shared/types.ts'
+import { timestampNY } from '../shared/format.ts'
+import { isDnd, jobMoney } from '../shared/selectors.ts'
+import type { CatalogItem, Customer, Job, Photo, StoreData } from '../shared/types.ts'
 import { locationId } from './crm.ts'
+import { calendarIdFor, loadHighLevelConfig, type HighLevelCalendarKey, type HighLevelConfig, type HighLevelStageKey } from './highlevelConfig.ts'
 
 const API = 'https://services.leadconnectorhq.com'
 
 export type SyncWrite = {
-  kind: 'contact' | 'opportunity' | 'appointment' | 'note' | 'tags' | 'invoice' | 'product' | 'payment'
+  kind: 'contact' | 'opportunity' | 'appointment' | 'note' | 'tags' | 'invoice' | 'product' | 'payment' | 'media'
   localId: string
   method: 'POST' | 'PUT'
   url: string
@@ -26,14 +28,26 @@ export function webhookSecretOk(provided: string, env: NodeJS.ProcessEnv = proce
   return timingSafeEqual(left, right)
 }
 
-export function stageFor(job: Job) {
-  if (job.status === 'completed') return 'Completed'
-  if (job.status === 'started') return 'In progress'
-  if (job.status === 'on_my_way') return 'On the way'
-  return 'Booked'
+export function stageKeyForJob(data: StoreData, job: Job): HighLevelStageKey {
+  const reviewed = (data.reviews ?? []).some((review) => review.jobId === job.id)
+  if (reviewed && !isDnd(job)) return 'reviewAsked'
+  if (jobMoney(data, job).state === 'paid') return 'paid'
+  if (job.status === 'completed') return 'jobCompleted'
+  if (isInspectionJob(data, job)) return 'inspection'
+  return 'jobBooked'
 }
 
-export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.env): SyncWrite[] {
+export function calendarKeyForJob(data: StoreData, job: Job): HighLevelCalendarKey {
+  if (isDnd(job)) return 'misterBrush'
+  if (isInspectionJob(data, job)) return 'inspection'
+  const items = job.lines.map((line) => data.catalog.find((entry) => entry.id === line.catalogId)).filter((item): item is CatalogItem => Boolean(item))
+  if (items.some((item) => item.id === 'cat_dryer' || /dryer/i.test(item.category) || /dryer/i.test(item.name))) return 'dryerVent'
+  if (items.some((item) => /chimney/i.test(item.category) || /chimney/i.test(item.name))) return 'chimney'
+  if (items.some((item) => item.id === 'cat_duct' || /duct/i.test(item.name))) return 'airDuct'
+  return 'default'
+}
+
+export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.env, config: HighLevelConfig = loadHighLevelConfig()): SyncWrite[] {
   const location = locationId(env)
   const writes: SyncWrite[] = []
   for (const item of data.catalog) {
@@ -52,10 +66,46 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
       },
     })
   }
+
+  const customersWithJobs = new Set(data.jobs.map((job) => job.customerId))
+  for (const estimate of data.estimates) {
+    if (estimate.jobId || customersWithJobs.has(estimate.customerId)) continue
+    const customer = data.customers.find((entry) => entry.id === estimate.customerId)
+    if (!customer) continue
+    writes.push(contactWrite(customer, false, location))
+    writes.push(opportunityWrite(data, config, location, {
+      localId: estimate.id,
+      name: customer.name,
+      contactId: remoteOrLocal(data, 'contact', customer.id),
+      stageKey: 'estimateQuoted',
+      monetaryValue: estimate.lines.reduce((sum, line) => sum + line.price, 0),
+      won: false,
+    }))
+  }
+  for (const customer of data.customers) {
+    const hasJob = customersWithJobs.has(customer.id)
+    const hasEstimate = data.estimates.some((estimate) => estimate.customerId === customer.id)
+    if (hasJob || hasEstimate) continue
+    writes.push(contactWrite(customer, false, location))
+    writes.push(opportunityWrite(data, config, location, {
+      localId: `lead_${customer.id}`,
+      name: customer.name,
+      contactId: remoteOrLocal(data, 'contact', customer.id),
+      stageKey: 'newLead',
+      monetaryValue: 0,
+      won: false,
+    }))
+  }
+
   for (const job of data.jobs) {
     const customer = data.customers.find((entry) => entry.id === job.customerId)
     if (!customer) continue
     const dnd = isDnd(job)
+    const photos = data.photos.filter((photo) => photo.jobId === job.id)
+    const stageKey = stageKeyForJob(data, job)
+    const stage = config.stages[stageKey]
+    const calendarKey = calendarKeyForJob(data, job)
+    const calendarId = calendarIdFor(config, calendarKey)
     writes.push(contactWrite(customer, dnd, location))
     writes.push({
       kind: 'tags',
@@ -64,19 +114,14 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
       url: `${API}/contacts/${remoteOrLocal(data, 'contact', customer.id)}/tags`,
       body: { tags: dnd ? ['mister brush', 'do-not-disturb'] : ['express-air'] },
     })
-    writes.push({
-      kind: 'opportunity',
+    writes.push(opportunityWrite(data, config, location, {
       localId: job.id,
-      method: data.crmLinks?.some((link) => link.kind === 'opportunity' && link.localId === job.id) ? 'PUT' : 'POST',
-      url: opportunityUrl(data, job.id),
-      body: {
-        locationId: location,
-        name: customer.name,
-        pipelineStage: stageFor(job),
-        status: job.status === 'completed' ? 'won' : 'open',
-        monetaryValue: job.lines.reduce((sum, line) => sum + line.price, 0),
-      },
-    })
+      name: customer.name,
+      contactId: remoteOrLocal(data, 'contact', customer.id),
+      stageKey,
+      monetaryValue: job.lines.reduce((sum, line) => sum + line.price, 0),
+      won: job.status === 'completed',
+    }))
     writes.push({
       kind: 'appointment',
       localId: job.id,
@@ -84,27 +129,39 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
       url: appointmentUrl(data, job.id),
       body: {
         locationId: location,
+        calendarId,
+        calendarName: config.calendars[calendarKey].name,
+        contactId: remoteOrLocal(data, 'contact', customer.id),
         title: customer.name,
-        startTime: `${job.date}T${job.start}:00`,
-        endTime: `${job.date}T${job.end}:00`,
+        startTime: appointmentTime(job.date, job.start),
+        endTime: appointmentTime(job.date, job.end),
         appointmentStatus: job.status === 'completed' ? 'showed' : 'confirmed',
       },
     })
+    for (const photo of photos) writes.push(mediaWrite(photo, location))
+    const fileNotes = photos.map((photo) => photoFile(photo, data).fileName)
     writes.push({
       kind: 'note',
       localId: job.id,
       method: 'POST',
       url: `${API}/contacts/${remoteOrLocal(data, 'contact', customer.id)}/notes`,
       body: {
-        body: dnd
-          ? `Job ${job.id} is a Mister Brush job. Do not message this customer.`
-          : `Job ${job.id} is ${job.status}. No customer text or email was sent.`,
+        body: [
+          dnd
+            ? `Job ${job.id} is a Mister Brush job. Do not message this customer.`
+            : `Job ${job.id} is ${job.status}. No customer text or email was sent.`,
+          stageKey === 'reviewAsked' ? 'Review stage recorded. The review request message was not sent.' : '',
+          fileNotes.length ? `Photo files: ${fileNotes.join(', ')}.` : '',
+        ].filter(Boolean).join(' '),
+        photoFiles: photos.map((photo) => photoFile(photo, data)),
+        pipelineStageId: stage.id,
       },
     })
   }
   for (const invoice of data.invoices ?? []) {
     const job = data.jobs.find((entry) => entry.id === invoice.jobId)
     const dnd = Boolean(job && isDnd(job))
+    const photos = data.photos.filter((photo) => photo.jobId === invoice.jobId)
     writes.push({
       kind: 'invoice',
       localId: invoice.id,
@@ -115,7 +172,7 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
         name: invoice.number,
         currency: 'USD',
         items: invoice.lines.map((line) => ({ name: line.name, amount: line.price })),
-        photos: data.photos.filter((photo) => photo.jobId === invoice.jobId).map((photo) => ({ label: photo.label, kind: photo.kind })),
+        photoFiles: photos.map((photo) => photoFile(photo, data)),
         sendInvoice: false,
         dnd,
       },
@@ -139,6 +196,39 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
   return writes
 }
 
+function isInspectionJob(data: StoreData, job: Job) {
+  return job.lines.some((line) => {
+    const item = data.catalog.find((entry) => entry.id === line.catalogId)
+    return line.catalogId === 'cat_inspect' || /inspection/i.test(line.name) || /inspection/i.test(item?.name ?? '')
+  })
+}
+
+function opportunityWrite(
+  data: StoreData,
+  config: HighLevelConfig,
+  location: string,
+  input: { localId: string; name: string; contactId: string; stageKey: HighLevelStageKey; monetaryValue: number; won: boolean },
+): SyncWrite {
+  const stage = config.stages[input.stageKey]
+  return {
+    kind: 'opportunity',
+    localId: input.localId,
+    method: data.crmLinks?.some((link) => link.kind === 'opportunity' && link.localId === input.localId) ? 'PUT' : 'POST',
+    url: opportunityUrl(data, input.localId),
+    body: {
+      locationId: location,
+      pipelineId: config.pipeline.id,
+      pipelineName: config.pipeline.name,
+      pipelineStageId: stage.id,
+      pipelineStage: stage.name,
+      contactId: input.contactId,
+      name: input.name,
+      status: input.won ? 'won' : 'open',
+      monetaryValue: input.monetaryValue,
+    },
+  }
+}
+
 function contactWrite(customer: Customer, dnd: boolean, location: string): SyncWrite {
   return {
     kind: 'contact',
@@ -157,18 +247,68 @@ function contactWrite(customer: Customer, dnd: boolean, location: string): SyncW
   }
 }
 
+function mediaWrite(photo: Photo, location: string): SyncWrite {
+  const file = photoFile(photo)
+  return {
+    kind: 'media',
+    localId: photo.id,
+    method: 'POST',
+    url: `${API}/medias/upload-file`,
+    body: {
+      locationId: location,
+      hosted: false,
+      name: file.fileName,
+      contentType: file.contentType,
+      byteLength: file.byteLength,
+      photoId: photo.id,
+      label: photo.label,
+      kind: photo.kind,
+      dataUrl: photo.dataUrl,
+    },
+  }
+}
+
+export function photoFile(photo: Photo, data?: StoreData) {
+  const uploaded = data?.crmLinks?.find((link) => link.kind === 'media' && link.localId === photo.id)
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(photo.dataUrl)
+  const contentType = match?.[1] ?? 'image/jpeg'
+  const ext = contentType.includes('png') ? 'png' : contentType.includes('webp') ? 'webp' : 'jpg'
+  const bytes = match ? Buffer.from(match[2], 'base64') : Buffer.alloc(0)
+  return {
+    photoId: photo.id,
+    fileName: `${photo.jobId}-${photo.kind}-${photo.id}.${ext}`,
+    contentType,
+    byteLength: bytes.length,
+    label: photo.label,
+    kind: photo.kind,
+    fileId: uploaded?.remoteId ?? null,
+    wouldUpload: !uploaded,
+  }
+}
+
+function appointmentTime(date: string, time: string) {
+  const [hour, minute] = time.split(':').map(Number)
+  return timestampNY(date, hour || 0, minute || 0)
+}
+
 function remoteOrLocal(data: StoreData, kind: SyncWrite['kind'] | 'invoice', localId: string) {
   return data.crmLinks?.find((link) => link.kind === kind && link.localId === localId)?.remoteId ?? localId
 }
 
-function opportunityUrl(data: StoreData, jobId: string) {
-  const remote = data.crmLinks?.find((link) => link.kind === 'opportunity' && link.localId === jobId)?.remoteId
+function opportunityUrl(data: StoreData, localId: string) {
+  const remote = data.crmLinks?.find((link) => link.kind === 'opportunity' && link.localId === localId)?.remoteId
   return remote ? `${API}/opportunities/${remote}` : `${API}/opportunities`
 }
 
 function appointmentUrl(data: StoreData, jobId: string) {
   const remote = data.crmLinks?.find((link) => link.kind === 'appointment' && link.localId === jobId)?.remoteId
   return remote ? `${API}/calendars/events/appointments/${remote}` : `${API}/calendars/events/appointments`
+}
+
+export function previewWrite(write: SyncWrite) {
+  const body = { ...write.body }
+  delete body.dataUrl
+  return { ...write, body }
 }
 
 export async function sendWrites(
@@ -180,22 +320,44 @@ export async function sendWrites(
   const saved: { kind: string; localId: string; remoteId: string }[] = []
   for (const write of writes) {
     if (write.url.includes('/conversations') || write.url.includes('/messages')) continue
-    const response = await fetchImpl(write.url, {
-      method: write.method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        Version: '2021-07-28',
-      },
-      body: JSON.stringify(write.body),
-    })
+    const response = write.kind === 'media'
+      ? await fetchImpl(write.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          Version: '2021-07-28',
+        },
+        body: mediaForm(write.body),
+      })
+      : await fetchImpl(write.url, {
+        method: write.method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          Version: '2021-07-28',
+        },
+        body: JSON.stringify(write.body),
+      })
     if (!response.ok) continue
-    const body = await response.json().catch(() => ({})) as { id?: string; contact?: { id?: string }; opportunity?: { id?: string } }
-    const remoteId = body.contact?.id ?? body.opportunity?.id ?? body.id ?? write.localId
+    const body = await response.json().catch(() => ({})) as { id?: string; fileId?: string; url?: string; contact?: { id?: string }; opportunity?: { id?: string } }
+    const remoteId = body.contact?.id ?? body.opportunity?.id ?? body.fileId ?? body.id ?? write.localId
     saved.push({ kind: write.kind, localId: write.localId, remoteId })
   }
   return saved
+}
+
+function mediaForm(body: Record<string, unknown>) {
+  const form = new FormData()
+  const dataUrl = String(body.dataUrl ?? '')
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(dataUrl)
+  const contentType = match?.[1] ?? 'image/jpeg'
+  const bytes = match ? Buffer.from(match[2], 'base64') : Buffer.alloc(0)
+  form.set('hosted', 'false')
+  form.set('name', String(body.name ?? 'photo.jpg'))
+  form.set('file', new Blob([bytes], { type: contentType }), String(body.name ?? 'photo.jpg'))
+  return form
 }
 
 export type InboundChange = {
@@ -232,6 +394,10 @@ export function parseInbound(body: Record<string, unknown>): InboundChange {
     dnd: body.dnd === true,
     tags: Array.isArray(body.tags) ? body.tags.map((tag) => String(tag)) : undefined,
     startTime: typeof body.startTime === 'string' ? body.startTime : undefined,
-    stage: typeof body.pipelineStage === 'string' ? body.pipelineStage : typeof body.stage === 'string' ? body.stage : undefined,
+    stage: typeof body.pipelineStageId === 'string'
+      ? body.pipelineStageId
+      : typeof body.pipelineStage === 'string'
+        ? body.pipelineStage
+        : typeof body.stage === 'string' ? body.stage : undefined,
   }
 }

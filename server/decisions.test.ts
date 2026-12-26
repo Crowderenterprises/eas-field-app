@@ -10,7 +10,8 @@ import { techStatement } from '../shared/selectors.ts'
 import type { StoreData } from '../shared/types.ts'
 import { runAs } from './access.ts'
 import { createApp } from './app.ts'
-import { outboundPlan } from './highlevelSync.ts'
+import { loadHighLevelConfig } from './highlevelConfig.ts'
+import { outboundPlan, previewWrite } from './highlevelSync.ts'
 import { createSeed } from './seed.ts'
 import { Store } from './store.ts'
 
@@ -243,6 +244,88 @@ describe('crowder decisions', { concurrency: false }, () => {
       assert.equal(brush?.body.email, undefined)
       assert.equal(plan.some((write) => write.url.includes('/conversations') || write.url.includes('/messages')), false)
 
+      const config = loadHighLevelConfig()
+      const logic = readFileSync(new URL('./highlevelSync.ts', import.meta.url), 'utf8')
+      for (const id of [
+        config.pipeline.id,
+        ...Object.values(config.stages).map((stage) => stage.id),
+        ...Object.values(config.calendars).map((calendar) => calendar.id),
+        ...config.blockedCalendarIds,
+      ]) {
+        assert.equal(logic.includes(id), false)
+      }
+      const stageOf = (localId: string) => plan.find((write) => write.kind === 'opportunity' && write.localId === localId)?.body.pipelineStageId
+      const calendarOf = (localId: string) => plan.find((write) => write.kind === 'appointment' && write.localId === localId)?.body.calendarId
+      assert.equal(stageOf('est_hope'), config.stages.estimateQuoted.id)
+      assert.equal(stageOf('job_jordan'), config.stages.jobBooked.id)
+      assert.equal(stageOf('job_helen'), config.stages.jobCompleted.id)
+      assert.equal(stageOf('job_paul'), config.stages.paid.id)
+      assert.equal(stageOf('job_owen'), config.stages.reviewAsked.id)
+      assert.equal(plan.find((write) => write.kind === 'opportunity' && write.localId === 'job_owen')?.body.pipelineId, config.pipeline.id)
+      const owenNote = plan.find((write) => write.kind === 'note' && write.localId === 'job_owen')
+      assert.match(String(owenNote?.body.body ?? ''), /review request message was not sent/i)
+      assert.equal(calendarOf('job_jordan'), config.calendars.airDuct.id)
+      assert.equal(calendarOf('job_priya'), config.calendars.dryerVent.id)
+      assert.equal(calendarOf('job_ruth'), config.calendars.chimney.id)
+      assert.equal(calendarOf('job_andre'), config.calendars.default.id)
+      assert.equal(calendarOf('job_camila'), config.calendars.misterBrush.id)
+      assert.equal(plan.some((write) => JSON.stringify(write.body).includes(config.blockedCalendarIds[0])), false)
+      assert.equal(plan.find((write) => write.kind === 'appointment' && write.localId === 'job_jordan')?.body.contactId, 'cust_jordan')
+
+      const inspectSeed = createSeed('2026-12-16')
+      const inspectJob = inspectSeed.jobs.find((job) => job.id === 'job_jordan')!
+      inspectJob.lines = inspectJob.lines.map((line) => ({ ...line, catalogId: 'cat_inspect', name: 'Chimney inspection' }))
+      const inspectPlan = outboundPlan(inspectSeed)
+      assert.equal(inspectPlan.find((write) => write.kind === 'opportunity' && write.localId === 'job_jordan')?.body.pipelineStageId, config.stages.inspection.id)
+      assert.equal(inspectPlan.find((write) => write.kind === 'appointment' && write.localId === 'job_jordan')?.body.calendarId, config.calendars.inspection.id)
+
+      const leadSeed = createSeed('2026-12-16')
+      leadSeed.customers.push({
+        ...leadSeed.customers[0],
+        id: 'cust_lead',
+        name: 'Sample New Lead',
+      })
+      const leadPlan = outboundPlan(leadSeed)
+      assert.equal(leadPlan.find((write) => write.kind === 'opportunity' && write.localId === 'lead_cust_lead')?.body.pipelineStageId, config.stages.newLead.id)
+
+      const media = plan.find((write) => write.kind === 'media' && write.localId === 'photo_ivy_after')
+      assert.ok(media)
+      assert.equal(media?.url.endsWith('/medias/upload-file'), true)
+      assert.match(String(media?.body.name ?? ''), /photo_ivy_after/)
+      assert.ok(Number(media?.body.byteLength) > 0)
+      const shown = previewWrite(media!)
+      assert.equal('dataUrl' in shown.body, false)
+      const ivyNote = plan.find((write) => write.kind === 'note' && write.localId === 'job_ivy')
+      assert.match(String(ivyNote?.body.body ?? ''), /photo_ivy_after/)
+      const invoiceSeed = createSeed('2026-12-16')
+      invoiceSeed.invoices = [{
+        id: 'inv_ivy',
+        jobId: 'job_ivy',
+        paymentId: 'pay_ivy',
+        number: 'INV-IVY',
+        customerName: 'Ivy Chen',
+        lines: [{ name: 'AC disinfection', price: 179 }],
+        balance: 179,
+        surcharge: 0,
+        surchargePercent: 0,
+        tip: 0,
+        total: 179,
+        method: 'card',
+        last4: '4242',
+        signatureName: 'Ivy Chen',
+        signatureDataUrl: '',
+        signedAt: null,
+        delivery: 'would_send',
+        preview: 'Would be texted and emailed to the customer.',
+        createdAt: invoiceSeed.photos[0].createdAt,
+        recordedByName: 'Sample office',
+        recordedByUserId: null,
+      }]
+      const invoicePlan = outboundPlan(invoiceSeed)
+      const invoiceWrite = invoicePlan.find((write) => write.kind === 'invoice' && write.localId === 'inv_ivy')
+      const photoFiles = invoiceWrite?.body.photoFiles as { fileName: string; byteLength: number }[]
+      assert.ok(photoFiles?.some((file) => file.fileName.includes('photo_ivy_after') && file.byteLength > 0))
+
       let called = false
       const dry = await runAs({ role: 'owner', techId: null, name: 'Mr. Crowder' }, () => store.syncHighLevel(async () => {
         called = true
@@ -250,6 +333,14 @@ describe('crowder decisions', { concurrency: false }, () => {
       }))
       assert.equal(dry.mode, 'dry_run')
       assert.equal(called, false)
+      const preview = await j(`${base}/api/highlevel/dry-run`)
+      assert.equal(preview.status, 200)
+      const previewRows = preview.body as unknown as { kind: string; localId: string; body: Record<string, unknown> }[]
+      const previewMedia = previewRows.find((write) => write.kind === 'media' && write.localId === 'photo_ivy_after')
+      assert.ok(previewMedia)
+      assert.equal('dataUrl' in (previewMedia?.body ?? {}), false)
+      assert.ok(Number(previewMedia?.body.byteLength) > 0)
+      assert.equal(JSON.stringify(preview.body).includes('data:image'), false)
       const pull = await runAs({ role: 'owner', techId: null, name: 'Mr. Crowder' }, () => store.reconcileHighLevel(async () => {
         called = true
         return new Response('no', { status: 500 })

@@ -1,6 +1,7 @@
 import { isDnd } from '../shared/selectors.ts'
 import type { StoreData } from '../shared/types.ts'
 import { payloadFor } from './crm.ts'
+import { photoFile } from './highlevelSync.ts'
 
 export type CrmDryRunRow = {
   id: string
@@ -13,7 +14,7 @@ export type CrmDryRunRow = {
   invoice: null | {
     jobId: string
     lines: { name: string; price: number }[]
-    photos: { label: string; kind: string }[]
+    photos: { label: string; kind: string; fileName: string; byteLength: number; wouldUpload: true }[]
   }
   wouldMessageCustomer: false
   wouldSend: false
@@ -28,7 +29,10 @@ export function crmDryRun(data: StoreData): CrmDryRunRow[] {
       ? {
           jobId: job.id,
           lines: job.lines.map((line) => ({ name: line.name, price: line.price })),
-          photos: data.photos.filter((photo) => photo.jobId === job.id).map((photo) => ({ label: photo.label, kind: photo.kind })),
+          photos: data.photos.filter((photo) => photo.jobId === job.id).map((photo) => {
+            const file = photoFile(photo)
+            return { label: photo.label, kind: photo.kind, fileName: file.fileName, byteLength: file.byteLength, wouldUpload: true as const }
+          }),
         }
       : null
     return {

@@ -163,9 +163,33 @@ There is no Cash App and no checks. Mister Brush jobs stay do-not-disturb: no cu
 
 ## CRM
 
-HighLevel location `Dbs7UaJZQxQa9Id1tniu` is recorded. The office can open Settings → CRM dry-run and see the contact, note, tags, and invoice with photos that would be written. Nothing is sent from that screen.
+HighLevel location `Dbs7UaJZQxQa9Id1tniu` is recorded. The office can open Settings → CRM dry-run and see the contact, note, tags, pipeline stage, calendar, and photo files that would be uploaded. Nothing is sent from that screen.
 
-Two-way sync is built and stays in dry-run. From the app toward HighLevel, a send would include contacts, opportunities and pipeline stage, appointments, notes, tags, invoices with photos, products from the price book, and payments. From HighLevel toward the app, workflows can post contact, appointment, and opportunity changes to `POST /api/highlevel/webhook`. A periodic pull can also catch anything the webhook missed. Ids are mapped both ways. If both sides changed, the newer write wins and the audit log records it. The same webhook event is ignored the second time. Mister Brush contacts stay do-not-disturb. No customer message is ever sent. Conversation and message permissions are not used.
+Pipeline, stage, and calendar ids live in `config/highlevel.json`. The office can change that file later. The sync code reads the file and does not hardcode those ids.
+
+Marketing Pipeline `7SAK9b47NECdXNjFN0d4`:
+
+- New lead → New Lead
+- Estimate sent or quoted → Consultation & Quote
+- Inspection → Site Assessment / Inspection
+- Job booked → Job Scheduled
+- Job completed → Service Performed
+- Paid → Post-Service Follow-Up
+- Review asked → Review Request. The stage move is recorded. The review request message is never sent.
+
+Calendars:
+
+- Air duct, and the default calendar → Air Duct Cleaning
+- Dryer vent
+- Chimney
+- Inspection
+- Mister Brush jobs → the Mister Brush calendar
+
+The personal calendar is blocked and is never written.
+
+Photos are planned as real file uploads to HighLevel media. The invoice and the contact note then link those files. In this dry-run the preview shows the file name, type, and size that would be uploaded. Nothing is uploaded while send is off.
+
+Two-way sync is built and stays in dry-run. From the app toward HighLevel, a send would include contacts, opportunities and pipeline stage, appointments on the mapped calendar, notes, tags, invoices with photo files, products from the price book, payments, and media uploads. From HighLevel toward the app, workflows can post contact, appointment, and opportunity changes to `POST /api/highlevel/webhook`. A periodic pull can also catch anything the webhook missed. Ids are mapped both ways. If both sides changed, the newer write wins and the audit log records it. The same webhook event is ignored the second time. Mister Brush contacts stay do-not-disturb. No customer message is ever sent. Conversation and message permissions are not used.
 
 The adapter does not call HighLevel unless both of these are set:
 
@@ -190,6 +214,7 @@ In HighLevel, open the sub-account, then Settings → Private Integrations → C
 - `opportunities.readonly` and `opportunities.write` — opportunities and pipeline stage
 - `calendars.readonly` — find the calendar
 - `calendars/events.readonly` and `calendars/events.write` — appointments
+- `medias.write` — upload job photos as files
 - `invoices.readonly` and `invoices.write` — invoices and recorded payments
 - `products.readonly` and `products.write` — price book products
 - `products/prices.readonly` and `products/prices.write` — product prices

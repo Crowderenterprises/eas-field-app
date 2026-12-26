@@ -1,0 +1,24 @@
+{
+  "pipeline": {
+    "id": "7SAK9b47NECdXNjFN0d4",
+    "name": "Marketing Pipeline"
+  },
+  "stages": {
+    "newLead": { "id": "51df8465-4ef9-48f2-be96-62d111f8cc2f", "name": "New Lead" },
+    "estimateQuoted": { "id": "d0eb4cea-b192-4501-857e-77fad8f1633d", "name": "Consultation & Quote" },
+    "inspection": { "id": "d804b892-941d-4d21-87bb-c61888a4d70a", "name": "Site Assessment / Inspection" },
+    "jobBooked": { "id": "bc41b80a-9c6c-47b6-a1f6-0b0207c00c95", "name": "Job Scheduled" },
+    "jobCompleted": { "id": "03dbb4db-482f-4704-8c66-f9263903dbfe", "name": "Service Performed" },
+    "paid": { "id": "dc63d5f3-b634-47a8-9fa3-d40ad058718b", "name": "Post-Service Follow-Up" },
+    "reviewAsked": { "id": "9d42ff00-9e45-4102-811d-cd7339d2813f", "name": "Review Request" }
+  },
+  "calendars": {
+    "airDuct": { "id": "3sxeoDNEVED11Veg7SZC", "name": "Air Duct Cleaning", "type": "service_booking" },
+    "dryerVent": { "id": "CNxLh9BFTMyTKqOI1mZh", "name": "Dryer Vent" },
+    "chimney": { "id": "wndZ45o0L2YaCMdSUlnZ", "name": "Chimney" },
+    "inspection": { "id": "04TUmQ40zQ6XLv8jKJkw", "name": "Inspection" },
+    "misterBrush": { "id": "wEAEErenKMTa4CU0Z6ae", "name": "Mister Brush" },
+    "default": { "id": "3sxeoDNEVED11Veg7SZC", "name": "Air Duct Cleaning", "type": "service_booking" }
+  },
+  "blockedCalendarIds": ["mKxDCIQtDOqqIXfodnEn"]
+}

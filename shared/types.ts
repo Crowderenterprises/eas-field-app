@@ -318,7 +318,7 @@ export type PayRuleChange = {
 }
 
 export type CrmLink = {
-  kind: 'contact' | 'opportunity' | 'appointment' | 'note' | 'invoice' | 'product' | 'payment'
+  kind: 'contact' | 'opportunity' | 'appointment' | 'note' | 'invoice' | 'product' | 'payment' | 'media'
   localId: string
   remoteId: string
   updatedAt: string

@@ -36,7 +36,8 @@ import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, s
 import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 import { finishGoogleLogin, googleAllowedEmails, googleStartUrl } from './googleAuth.ts'
-import { highlevelSendOn, outboundPlan, parseInbound, sendWrites, webhookSecretOk } from './highlevelSync.ts'
+import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
+import { loadHighLevelConfig } from './highlevelConfig.ts'
 import { parsePriceCsv } from './priceBook.ts'
 
 export class HttpError extends Error {
@@ -1955,15 +1956,18 @@ export class Store {
 
   syncPreview() {
     officeOnly()
-    return this.read((data) => outboundPlan(data).map((write) => ({
-      kind: write.kind,
-      localId: write.localId,
-      method: write.method,
-      url: write.url,
-      body: write.body,
-      wouldSend: false as const,
-      wouldMessageCustomer: false as const,
-    })))
+    return this.read((data) => outboundPlan(data).map((write) => {
+      const shown = previewWrite(write)
+      return {
+        kind: shown.kind,
+        localId: shown.localId,
+        method: shown.method,
+        url: shown.url,
+        body: shown.body,
+        wouldSend: false as const,
+        wouldMessageCustomer: false as const,
+      }
+    }))
   }
 
   async receiveHighLevel(secret: string, body: Record<string, unknown>, trusted = false) {
@@ -2015,7 +2019,8 @@ export class Store {
           const incoming = Date.parse(change.updatedAt)
           const local = Date.parse(job.updatedAt)
           if (!Number.isFinite(local) || incoming >= local) {
-            if (change.stage === 'Completed') job.status = 'completed'
+            const stages = loadHighLevelConfig().stages
+            if (change.stage === 'Completed' || change.stage === stages.jobCompleted.id || change.stage === stages.paid.id) job.status = 'completed'
             job.updatedAt = change.updatedAt
             audit(data, 'crm_sync', `HighLevel opportunity ${change.remoteId} won last-write-wins for job ${job.id}.`)
           } else {

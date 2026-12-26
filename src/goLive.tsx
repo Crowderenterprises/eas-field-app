@@ -148,25 +148,66 @@ type CrmRow = {
   contact: { name: string; phone: string; email: string }
   note: string
   tags: string[]
-  invoice: null | { jobId: string; lines: { name: string; price: number }[]; photos: { label: string; kind: string }[] }
+  invoice: null | { jobId: string; lines: { name: string; price: number }[]; photos: { label: string; kind: string; fileName?: string; byteLength?: number }[] }
   wouldMessageCustomer: false
   wouldSend: false
+}
+
+type HighLevelPreview = {
+  kind: string
+  localId: string
+  method: string
+  url: string
+  body: Record<string, unknown>
+  wouldSend: false
+  wouldMessageCustomer: false
 }
 
 export function CrmDryRunPage() {
   usePage('CRM dry-run')
   const { session } = useSession()
   const [rows, setRows] = useState<CrmRow[] | null>(null)
+  const [plan, setPlan] = useState<HighLevelPreview[] | null>(null)
   const [error, setError] = useState('')
   useEffect(() => {
-    api<CrmRow[]>('/api/crm/dry-run').then(setRows).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the dry-run.'))
+    Promise.all([
+      api<CrmRow[]>('/api/crm/dry-run'),
+      api<HighLevelPreview[]>('/api/highlevel/dry-run'),
+    ]).then(([crmRows, writes]) => {
+      setRows(crmRows)
+      setPlan(writes)
+    }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the dry-run.'))
   }, [])
   if (session?.role === 'technician') return <p className="pad">The office reviews the CRM dry-run.</p>
+  const media = plan?.filter((write) => write.kind === 'media') ?? []
+  const stages = plan?.filter((write) => write.kind === 'opportunity') ?? []
+  const appointments = plan?.filter((write) => write.kind === 'appointment') ?? []
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>CRM dry-run</h1>
       <p className="muted">This is what would be written to HighLevel. Nothing is sent. Mister Brush customers stay do-not-disturb and are never messaged.</p>
       {error && <p className="error">{error}</p>}
+      <article className="card stack" data-testid="crm-photo-uploads">
+        <strong>Photo files that would be uploaded</strong>
+        {media.length === 0 && <p>No job photos are waiting to upload.</p>}
+        {media.map((write) => (
+          <p key={write.localId}>
+            {String(write.body.name ?? write.localId)} · {String(write.body.contentType ?? 'image')} · {String(write.body.byteLength ?? 0)} bytes · {String(write.body.label ?? '')}
+          </p>
+        ))}
+      </article>
+      <article className="card stack" data-testid="crm-stage-moves">
+        <strong>Pipeline stage moves</strong>
+        {stages.map((write) => (
+          <p key={write.localId}>{write.localId}: {String(write.body.pipelineStage ?? '')}</p>
+        ))}
+      </article>
+      <article className="card stack" data-testid="crm-calendars">
+        <strong>Calendars</strong>
+        {appointments.map((write) => (
+          <p key={write.localId}>{write.localId}: {String(write.body.calendarName ?? write.body.calendarId ?? '')}</p>
+        ))}
+      </article>
       {rows?.length === 0 && <p>Nothing is queued yet. Finish a job or record a payment and the row shows up here.</p>}
       {rows?.map((row) => (
         <article key={row.id} className="card stack" data-testid="crm-dry-run-row">
@@ -179,7 +220,7 @@ export function CrmDryRunPage() {
             <div>
               <p>Invoice for {row.invoice.jobId}</p>
               {row.invoice.lines.map((line) => <p key={line.name}>{line.name} · ${line.price.toFixed(2)}</p>)}
-              <p>Photos: {row.invoice.photos.length === 0 ? 'none' : row.invoice.photos.map((photo) => `${photo.kind} ${photo.label}`).join(', ')}</p>
+              <p>Photo files that would be uploaded: {row.invoice.photos.length === 0 ? 'none' : row.invoice.photos.map((photo) => `${photo.fileName ?? photo.label}${photo.byteLength ? ` (${photo.byteLength} bytes)` : ''}`).join(', ')}</p>
             </div>
           )}
         </article>
