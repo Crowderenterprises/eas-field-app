@@ -351,6 +351,21 @@ export function createSeed(today: string): StoreData {
     customer('cust_greg', 'Greg Foley', '(404) 555-0117', '3000 Piedmont Rd NE', 'Atlanta', '30305', 'Buckhead', 33.832, -84.37),
     customer('cust_tasha', 'Tasha Bloom', '(404) 555-0118', '1200 Virginia Ave', 'College Park', '30337', 'College Park', 33.656, -84.44),
     customer('cust_hope', 'Hope Keller', '(404) 555-0119', '800 Peachtree St NE', 'Atlanta', '30308', 'Midtown', 33.777, -84.385),
+    {
+      id: 'cust_demo_customer',
+      name: 'Demo Customer (Test)',
+      phone: '(305) 784-8543',
+      email: 'demo.customer.test@example.com',
+      line1: '3500 Peachtree Rd NE',
+      city: 'Atlanta',
+      state: 'GA',
+      zip: '30326',
+      neighborhood: 'Buckhead',
+      lat: 33.852544,
+      lng: -84.361986,
+      notes: 'Sample customer. Not a real account.',
+      geocodedAddress: '3500 Peachtree Rd NE, Atlanta, GA 30326',
+    },
   ]
 
   const jobs: Job[] = [
@@ -375,6 +390,7 @@ export function createSeed(today: string): StoreData {
     makeJob({ id: 'job_elena', customerId: 'cust_elena', techId: 'tech_alicia', date: prev.end, start: '09:00', end: '11:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5 }),
     makeJob({ id: 'job_greg', customerId: 'cust_greg', techId: 'tech_marcus', date: addDays(prev.start, 4), start: '10:00', end: '12:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_duct'], doneCount: 7 }),
     makeJob({ id: 'job_tasha', customerId: 'cust_tasha', techId: 'tech_devin', date: prev.start, start: '08:00', end: '09:30', status: 'completed', source: 'mister_brush', catalogIds: ['cat_dryer'], doneCount: 5 }),
+    makeJob({ id: 'job_demo_customer', customerId: 'cust_demo_customer', techId: null, date: addDays(today, 1), start: '10:00', end: '12:00', status: 'scheduled', catalogIds: ['cat_duct', 'cat_dryer'], customerNotes: 'Demo visit. Sample data only.' }),
   ]
 
   const payments: Payment[] = [

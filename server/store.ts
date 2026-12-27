@@ -86,6 +86,7 @@ import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
 import { readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
+import { applyDemoTechUsers } from './demoTechUsers.ts'
 import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './googleAuth.ts'
 import { readGoogleSession, signGoogleSession } from './googleSession.ts'
 import { ALLOWED_USERS_VALUE_NAME, NOT_SET_UP, allowedTechsMissing, allowedUsersJson, applyAllowedUsers, highLevelUsersReady, ownerGoogleEmails, parseAllowedUsers, readHighLevelAllowedUsers, syncAllowedTechs, writeHighLevelAllowedUsers } from './allowedUsers.ts'
@@ -1121,6 +1122,7 @@ export class Store {
     await this.bootStep('backfill-paid-jobs', () => this.backfillPaidJobs())
     await this.bootStep('backfill-imported-completions', () => this.backfillImportedCompletions())
     await this.bootStep('rename-owner-tech', () => this.renameOwnerTechIfNeeded())
+    await this.bootStep('demo-tech-users', () => this.seedDemoTechUsers())
     await this.bootStep('settle-imported-history', async () => {
       const waiting = this.data.jobs.filter((job) => settledOutsideApp(job, this.data) && job.payTerms).length
       if (!waiting) return { changed: false, cleared: 0 }
@@ -4213,6 +4215,19 @@ export class Store {
     })
   }
 
+  async seedDemoTechUsers() {
+    if (!sampleDataOn() || !process.env.DEMO_TECH_USERS?.trim()) return { changed: false, seeded: 0, techId: null as string | null }
+    try {
+      return await this.update((data) => {
+        const result = applyDemoTechUsers(data)
+        return { changed: result.seeded > 0, ...result }
+      })
+    } catch (error) {
+      bootLog('demo-tech-users', { status: 'error', message: bootErrorMessage(error) })
+      return { changed: false, seeded: 0, techId: null as string | null }
+    }
+  }
+
   async ensureAllowedUsers(fetchImpl: typeof fetch = globalThis.fetch) {
     if (this.allowedUsersReady) {
       if (await this.read((data) => allowedTechsMissing(data))) {
@@ -4263,6 +4278,7 @@ export class Store {
         syncAllowedTechs(data)
       })
     }
+    await this.seedDemoTechUsers()
     if (await this.read((data) => allowedTechsMissing(data))) {
       await this.update((data) => {
         syncAllowedTechs(data)
