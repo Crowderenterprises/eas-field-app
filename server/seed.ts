@@ -342,6 +342,8 @@ export function createSeed(today: string): StoreData {
   const jobs: Job[] = [
     makeJob({ id: 'job_jordan', customerId: 'cust_jordan', techId: 'tech_marcus', date: today, start: '08:00', end: '10:00', status: 'scheduled', catalogIds: ['cat_duct'], customerNotes: 'Park in the driveway. Sample visit.' }),
     makeJob({ id: 'job_priya', customerId: 'cust_priya', techId: 'tech_marcus', date: today, start: '11:00', end: '12:30', status: 'on_my_way', catalogIds: ['cat_dryer'], customerNotes: 'Hood is on the alley side.' }),
+    makeJob({ id: 'job_owen_today', customerId: 'cust_owen', techId: 'tech_marcus', date: today, start: '14:00', end: '15:30', status: 'scheduled', catalogIds: ['cat_inspect'] }),
+    makeJob({ id: 'job_paul_today', customerId: 'cust_paul', techId: 'tech_marcus', date: today, start: '16:00', end: '17:30', status: 'scheduled', catalogIds: ['cat_dryer'] }),
     makeJob({ id: 'job_andre', customerId: 'cust_andre', techId: 'tech_alicia', date: today, start: '08:30', end: '10:30', status: 'started', catalogIds: ['cat_ac'], doneCount: 3, customerNotes: 'Filter door sticks.', officeNotes: 'Office already flagged the filter door.' }),
     makeJob({ id: 'job_camila', customerId: 'cust_camila', techId: 'tech_alicia', date: today, start: '13:00', end: '15:00', status: 'scheduled', source: 'mister_brush', catalogIds: ['cat_sweep'], officeNotes: 'Mister Brush referral. Do not text the customer.' }),
     makeJob({ id: 'job_helen', customerId: 'cust_helen', techId: 'tech_devin', date: today, start: '09:00', end: '11:30', status: 'completed', catalogIds: ['cat_duct', 'cat_dryer'], doneCount: 5, officeNotes: 'Balance is due on site. Practice Tap to Pay, the pay link, and Zelle here.' }),

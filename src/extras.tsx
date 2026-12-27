@@ -5,7 +5,7 @@ import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, money
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
-import type { CatalogItem, Job } from '../shared/types.ts'
+import type { CatalogItem } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
@@ -14,6 +14,7 @@ import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { DecimalInput } from './numberField.tsx'
 import { ContactLine, Logo, PayChip, usePage } from './ui.tsx'
+import { RouteMap, scrollToStop } from './routeMap.tsx'
 
 function recordId(value: unknown): string {
   if (typeof value === 'object' && value !== null && 'id' in value) {
@@ -23,13 +24,13 @@ function recordId(value: unknown): string {
   return ''
 }
 
-const BOUNDS = { north: 33.98, south: 33.62, west: -84.56, east: -84.25 }
-
 export function RoutePage() {
   usePage('Route')
   const { data } = useData()
   const { session } = useSession()
   const [techId, setTechId] = useState(session?.role === 'technician' ? session.techId : 'all')
+  const [selectedId, setSelectedId] = useState('')
+  const [legs, setLegs] = useState<Record<string, string>>({})
   const stops = data.jobs
     .filter((job) => job.date === data.today && (techId === 'all' || job.techId === techId))
     .sort((a, b) => a.start.localeCompare(b.start))
@@ -48,19 +49,28 @@ export function RoutePage() {
         <div className="card"><h2>No stops today.</h2><p className="muted">When jobs are on the board, they show up here in appointment order.</p></div>
       ) : (
         <>
-          <DayMap jobs={stops} />
-          <p className="small muted">Sample map. Straight-line order by appointment time, not live traffic.</p>
+          <RouteMap
+            jobs={stops}
+            customers={data.customers}
+            selectedId={selectedId}
+            onSelect={(jobId) => {
+              setSelectedId(jobId)
+              scrollToStop(jobId, 'stop')
+            }}
+            onLegs={setLegs}
+          />
           {stops.map((job, index) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
             if (!customer) return null
             const links = directionLinks(formatAddress(customer))
             return (
-              <article key={job.id} className="card stack" id={`stop-${job.id}`}>
+              <article key={job.id} className={selectedId === job.id ? 'card stack route-hit' : 'card stack'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
                 <div className="between">
                   <strong>{index + 1}. {customer.name}</strong>
                   <span>{formatTime(job.start)}</span>
                 </div>
                 <p className="muted">{customer.neighborhood}</p>
+                {legs[job.id] && <p className="small" data-testid={`leg-${job.id}`}>{legs[job.id]}</p>}
                 <div className="dir-grid">
                   <a href={links.google} target="_blank" rel="noreferrer">Google</a>
                   <a href={links.apple} target="_blank" rel="noreferrer">Apple</a>
@@ -72,32 +82,6 @@ export function RoutePage() {
         </>
       )}
     </div>
-  )
-}
-
-function DayMap({ jobs }: { jobs: Job[] }) {
-  const { data } = useData()
-  const points = jobs.map((job, index) => {
-    const customer = data.customers.find((item) => item.id === job.customerId)
-    const lat = customer?.lat ?? 33.75
-    const lng = customer?.lng ?? -84.39
-    const x = ((lng - BOUNDS.west) / (BOUNDS.east - BOUNDS.west)) * 320 + 20
-    const y = ((BOUNDS.north - lat) / (BOUNDS.north - BOUNDS.south)) * 220 + 16
-    return { id: job.id, x, y, n: index + 1, name: customer?.name ?? '' }
-  })
-  const line = points.map((point) => `${point.x},${point.y}`).join(' ')
-  return (
-    <svg className="map" viewBox="0 0 360 260" role="img" aria-label="Sample map of today's stops">
-      <rect width="360" height="260" fill="#f0f8fa" />
-      <text x="16" y="22" fill="#526879" fontSize="12">Atlanta sample</text>
-      {points.length > 1 && <polyline points={line} fill="none" stroke="#247C7B" strokeWidth="2" />}
-      {points.map((point) => (
-        <g key={point.id}>
-          <circle cx={point.x} cy={point.y} r="12" fill="#1B354B" />
-          <text x={point.x} y={point.y + 4} textAnchor="middle" fill="white" fontSize="11" fontWeight="700">{point.n}</text>
-        </g>
-      ))}
-    </svg>
   )
 }
 

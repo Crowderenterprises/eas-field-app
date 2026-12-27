@@ -10,6 +10,7 @@ import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
 import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
 import { HttpError, Store } from './store.ts'
+import { lookupGeocode, lookupRoute } from './routeLookup.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -332,6 +333,14 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.get('/api/bootstrap', asyncRoute(async (req, res) => {
     res.json(await store.bootstrap(req.get('x-demo-role')))
+  }))
+
+  app.get('/api/route', asyncRoute(async (req, res) => {
+    res.json(await lookupRoute(String(req.query.coords ?? '')))
+  }))
+
+  app.get('/api/geocode', asyncRoute(async (req, res) => {
+    res.json(await lookupGeocode(String(req.query.q ?? '')))
   }))
 
   app.post('/api/demo/reset', asyncRoute(async (_req, res) => {

@@ -563,7 +563,35 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 @media print {
   .topbar, .tabbar, .thumbbar, .btn { display: none !important; }
 }
-.map { width: 100%; height: auto; background: var(--band); border-radius: 16px; border: 1px solid var(--line); }
+.route-panel { display: flex; flex-direction: column; gap: 8px; }
+.route-map {
+  width: 100%;
+  height: 280px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  background: var(--band);
+  z-index: 0;
+}
+.route-map .leaflet-container { width: 100%; height: 100%; font: inherit; background: var(--band); }
+.route-map .leaflet-control-attribution { font-size: 10px; line-height: 1.3; max-width: calc(100% - 8px); }
+.route-pin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: #1b354b;
+  color: #fff;
+  font-weight: 800;
+  font-size: 13px;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(16, 32, 44, 0.35);
+}
+.route-pin.start { background: #247c7b; }
+.route-pin.selected { outline: 3px solid #2f6db5; outline-offset: 1px; }
+.card.route-hit { outline: 2px solid var(--teal); box-shadow: 0 0 0 4px color-mix(in srgb, var(--teal) 22%, transparent); }
+[data-theme="dark"] .route-pin { background: #d7e7f3; color: #10202c; border-color: #0e1922; }
+[data-theme="dark"] .route-pin.start { background: #8fd9d4; color: #10202c; }
 .pay-page { background: #fff; color: #10202c; min-height: 100dvh; padding-bottom: env(safe-area-inset-bottom); }
 .pay-top { background: #10202c; color: #fff; padding: calc(18px + env(safe-area-inset-top)) 16px 22px; }
 .pay-top .contact-line, .pay-top .small { color: #fff; }

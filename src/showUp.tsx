@@ -13,7 +13,7 @@ export function jobIsSigned(data: { estimates: { status: string; jobId: string |
   return data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId))
 }
 
-export function ShowUpCard({ job }: { job: Job }) {
+export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: Job; highlighted?: boolean; legLabel?: string }) {
   const { data } = useData()
   const { session } = useSession()
   const save = useSave()
@@ -40,13 +40,14 @@ export function ShowUpCard({ job }: { job: Job }) {
   }
 
   return (
-    <article className="card stack show-card" data-testid={`show-${job.id}`}>
+    <article className={highlighted ? 'card stack show-card route-hit' : 'card stack show-card'} id={`show-${job.id}`} data-testid={`show-${job.id}`}>
       <div className="between">
         <strong className="show-time">{formatWindow(job.start, job.end)}</strong>
         <span className={`chip show-${chip.replaceAll(' ', '-').toLowerCase()}`} data-testid={`show-chip-${job.id}`}>{chip}</span>
       </div>
       <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
       <p>{address}</p>
+      {legLabel && <p className="small" data-testid={`leg-${job.id}`}>{legLabel}</p>}
       {started && <p className="muted">{job.lines.map((line) => line.name).join(', ')}</p>}
       {notes && <p className="show-notes" data-testid={`show-notes-${job.id}`}>{notes}</p>}
       {dnd && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}

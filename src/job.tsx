@@ -10,6 +10,7 @@ import { useSession } from './session.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { PayChip, StatusChip, usePage } from './ui.tsx'
 import { jobIsSigned, ShowUpCard } from './showUp.tsx'
+import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
@@ -42,6 +43,8 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
     .filter((job) => job.date === data.today && (session?.role !== 'technician' || job.techId === session.techId))
     .sort((a, b) => a.start.localeCompare(b.start))
   const showToday = mode === 'today' || mode === 'week'
+  const [selectedId, setSelectedId] = useState('')
+  const [legs, setLegs] = useState<Record<string, string>>({})
 
   return (
     <div className="pad stack">
@@ -57,7 +60,19 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
         <section className="stack" data-testid="today-show-up">
           <h2>Today</h2>
           {todayJobs.length === 0 && <p className="muted">Nothing on the list today.</p>}
-          {todayJobs.map((job) => <ShowUpCard key={job.id} job={job} />)}
+          {todayJobs.length > 0 && (
+            <RouteMap
+              jobs={todayJobs}
+              customers={data.customers}
+              selectedId={selectedId}
+              onSelect={(jobId) => {
+                setSelectedId(jobId)
+                scrollToStop(jobId, 'show')
+              }}
+              onLegs={setLegs}
+            />
+          )}
+          {todayJobs.map((job) => <ShowUpCard key={job.id} job={job} highlighted={selectedId === job.id} legLabel={legs[job.id]} />)}
         </section>
       )}
       {mode === 'week' && <h2>This week</h2>}
