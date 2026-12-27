@@ -1,5 +1,6 @@
 import { jobPayCode } from '../shared/jobNumber.ts'
 import { jobPrice, payoutBreakdown, techStatement } from '../shared/selectors.ts'
+import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import type { StoreData } from '../shared/types.ts'
 
 function cell(value: string | number | null | undefined) {
@@ -14,11 +15,11 @@ function table(headers: string[], rows: Array<Array<string | number | null | und
 
 export function jobsCsv(data: StoreData) {
   return table(
-    ['id', 'date', 'start', 'end', 'status', 'source', 'customer', 'technician', 'price'],
+    ['id', 'date', 'start', 'end', 'status', 'source', 'customer', 'technician', 'price', 'settlement'],
     data.jobs.map((job) => {
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const tech = data.techs.find((entry) => entry.id === job.techId)
-      return [job.id, job.date, job.start, job.end, job.status, job.source, customer?.name ?? '', tech?.name ?? '', jobPrice(job)]
+      return [job.id, job.date, job.start, job.end, job.status, job.source, customer?.name ?? '', tech?.name ?? '', jobPrice(job), settledOutsideApp(job, data) ? SETTLED_OUTSIDE_APP : '']
     }),
   )
 }
@@ -86,6 +87,26 @@ export function payoutsCsv(data: StoreData, week: { start: string; end: string; 
         line.date,
         data.customers.find((customer) => customer.id === line.customerId)?.name ?? '',
         line.calculation,
+      ])
+    }
+    for (const job of data.jobs.filter((entry) => entry.techId === tech.id && settledOutsideApp(entry, data) && entry.date >= week.start && entry.date <= week.end)) {
+      rows.push([
+        tech.name,
+        week.start,
+        week.end,
+        week.payoutDate ?? '',
+        status,
+        '',
+        '',
+        '0.00',
+        '',
+        '',
+        '',
+        '',
+        jobPayCode(job),
+        job.date,
+        data.customers.find((customer) => customer.id === job.customerId)?.name ?? '',
+        SETTLED_OUTSIDE_APP,
       ])
     }
   }

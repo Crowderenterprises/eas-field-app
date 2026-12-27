@@ -7,6 +7,8 @@ import { needsGeocode } from '../shared/routeMap.ts'
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
+import { jobPayCode } from '../shared/jobNumber.ts'
+import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
@@ -364,6 +366,9 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         )
       })}
       {(techView ? statement.lines : (weekStatement?.lines ?? [])).length === 0 && <p className="muted">No paid jobs for this tech this week.</p>}
+      {data.jobs.filter((job) => job.techId === techId && settledOutsideApp(job, data) && job.date >= weekStart && job.date <= weekEnd).map((job) => (
+        <p key={job.id} className="small" data-testid={`settled-${job.id}`}>{jobPayCode(job)} {SETTLED_OUTSIDE_APP}. Not counted in this payout.</p>
+      ))}
       <button
         className="btn secondary"
         type="button"

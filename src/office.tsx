@@ -6,6 +6,7 @@ import { addDays, formatDay, formatTime, money, round2, weekdayShort } from '../
 import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
 import { dashboard, jobMoney, jobPrice, payoutBreakdown, settlementReport, techStatement } from '../shared/selectors.ts'
 import { jobPayCode } from '../shared/jobNumber.ts'
+import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
@@ -188,6 +189,7 @@ function DispatchCard({ job, onAssign, error }: { job: Job; onAssign: (jobId: st
       <div className="chips" style={{ margin: '6px 0' }}>
         <StatusChip status={job.status} />
         {job.payLabel ? <span className="chip">{job.payLabel}</span> : summary ? <PayChip state={summary.state} label={cashHeldBy(data, job)} /> : null}
+        {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
         {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
       </div>
       <button
@@ -367,6 +369,7 @@ function OfficeJobForm() {
         <h1>{job ? 'Edit job' : 'New job'}</h1>
         {job && <Link to={`/jobs/${job.id}`}>Open tech view</Link>}
       </div>
+      {job && settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
       <label className="field">Customer
         <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} required>
           <option value="">Choose</option>
@@ -903,6 +906,9 @@ export function SettlementPage() {
             {data.jobs.filter((job) => job.techId === tech.id && job.paymentUnknown && job.date >= start && job.date <= weekEnd).map((job) => (
               <p key={job.id} className="small" data-testid={`unknown-${job.id}`}>{jobPayCode(job)} payment unknown. Not counted in this payout.</p>
             ))}
+            {data.jobs.filter((job) => job.techId === tech.id && settledOutsideApp(job, data) && job.date >= start && job.date <= weekEnd).map((job) => (
+              <p key={`settled-${job.id}`} className="small" data-testid={`settled-${job.id}`}>{jobPayCode(job)} {SETTLED_OUTSIDE_APP}. Not counted in this payout.</p>
+            ))}
             {session?.role === 'owner' && statement.cashHeld > 0 && (
               <form
                 className="stack"
@@ -951,7 +957,16 @@ export function SettlementPage() {
         <article className="stat"><span>Collected</span><b className="money">{money(report.collected)}</b></article>
         <article className="stat"><span>Owed to Mister Brush</span><b className="money">{money(report.owed)}</b></article>
       </section>
-      {report.rows.length === 0 && <p className="muted">No Mister Brush jobs this week.</p>}
+      {report.rows.length === 0 && report.settled.length === 0 && <p className="muted">No Mister Brush jobs this week.</p>}
+      {report.settled.map((job) => {
+        const customer = data.customers.find((item) => item.id === job.customerId)
+        return (
+          <article key={job.id} className="card" data-testid={`settled-${job.id}`}>
+            <div className="between"><strong>{customer?.name}</strong><span>{SETTLED_OUTSIDE_APP}</span></div>
+            <p className="muted">{formatDay(job.date, false)}</p>
+          </article>
+        )
+      })}
       {report.rows.map((row) => {
         const customer = data.customers.find((item) => item.id === row.job.customerId)
         return (

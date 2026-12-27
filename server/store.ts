@@ -77,7 +77,9 @@ import {
 import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
-import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer } from './highlevelImport.ts'
+import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchHistoryEvents, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer } from './highlevelImport.ts'
+import { bootErrorMessage, bootErrorStatus, bootLog } from './bootLog.ts'
+import { settledOutsideApp } from '../shared/settledHistory.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
 import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
@@ -423,7 +425,7 @@ async function completeIfPaid(data: StoreData, job: Job, text: string) {
   job.completedAt = job.completedAt ?? at
   job.updatedAt = at
   Object.assign(job, actorStamp())
-  if (job.techId) {
+  if (job.techId && !settledOutsideApp(job, data)) {
     const tech = data.techs.find((entry) => entry.id === job.techId)
     if (tech) job.payTerms = termsFor(tech, nyDateISO())
   }
@@ -812,7 +814,9 @@ function ensureCollections(data: StoreData): boolean {
     }
     if (!job.updatedAt) { job.updatedAt = job.createdAt; changed = true }
     if (job.payTerms === undefined) { job.payTerms = null; changed = true }
-    if (job.status === 'completed' && job.techId && !job.payTerms) {
+    if (settledOutsideApp(job, data)) {
+      if (job.payTerms) { job.payTerms = null; changed = true }
+    } else if (job.status === 'completed' && job.techId && !job.payTerms) {
       const tech = data.techs.find((entry) => entry.id === job.techId)
       if (tech) { job.payTerms = termsFor(tech, job.date); changed = true }
     }
@@ -1050,40 +1054,32 @@ export class Store {
   }
 
   static async open(file: string): Promise<Store> {
+    bootLog('open', { status: 'started', sampleData: sampleDataOn(), highlevel: highlevelImportOn(), postgres: Boolean(process.env.DATABASE_URL) })
     const url = process.env.DATABASE_URL
     if (!url && pilotMemory()) {
       const store = new Store(file, { backend: 'memory' })
-      await store.backfillJobNumbers()
-      await store.backfillPaidJobs()
-      await store.backfillImportedCompletions()
-      await store.renameOwnerTechIfNeeded()
-      await store.correctImportedJobDates()
-      void store.backfillCustomerLocations()
+      bootLog('storage', { status: 'ok', backend: 'memory', jobs: store.data.jobs.length })
+      await store.finishBoot()
       return store
     }
     if (!url) {
       const store = new Store(file)
-      await store.backfillJobNumbers()
-      await store.backfillPaidJobs()
-      await store.backfillImportedCompletions()
-      await store.renameOwnerTechIfNeeded()
-      await store.correctImportedJobDates()
-      void store.backfillCustomerLocations()
+      bootLog('storage', { status: 'ok', backend: 'file', jobs: store.data.jobs.length })
+      await store.finishBoot()
       return store
     }
+    bootLog('database', { status: 'started' })
     const db = await openDatabase(url)
     try {
+      bootLog('migrations', { status: 'started' })
       const record = await readAppRecord(db)
       const loaded = record?.document ?? null
+      bootLog('migrations', { status: 'ok', version: record?.version ?? 0, jobs: loaded?.jobs.length ?? 0 })
       if (!loaded) {
         const store = new Store(file, { backend: 'postgres', db })
         await store.persist(store.data)
-        await store.backfillJobNumbers()
-        await store.backfillPaidJobs()
-        await store.backfillImportedCompletions()
-        await store.renameOwnerTechIfNeeded()
-        await store.correctImportedJobDates()
-        void store.backfillCustomerLocations()
+        bootLog('storage', { status: 'ok', backend: 'postgres', jobs: store.data.jobs.length, created: true })
+        await store.finishBoot()
         return store
       }
       if (!sampleDataOn() && storeLooksLikeSample(loaded)) {
@@ -1092,30 +1088,71 @@ export class Store {
         live.sessions = loaded.sessions ?? []
         const store = new Store(file, { data: live, backend: 'postgres', db })
         await store.persist(store.data)
-        await store.backfillJobNumbers()
-        await store.backfillPaidJobs()
-        await store.backfillImportedCompletions()
-        await store.renameOwnerTechIfNeeded()
-        await store.correctImportedJobDates()
-        void store.backfillCustomerLocations()
+        bootLog('storage', { status: 'ok', backend: 'postgres', jobs: store.data.jobs.length, replacedSample: true })
+        await store.finishBoot()
         return store
       }
+      const settledBefore = loaded.jobs.filter((job) => settledOutsideApp(job, loaded) && job.payTerms).length
       const added = ensureCollections(loaded)
       const zelleChanged = loaded.settings ? normalizeZelleSettings(loaded.settings) : false
       const shifted = shiftSampleDates(loaded)
+      bootLog('collections', {
+        status: 'ok',
+        changed: added || zelleChanged || shifted,
+        payTermsCleared: settledBefore,
+        sampleShift: shifted,
+      })
       const store = new Store(file, { data: loaded, backend: 'postgres', db })
       store.documentVersion = record?.version ?? 0
       if (added || zelleChanged || shifted) await store.persist(store.data)
-      await store.backfillJobNumbers()
-      await store.backfillPaidJobs()
-      await store.backfillImportedCompletions()
-      await store.renameOwnerTechIfNeeded()
-      await store.correctImportedJobDates()
-      void store.backfillCustomerLocations()
+      bootLog('storage', { status: 'ok', backend: 'postgres', jobs: store.data.jobs.length, version: store.documentVersion })
+      await store.finishBoot()
       return store
     } catch (error) {
+      bootLog('database', { status: 'error', message: bootErrorMessage(error) })
       await db.end().catch(() => undefined)
       throw sanitizeDbError(error)
+    }
+  }
+
+  /** Boot steps that run after the document is loaded and migrations have finished. */
+  private async finishBoot() {
+    await this.bootStep('backfill-job-numbers', () => this.backfillJobNumbers())
+    await this.bootStep('backfill-paid-jobs', () => this.backfillPaidJobs())
+    await this.bootStep('backfill-imported-completions', () => this.backfillImportedCompletions())
+    await this.bootStep('rename-owner-tech', () => this.renameOwnerTechIfNeeded())
+    await this.bootStep('settle-imported-history', async () => {
+      const waiting = this.data.jobs.filter((job) => settledOutsideApp(job, this.data) && job.payTerms).length
+      if (!waiting) return { changed: false, cleared: 0 }
+      return this.update((data) => {
+        let cleared = 0
+        for (const job of data.jobs) {
+          if (!settledOutsideApp(job, data) || !job.payTerms) continue
+          job.payTerms = null
+          cleared += 1
+        }
+        return { changed: cleared > 0, cleared }
+      })
+    })
+    bootLog('correct-imported-dates', { status: 'started', afterMigrations: this.backend === 'postgres' })
+    try {
+      const dates = await this.correctImportedJobDates()
+      bootLog('correct-imported-dates', { status: 'error' in dates && dates.error ? 'error' : 'ok', ...dates })
+    } catch (error) {
+      bootLog('correct-imported-dates', { status: 'error', statusCode: bootErrorStatus(error), message: bootErrorMessage(error) })
+    }
+    void this.backfillCustomerLocations()
+    bootLog('open', { status: 'ok', jobs: this.data.jobs.length })
+  }
+
+  private async bootStep(step: string, run: () => Promise<Record<string, unknown>>) {
+    bootLog(step, { status: 'started' })
+    try {
+      const result = await run()
+      bootLog(step, { status: 'ok', ...result })
+    } catch (error) {
+      bootLog(step, { status: 'error', message: bootErrorMessage(error) })
+      throw error
     }
   }
 
@@ -2002,7 +2039,7 @@ export class Store {
       Object.assign(job, actorStamp())
       if (status === 'completed') job.completedAt = job.completedAt ?? job.updatedAt
       else job.completedAt = null
-      if (status === 'completed' && job.techId) {
+      if (status === 'completed' && job.techId && !settledOutsideApp(job, data)) {
         const tech = data.techs.find((entry) => entry.id === job.techId)
         if (tech) job.payTerms = termsFor(tech, nyDateISO())
       }
@@ -5311,16 +5348,27 @@ export class Store {
 
   /** On boot, move imported job dates onto the HighLevel day when they differ. Assignments stay. */
   async correctImportedJobDates(fetchImpl: typeof fetch = globalThis.fetch) {
-    if (sampleDataOn() || !highlevelImportOn()) return { changed: 0 }
+    if (sampleDataOn()) {
+      bootLog('correct-imported-dates', { status: 'skipped', reason: 'sample-data' })
+      return { changed: 0, skipped: 'sample-data' as const }
+    }
+    if (!highlevelImportOn()) {
+      bootLog('correct-imported-dates', { status: 'skipped', reason: 'highlevel-not-configured' })
+      return { changed: 0, skipped: 'highlevel-not-configured' as const }
+    }
     let events: { id?: string; startTime?: string | number }[] = []
     try {
-      const pulled = await fetchHistoryAppointments(process.env, fetchImpl)
+      const pulled = await fetchHistoryEvents(process.env, fetchImpl)
       events = pulled.events
-    } catch {
-      return { changed: 0 }
+      bootLog('correct-imported-dates', { status: 'fetched', events: events.length, requests: pulled.requested.length })
+    } catch (error) {
+      const message = bootErrorMessage(error)
+      const statusCode = bootErrorStatus(error)
+      bootLog('correct-imported-dates', { status: 'error', statusCode, message })
+      return { changed: 0, error: message, statusCode }
     }
-    if (!importedJobDatesDiffer(this.data, events)) return { changed: 0 }
-    return this.update((data) => ({ changed: correctImportedJobDates(data, events) }))
+    if (!importedJobDatesDiffer(this.data, events)) return { changed: 0, events: events.length }
+    return this.update((data) => ({ changed: correctImportedJobDates(data, events), events: events.length }))
   }
 
   /** Past jobs that already have a completion time are put back to completed. Safe to run again. */

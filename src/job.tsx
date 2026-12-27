@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, pilotWeekBounds } from '../shared/format.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
 import { seesOwnTechJobs } from '../shared/signIn.ts'
@@ -145,6 +146,7 @@ export function JobCard({ job }: { job: Job }) {
       <div className="chips">
         <StatusChip status={job.status} />
         <PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} />
+        {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
         {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
         {session?.role !== 'technician' && tech && <span className="chip">{techShortName(tech.name)}</span>}
       </div>
@@ -207,6 +209,7 @@ export function JobDetail() {
         <p className="muted">{formatWindow(job.start, job.end)}</p>
         {notes && <p className="show-notes" data-testid="job-notes">{notes}</p>}
         {dnd && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
+        {settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
         <div className="show-contact">
           {call ? <a href={call} data-testid="job-call">Call</a> : <span>Call</span>}
           {text ? <a href={text} data-testid="job-text">Text</a> : <span>Text</span>}

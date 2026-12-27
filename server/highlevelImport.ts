@@ -2,6 +2,8 @@ import { nyDateISO, nyDateTime, pilotWeekBounds, timestampNY } from '../shared/f
 import { nextJobNumber } from '../shared/jobNumber.ts'
 import { PLACEHOLDER_COORDS } from '../shared/routeMap.ts'
 import type { CatalogItem, Customer, Job, JobStatus, StoreData } from '../shared/types.ts'
+import { bootLog } from './bootLog.ts'
+import { highLevelFailure, highLevelFetch } from './highlevelFetch.ts'
 import { techIdForHighLevelUser } from './officeConfig.ts'
 import { OWNER_TECH_ID, sampleDataOn } from './sampleData.ts'
 
@@ -179,10 +181,12 @@ async function pullCalendarEvents(
   const url = `${API}/calendars/events?locationId=${encodeURIComponent(location)}&calendarId=${encodeURIComponent(calendarId)}&startTime=${start}&endTime=${end}`
   if (url.includes(BLOCKED_CALENDAR_ID)) throw new Error('Blocked calendar must not be requested.')
   requested.push(url)
-  const response = await fetchImpl(url, { headers: headers(token) })
+  const response = await highLevelFetch(fetchImpl, url, { headers: headers(token) }, `calendar events ${calendarId}`)
   if (!response.ok) {
-    if (strict) throw new Error(`HighLevel calendar events returned ${response.status}.`)
-    return []
+    const failure = await highLevelFailure(response, 'HighLevel calendar events')
+    if (strict) throw failure
+    bootLog('highlevel-calendar', { calendarId, status: failure.status, message: failure.message })
+    throw failure
   }
   const body = await response.json().catch(() => ({})) as { events?: RemoteEvent[]; appointments?: RemoteEvent[] }
   const events: RemoteEvent[] = []
@@ -203,8 +207,12 @@ async function loadContacts(events: RemoteEvent[], token: string, fetchImpl: Fet
     if (!contactId || contacts.has(contactId)) continue
     const url = `${API}/contacts/${encodeURIComponent(contactId)}`
     requested.push(url)
-    const response = await fetchImpl(url, { headers: headers(token) })
-    if (!response.ok) continue
+    const response = await highLevelFetch(fetchImpl, url, { headers: headers(token) }, `contact ${contactId}`)
+    if (!response.ok) {
+      const failure = await highLevelFailure(response, 'HighLevel contact')
+      bootLog('highlevel-contact', { contactId, status: failure.status, message: failure.message })
+      continue
+    }
     const body = await response.json().catch(() => ({})) as { contact?: RemoteContact } & RemoteContact
     const contact = body.contact ?? body
     if (contact?.id || contactId) contacts.set(contactId, { ...contact, id: contact.id || contactId })
@@ -242,12 +250,12 @@ export async function fetchUpcomingAppointments(
   return { events, contacts, requested }
 }
 
-/** Page the six allowed calendars from the business start through the end of today. */
-export async function fetchHistoryAppointments(
+/** Page the six allowed calendars from the business start through the end of today. Contacts are not required. */
+export async function fetchHistoryEvents(
   env: NodeJS.ProcessEnv,
   fetchImpl: FetchLike,
   now = new Date(),
-): Promise<{ events: RemoteEvent[]; contacts: Map<string, RemoteContact>; requested: string[] }> {
+): Promise<{ events: RemoteEvent[]; requested: string[] }> {
   const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
   const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
   const start = Date.parse(timestampNY(HISTORY_START, 0, 0))
@@ -266,8 +274,19 @@ export async function fetchHistoryAppointments(
       }
     }
   }
-  const contacts = await loadContacts(events, token, fetchImpl, requested)
-  return { events, contacts, requested }
+  return { events, requested }
+}
+
+/** Page the six allowed calendars from the business start through the end of today. */
+export async function fetchHistoryAppointments(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+  now = new Date(),
+): Promise<{ events: RemoteEvent[]; contacts: Map<string, RemoteContact>; requested: string[] }> {
+  const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  const pulled = await fetchHistoryEvents(env, fetchImpl, now)
+  const contacts = await loadContacts(pulled.events, token, fetchImpl, pulled.requested)
+  return { events: pulled.events, contacts, requested: pulled.requested }
 }
 
 export type PaidInvoice = {
@@ -293,13 +312,17 @@ export async function fetchPaidInvoices(
   let headerIndex = 0
   for (let offset = 0; offset < 2000; offset += 100) {
     const url = `${API}/invoices/?altId=${encodeURIComponent(location)}&altType=location&status=paid&limit=100&offset=${offset}&startAt=${HISTORY_START}&endAt=${nyDateISO()}`
-    let response = await fetchImpl(url, { headers: invoiceHeaders[headerIndex] })
+    let response = await highLevelFetch(fetchImpl, url, { headers: invoiceHeaders[headerIndex] }, 'paid invoices')
     if (!response.ok && headerIndex === 0 && response.status !== 401 && response.status !== 403) {
       headerIndex = 1
-      response = await fetchImpl(url, { headers: invoiceHeaders[headerIndex] })
+      response = await highLevelFetch(fetchImpl, url, { headers: invoiceHeaders[headerIndex] }, 'paid invoices')
     }
     if (response.status === 401 || response.status === 403) return { invoices: [], readable: false }
-    if (!response.ok) return { invoices, readable: invoices.length > 0 }
+    if (!response.ok) {
+      const failure = await highLevelFailure(response, 'HighLevel invoices')
+      bootLog('highlevel-invoices', { status: failure.status, message: failure.message, kept: invoices.length })
+      return { invoices, readable: invoices.length > 0 }
+    }
     const body = await response.json().catch(() => ({})) as {
       invoices?: {
         _id?: string
