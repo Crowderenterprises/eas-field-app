@@ -6,7 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
-import { ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS, STRIPE_PAYMENT_METHOD_ORDER, payPageFooter } from '../shared/payMethods.ts'
+import { checkoutPaymentMethodTypes, ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS, STRIPE_PAYMENT_METHOD_ORDER, payPageFooter } from '../shared/payMethods.ts'
 import { createApp } from './app.ts'
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 
@@ -105,6 +105,13 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(called, false)
   })
 
+  test('checkout payment methods drop Klarna and Affirm below their minimums and never include Link', () => {
+    assert.deepEqual(checkoutPaymentMethodTypes(3499), ['card', 'amazon_pay'])
+    assert.deepEqual(checkoutPaymentMethodTypes(3500), ['card', 'klarna', 'amazon_pay'])
+    assert.deepEqual(checkoutPaymentMethodTypes(4999), ['card', 'klarna', 'amazon_pay'])
+    assert.deepEqual(checkoutPaymentMethodTypes(5000), ['card', 'klarna', 'affirm', 'amazon_pay'])
+  })
+
   test('a test key asks Stripe for checkout and keeps the card number off the request', async () => {
     let url = ''
     let auth = ''
@@ -138,11 +145,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
     const fields = new URLSearchParams(raw)
     assert.equal(fields.get('line_items[0][price_data][unit_amount]'), '17900')
     assert.equal(fields.get('line_items[1][price_data][product_data][name]'), null)
-    assert.equal(fields.get('payment_method_types[0]'), null)
-    assert.equal([...fields.keys()].some((key) => key.startsWith('payment_method_types')), false)
-    assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'wechat_pay'), true)
-    assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'card'), false)
-    assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && (value === 'affirm' || value === 'klarna' || value === 'amazon_pay')), false)
+    assert.equal(fields.get('payment_method_types[0]'), 'card')
+    assert.equal(fields.get('payment_method_types[1]'), 'klarna')
+    assert.equal(fields.get('payment_method_types[2]'), 'affirm')
+    assert.equal(fields.get('payment_method_types[3]'), 'amazon_pay')
+    assert.equal(fields.get('payment_method_types[4]'), null)
+    assert.equal([...fields.keys()].some((key) => key.startsWith('excluded_payment_method_types')), false)
     assert.equal([...fields.values()].includes('link'), false)
     assert.equal(fields.get('saved_payment_method_options[payment_method_save]'), 'disabled')
     assert.equal(fields.get('wallet_options[link][display]'), 'never')

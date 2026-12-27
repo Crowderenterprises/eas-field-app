@@ -77,7 +77,7 @@ import {
 import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
-import { applyImportedAppointments, fetchHistoryAppointments, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn } from './highlevelImport.ts'
+import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer } from './highlevelImport.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
 import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
@@ -112,6 +112,12 @@ export function renameOwnerTech(data: StoreData): boolean {
 
 function pilotMemory() {
   return !sampleDataOn() && !process.env.DATABASE_URL
+}
+
+/** Sample dates move forward with the calendar. Live imported dates stay on the HighLevel day. */
+export function shiftSampleDates(data: StoreData): boolean {
+  if (!sampleDataOn()) return false
+  return shiftStore(data, nyDateISO())
 }
 
 function stripePayCopy(testText: string, liveText: string) {
@@ -1051,6 +1057,7 @@ export class Store {
       await store.backfillPaidJobs()
       await store.backfillImportedCompletions()
       await store.renameOwnerTechIfNeeded()
+      await store.correctImportedJobDates()
       void store.backfillCustomerLocations()
       return store
     }
@@ -1060,6 +1067,7 @@ export class Store {
       await store.backfillPaidJobs()
       await store.backfillImportedCompletions()
       await store.renameOwnerTechIfNeeded()
+      await store.correctImportedJobDates()
       void store.backfillCustomerLocations()
       return store
     }
@@ -1074,6 +1082,7 @@ export class Store {
         await store.backfillPaidJobs()
         await store.backfillImportedCompletions()
         await store.renameOwnerTechIfNeeded()
+        await store.correctImportedJobDates()
         void store.backfillCustomerLocations()
         return store
       }
@@ -1087,12 +1096,13 @@ export class Store {
         await store.backfillPaidJobs()
         await store.backfillImportedCompletions()
         await store.renameOwnerTechIfNeeded()
+        await store.correctImportedJobDates()
         void store.backfillCustomerLocations()
         return store
       }
       const added = ensureCollections(loaded)
       const zelleChanged = loaded.settings ? normalizeZelleSettings(loaded.settings) : false
-      const shifted = shiftStore(loaded, nyDateISO())
+      const shifted = shiftSampleDates(loaded)
       const store = new Store(file, { data: loaded, backend: 'postgres', db })
       store.documentVersion = record?.version ?? 0
       if (added || zelleChanged || shifted) await store.persist(store.data)
@@ -1100,6 +1110,7 @@ export class Store {
       await store.backfillPaidJobs()
       await store.backfillImportedCompletions()
       await store.renameOwnerTechIfNeeded()
+      await store.correctImportedJobDates()
       void store.backfillCustomerLocations()
       return store
     } catch (error) {
@@ -1124,7 +1135,7 @@ export class Store {
     }
     const added = ensureCollections(parsed)
     const zelleChanged = parsed.settings ? normalizeZelleSettings(parsed.settings) : false
-    const shifted = sampleDataOn() ? shiftStore(parsed, nyDateISO()) : false
+    const shifted = shiftSampleDates(parsed)
     if (added || zelleChanged || shifted) this.writeFile(parsed)
     return parsed
   }
@@ -1164,7 +1175,7 @@ export class Store {
         const result = await withLockedDocument(this.db, async (loaded) => {
           const data = loaded ?? this.data
           ensureCollections(data)
-          if (sampleDataOn()) shiftStore(data, nyDateISO())
+          shiftSampleDates(data)
           const result = await fn(data)
           this.data = data
           return { data, result }
@@ -1173,7 +1184,7 @@ export class Store {
         if (saved) this.documentVersion = saved.version
         return result
       }
-      if (sampleDataOn()) shiftStore(this.data, nyDateISO())
+      shiftSampleDates(this.data)
       const result = await fn(this.data)
       if (!this.importing && !sampleDataOn() && highlevelSendOn()) {
         this.importing = true
@@ -1199,7 +1210,7 @@ export class Store {
           this.documentVersion = loaded.version
         }
       }
-      if (sampleDataOn() && shiftStore(this.data, nyDateISO())) await this.persist(this.data)
+      if (shiftSampleDates(this.data)) await this.persist(this.data)
       return fn(this.data)
     })
     this.queue = task.then(
@@ -5296,6 +5307,20 @@ export class Store {
       const changed = await backfillPaidStartedJobs(data)
       return { changed }
     })
+  }
+
+  /** On boot, move imported job dates onto the HighLevel day when they differ. Assignments stay. */
+  async correctImportedJobDates(fetchImpl: typeof fetch = globalThis.fetch) {
+    if (sampleDataOn() || !highlevelImportOn()) return { changed: 0 }
+    let events: { id?: string; startTime?: string | number }[] = []
+    try {
+      const pulled = await fetchHistoryAppointments(process.env, fetchImpl)
+      events = pulled.events
+    } catch {
+      return { changed: 0 }
+    }
+    if (!importedJobDatesDiffer(this.data, events)) return { changed: 0 }
+    return this.update((data) => ({ changed: correctImportedJobDates(data, events) }))
   }
 
   /** Past jobs that already have a completion time are put back to completed. Safe to run again. */

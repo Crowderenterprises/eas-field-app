@@ -63,9 +63,10 @@ export type AuthPlan = {
 export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
   const googleReady = Boolean(env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim())
   const sampleOn = (env.SAMPLE_DATA ?? 'on').trim().toLowerCase() !== 'off'
-  const googleSwitch = env.AUTH_MODE === 'google'
+  const authMode = (env.AUTH_MODE ?? '').trim().toLowerCase()
+  const googleSwitch = authMode === 'google'
   const mode = sampleOn && !googleSwitch
-    ? (env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : 'demo')
+    ? (authMode === 'local' ? 'local' : authMode === 'accounts' ? 'accounts' : 'demo')
     : !sampleOn && !googleReady
       ? 'unconfigured'
       : googleSwitch || googleReady

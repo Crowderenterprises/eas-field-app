@@ -109,7 +109,7 @@ describe('CRM history import', { concurrency: false }, () => {
       assert.equal(first.created, 5)
       const second = await store.importHighLevelHistory(fetchImpl)
       assert.equal(second.created, 0)
-      assert.equal(second.updated, 5)
+      assert.equal(second.updated, 0)
       const boot = await store.bootstrap()
       const paid = boot.jobs.find((job) => job.id === 'job_hl_appt_past_paid')
       const unknown = boot.jobs.find((job) => job.id === 'job_hl_appt_past_unknown')

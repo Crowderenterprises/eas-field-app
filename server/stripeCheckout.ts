@@ -8,7 +8,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CardFunding } from '../shared/billing.ts'
-import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, ONE_TIME_CHECKOUT_FIELDS } from '../shared/payMethods.ts'
+import { checkoutPaymentMethodTypes, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, ONE_TIME_CHECKOUT_FIELDS } from '../shared/payMethods.ts'
 import type { PayMethod } from '../shared/types.ts'
 
 const CHECKOUT_URL = 'https://api.stripe.com/v1/checkout/sessions'
@@ -240,8 +240,8 @@ export async function createStripeTestCheckout(
   if (input.surchargeMayApply) {
     fields['payment_intent_data[amount_details][surcharge][enforce_validation]'] = 'enabled'
   }
-  EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
-    fields[`excluded_payment_method_types[${index}]`] = type
+  checkoutPaymentMethodTypes(amountCents).forEach((type, index) => {
+    fields[`payment_method_types[${index}]`] = type
   })
   lines.forEach((line, index) => {
     fields[`line_items[${index}][quantity]`] = '1'

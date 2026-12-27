@@ -1,4 +1,16 @@
+import { AFFIRM_MINIMUM, KLARNA_MINIMUM } from './payTip.ts'
+
 export const STRIPE_PAYMENT_METHOD_ORDER = ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay'] as const
+
+/** Hosted Checkout allowlist. Link is omitted so Stripe cannot offer it. Klarna and Affirm drop out below their minimums. */
+export function checkoutPaymentMethodTypes(amountCents: number): string[] {
+  const dollars = amountCents / 100
+  const types = ['card']
+  if (dollars + 0.001 >= KLARNA_MINIMUM) types.push('klarna')
+  if (dollars + 0.001 >= AFFIRM_MINIMUM) types.push('affirm')
+  types.push('amazon_pay')
+  return types
+}
 
 /** Values Stripe accepts in Elements, PaymentIntent, and Checkout Session excluded payment method lists. Link, Apple Pay, and Google Pay are wallets and cannot go here. */
 export const ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES = [

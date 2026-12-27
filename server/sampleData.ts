@@ -7,7 +7,7 @@ export function googleCredsSet(env: NodeJS.ProcessEnv = process.env): boolean {
 }
 
 export function signInNotConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
-  return !sampleDataOn(env) && env.AUTH_MODE !== 'google' && !googleCredsSet(env)
+  return !sampleDataOn(env) && (env.AUTH_MODE ?? '').trim().toLowerCase() !== 'google' && !googleCredsSet(env)
 }
 
 export const OWNER_TECH_ID = 'tech_crowder'

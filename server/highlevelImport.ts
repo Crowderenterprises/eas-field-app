@@ -40,6 +40,7 @@ type RemoteEvent = {
   title?: string
   appointmentStatus?: string
   assignedUserId?: string
+  users?: unknown
   notes?: string
   description?: string
   deleted?: boolean
@@ -72,15 +73,36 @@ function headers(token: string) {
   return { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' }
 }
 
-function when(value: string | number | undefined): Date | null {
+/** HighLevel times with an offset stay instants. A date or clock time with no offset is America/New_York, not UTC. */
+export function highLevelWhen(value: string | number | undefined): Date | null {
   if (typeof value === 'number' && Number.isFinite(value)) return new Date(value < 1e12 ? value * 1000 : value)
-  if (typeof value === 'string' && value.trim()) {
-    const numeric = Number(value)
-    if (Number.isFinite(numeric) && /^\d+$/.test(value.trim())) return when(numeric)
-    const parsed = new Date(value)
-    if (!Number.isNaN(parsed.getTime())) return parsed
+  if (typeof value !== 'string' || !value.trim()) return null
+  const text = value.trim()
+  if (/^\d+$/.test(text)) return highLevelWhen(Number(text))
+  const dateOnly = /^(\d{4}-\d{2}-\d{2})$/.exec(text)
+  if (dateOnly) return new Date(timestampNY(dateOnly[1], 0, 0))
+  const wall = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$/.exec(text)
+  if (wall) {
+    const base = new Date(timestampNY(wall[1], Number(wall[2]), Number(wall[3])))
+    const seconds = Number(wall[4] ?? 0)
+    return seconds ? new Date(base.getTime() + seconds * 1000) : base
   }
+  if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) return null
+  const parsed = new Date(text)
+  if (!Number.isNaN(parsed.getTime())) return parsed
   return null
+}
+
+function when(value: string | number | undefined): Date | null {
+  return highLevelWhen(value)
+}
+
+function assignedUserId(event: RemoteEvent): string {
+  const direct = event.assignedUserId?.trim() ?? ''
+  if (direct) return direct
+  if (!Array.isArray(event.users)) return ''
+  const first = event.users.find((user) => String(user ?? '').trim())
+  return first == null ? '' : String(first).trim()
 }
 
 function hhmm(date: Date) {
@@ -343,9 +365,46 @@ function keptAssignment(
 ): string | null {
   const seen = link != null && Object.prototype.hasOwnProperty.call(link, 'assignedUserId')
   const previous = link?.assignedUserId ?? ''
-  if (link) link.assignedUserId = remoteAssigned
+  if (link && previous !== remoteAssigned) link.assignedUserId = remoteAssigned
+  else if (link && !seen) link.assignedUserId = remoteAssigned
   if (mappedTech && (!current || (seen && previous !== remoteAssigned))) return mappedTech
   return current
+}
+
+/** Move an imported job onto the HighLevel calendar date when the stored date differs. The technician assignment stays. */
+export function correctImportedJobDates(
+  data: StoreData,
+  events: { id?: string; startTime?: string | number }[],
+): number {
+  let changed = 0
+  for (const event of events) {
+    const remoteId = safeId(String(event.id ?? ''))
+    const start = highLevelWhen(event.startTime)
+    if (!remoteId || !start) continue
+    const link = (data.crmLinks ?? []).find((entry) => entry.kind === 'appointment' && entry.remoteId === remoteId)
+    const job = link ? data.jobs.find((entry) => entry.id === link.localId) : undefined
+    if (!job) continue
+    const date = nyDateTime(start).date
+    if (job.date === date) continue
+    job.date = date
+    changed += 1
+  }
+  return changed
+}
+
+export function importedJobDatesDiffer(
+  data: StoreData,
+  events: { id?: string; startTime?: string | number }[],
+): boolean {
+  for (const event of events) {
+    const remoteId = safeId(String(event.id ?? ''))
+    const start = highLevelWhen(event.startTime)
+    if (!remoteId || !start) continue
+    const link = (data.crmLinks ?? []).find((entry) => entry.kind === 'appointment' && entry.remoteId === remoteId)
+    const job = link ? data.jobs.find((entry) => entry.id === link.localId) : undefined
+    if (job && job.date !== nyDateTime(start).date) return true
+  }
+  return false
 }
 
 export function applyImportedAppointments(
@@ -375,7 +434,7 @@ export function applyImportedAppointments(
     } else if (window) {
       if (start.getTime() < window.startMs || start.getTime() > window.endMs) continue
     } else if (start.getTime() < now.getTime() - 60 * 60 * 1000) continue
-    const remoteAssigned = event.assignedUserId?.trim() ?? ''
+    const remoteAssigned = assignedUserId(event)
     const mapped = remoteAssigned
       ? techIdForHighLevelUser(remoteAssigned, env)
       : (data.techs.some((tech) => tech.id === OWNER_TECH_ID) ? OWNER_TECH_ID : (sampleDataOn(env) ? null : data.techs[0]?.id ?? null))
@@ -429,22 +488,55 @@ export function applyImportedAppointments(
     if (nextStatus === 'cancelled') cancelled += 1
     const existing = data.jobs.find((job) => job.id === jobId)
     if (existing) {
-      existing.date = date
-      existing.start = startText
-      existing.end = endText
-      if (brush) existing.source = 'mister_brush'
-      existing.techId = keptAssignment(existing.techId, existingLink, remoteAssigned, techId)
-      const importedNotes = visitNote(event, contact)
-      if (importedNotes && !existing.customerNotes) existing.customerNotes = importedNotes
-      if (nextStatus === 'cancelled') existing.status = 'cancelled'
-      else if (history && nextStatus === 'completed' && existing.status !== 'started' && existing.status !== 'on_my_way') {
-        existing.status = 'completed'
-        existing.completedAt = existing.completedAt ?? now.toISOString()
-      } else if (!history && (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed')) {
-        existing.status = 'completed'
+      let changed = false
+      if (existing.date !== date) {
+        existing.date = date
+        changed = true
       }
-      existing.updatedAt = now.toISOString()
-      updated += 1
+      if (existing.start !== startText) {
+        existing.start = startText
+        changed = true
+      }
+      if (existing.end !== endText) {
+        existing.end = endText
+        changed = true
+      }
+      if (brush && existing.source !== 'mister_brush') {
+        existing.source = 'mister_brush'
+        changed = true
+      }
+      const nextTech = keptAssignment(existing.techId, existingLink, remoteAssigned, techId)
+      if (existing.techId !== nextTech) {
+        existing.techId = nextTech
+        changed = true
+      }
+      const importedNotes = visitNote(event, contact)
+      if (importedNotes && !existing.customerNotes) {
+        existing.customerNotes = importedNotes
+        changed = true
+      }
+      if (nextStatus === 'cancelled') {
+        if (existing.status !== 'cancelled') {
+          existing.status = 'cancelled'
+          changed = true
+        }
+      } else if (history && nextStatus === 'completed' && existing.status !== 'started' && existing.status !== 'on_my_way') {
+        if (existing.status !== 'completed') {
+          existing.status = 'completed'
+          changed = true
+        }
+        if (!existing.completedAt) {
+          existing.completedAt = now.toISOString()
+          changed = true
+        }
+      } else if (!history && (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed') && existing.status !== 'completed') {
+        existing.status = 'completed'
+        changed = true
+      }
+      if (changed) {
+        existing.updatedAt = now.toISOString()
+        updated += 1
+      }
       continue
     }
     const job: Job = {
