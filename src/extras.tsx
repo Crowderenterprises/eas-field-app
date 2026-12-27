@@ -72,6 +72,10 @@ export function RoutePage() {
     const customer = data.customers.find((item) => item.id === job.customerId)
     return unknownIds.includes(job.id) || !customer || needsGeocode(customer.lat, customer.lng)
   })
+  const approximateStops = stops.filter((job) => {
+    const customer = data.customers.find((item) => item.id === job.customerId)
+    return Boolean(customer?.geocodeApproximate) && !needsGeocode(customer!.lat, customer!.lng)
+  })
 
   function moveDay(next: string) {
     const copy = new URLSearchParams(params)
@@ -119,7 +123,7 @@ export function RoutePage() {
   const suggestedStops = suggestion?.jobIds.map((id) => stops.find((job) => job.id === id)).filter((job): job is typeof stops[number] => Boolean(job)) ?? []
   const directionJob = stops.find((job) => job.id === directionsFor)
   const directionCustomer = data.customers.find((item) => item.id === directionJob?.customerId)
-  const directionLinksFor = directionCustomer ? directionLinks(formatAddress(directionCustomer), directionCustomer) : null
+  const directionLinksFor = directionCustomer ? directionLinks(formatAddress(directionCustomer), directionCustomer.geocodeApproximate ? undefined : directionCustomer) : null
 
   return (
     <div className="pad stack">
@@ -162,6 +166,15 @@ export function RoutePage() {
         <section className="card stack" data-testid="route-unknown">
           <strong>Unknown location</strong>
           {unknownStops.map((job) => {
+            const customer = data.customers.find((item) => item.id === job.customerId)
+            return <p key={job.id}>{customer?.name ?? 'Job'} · {customer ? formatAddress(customer) : 'No address'}</p>
+          })}
+        </section>
+      )}
+      {approximateStops.length > 0 && (
+        <section className="card stack" data-testid="route-approximate">
+          <strong>Approximate location</strong>
+          {approximateStops.map((job) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
             return <p key={job.id}>{customer?.name ?? 'Job'} · {customer ? formatAddress(customer) : 'No address'}</p>
           })}
@@ -213,7 +226,7 @@ export function RoutePage() {
           {stops.map((job, index) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
             if (!customer) return null
-            const links = directionLinks(formatAddress(customer), customer)
+            const links = directionLinks(formatAddress(customer), customer.geocodeApproximate ? undefined : customer)
             return (
               <article key={job.id} className={selectedId === job.id ? 'card stack route-hit' : 'card stack'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
                 <div className="between">
@@ -223,6 +236,9 @@ export function RoutePage() {
                 <p className="muted">{customer.neighborhood}</p>
                 {(unknownIds.includes(job.id) || needsGeocode(customer.lat, customer.lng)) && (
                   <p className="small" data-testid={`unknown-${job.id}`}>Unknown location</p>
+                )}
+                {customer.geocodeApproximate && !needsGeocode(customer.lat, customer.lng) && (
+                  <p className="small" data-testid={`approx-${job.id}`}>Approximate location</p>
                 )}
                 {legs[job.id] && <p className="small" data-testid={`leg-${job.id}`}>{legs[job.id]}</p>}
                 <button className="btn secondary" type="button" data-testid={`directions-open-${job.id}`} onClick={() => setDirectionsFor(job.id)}>Directions</button>

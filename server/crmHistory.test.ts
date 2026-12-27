@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -9,6 +9,7 @@ import { dashboard, jobMoney } from '../shared/selectors.ts'
 import { scopeStore } from './access.ts'
 import { defaultRouteDate, routeStripDays } from '../shared/routeDays.ts'
 import { needsGeocode } from '../shared/routeMap.ts'
+import { applyCrmTagsAndNotes, restoreImportedCompletions } from './pilotCrm.ts'
 import { BLOCKED_CALENDAR_ID, fetchHistoryAppointments, HISTORY_START, IMPORT_CALENDARS } from './highlevelImport.ts'
 import { resetRouteLookup, setRouteFetch } from './routeLookup.ts'
 import { Store } from './store.ts'
@@ -136,8 +137,85 @@ describe('CRM history import', { concurrency: false }, () => {
       const board = dashboard(boot, boot.today)
       assert.equal(board.unpaid, 0)
       assert.equal(HISTORY_START, '2026-01-01')
+      const brushJob = boot.jobs.find((job) => job.id === brush?.id)
+      assert.ok(brushJob?.completedAt)
+      assert.equal(boot.crmLinks?.some((link) => link.kind === 'contact' && link.remoteId === 'contact_brush'), true)
+      applyCrmTagsAndNotes(boot, 'contact_brush', [], [`EAS job ${brushJob!.id}\nstatus: scheduled`])
+      assert.equal(boot.jobs.find((job) => job.id === brushJob!.id)?.status, 'completed')
+      brushJob!.status = 'scheduled'
+      assert.equal(restoreImportedCompletions(boot, '2026-12-27'), 1)
+      assert.equal(brushJob!.status, 'completed')
+      assert.equal(restoreImportedCompletions(boot, '2026-12-27'), 0)
     } finally {
       restore(previous)
+    }
+  })
+
+  test('boot restores a past imported completion and does not repeat a paid completion note', async () => {
+    const previous = process.env.SAMPLE_DATA
+    process.env.SAMPLE_DATA = 'on'
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-complete-again-'))
+    const file = path.join(dir, 'store.json')
+    const store = new Store(file)
+    try {
+      const boot = await store.bootstrap()
+      const past = boot.jobs.find((job) => job.id === 'job_paul')
+      assert.ok(past)
+      assert.equal(past!.date < boot.today, true)
+      const disk = JSON.parse(readFileSync(file, 'utf8')) as { jobs: { id: string; status: string; completedAt?: string | null; date: string }[]; activity: { jobId: string | null; text: string }[]; payments: unknown[] }
+      const saved = disk.jobs.find((job) => job.id === past!.id)!
+      saved.status = 'scheduled'
+      saved.completedAt = '2026-12-20T16:00:00.000Z'
+      writeFileSync(file, JSON.stringify(disk))
+      const again = await Store.open(file)
+      const restored = await again.bootstrap()
+      assert.equal(restored.jobs.find((job) => job.id === past!.id)?.status, 'completed')
+      const once = await again.backfillImportedCompletions()
+      assert.equal(once.changed, false)
+
+      const andre = restored.jobs.find((job) => job.id === 'job_andre')
+      assert.ok(andre)
+      const paidDisk = JSON.parse(readFileSync(file, 'utf8')) as { jobs: { id: string; status: string; lines: { price: number }[] }[]; payments: unknown[] }
+      const paidJob = paidDisk.jobs.find((job) => job.id === 'job_andre')!
+      paidJob.status = 'started'
+      const price = paidJob.lines.reduce((sum: number, line: { price: number }) => sum + line.price, 0)
+      paidDisk.payments.push({
+        id: 'pay_once',
+        jobId: 'job_andre',
+        method: 'cash',
+        status: 'succeeded',
+        amount: price,
+        tip: 0,
+        surcharge: 0,
+        surchargePercent: 0,
+        reference: 'CASH-ONCE',
+        brand: 'Cash',
+        last4: '',
+        createdAt: '2026-12-26T15:00:00.000Z',
+        confirmedAt: '2026-12-26T15:00:00.000Z',
+        recordedByName: 'Alicia Nguyen',
+        recordedByUserId: null,
+      })
+      writeFileSync(file, JSON.stringify(paidDisk))
+      const first = await Store.open(file)
+      await first.bootstrap()
+      const afterFirst = JSON.parse(readFileSync(file, 'utf8')) as { jobs: { id: string; status: string }[]; activity: { jobId: string | null; text: string }[]; crmOutbox: { jobId: string | null; kind: string }[] }
+      assert.equal(afterFirst.jobs.find((job) => job.id === 'job_andre')?.status, 'completed')
+      const notes = afterFirst.activity.filter((entry) => entry.jobId === 'job_andre' && entry.text === 'Paid job marked completed.')
+      const posts = afterFirst.crmOutbox.filter((entry) => entry.jobId === 'job_andre' && entry.kind === 'job_completed')
+      assert.equal(notes.length, 1)
+      assert.equal(posts.length, 1)
+      afterFirst.jobs.find((job) => job.id === 'job_andre')!.status = 'started'
+      writeFileSync(file, JSON.stringify(afterFirst))
+      const second = await Store.open(file)
+      await second.bootstrap()
+      const afterSecond = JSON.parse(readFileSync(file, 'utf8')) as typeof afterFirst
+      assert.equal(afterSecond.jobs.find((job) => job.id === 'job_andre')?.status, 'completed')
+      assert.equal(afterSecond.activity.filter((entry) => entry.jobId === 'job_andre' && entry.text === 'Paid job marked completed.').length, 1)
+      assert.equal(afterSecond.crmOutbox.filter((entry) => entry.jobId === 'job_andre' && entry.kind === 'job_completed').length, 1)
+    } finally {
+      if (previous == null) delete process.env.SAMPLE_DATA
+      else process.env.SAMPLE_DATA = previous
     }
   })
 

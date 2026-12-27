@@ -75,10 +75,10 @@ import {
 } from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
-import { customerGeocodeOn, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
+import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
 import { applyImportedAppointments, fetchHistoryAppointments, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn } from './highlevelImport.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
-import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
+import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
 import { readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
@@ -111,6 +111,10 @@ export function renameOwnerTech(data: StoreData): boolean {
 
 function pilotMemory() {
   return !sampleDataOn() && !process.env.DATABASE_URL
+}
+
+function stripePayCopy(testText: string, liveText: string) {
+  return liveStripeReady() || publishableKeyKind(process.env.STRIPE_PUBLISHABLE_KEY) === 'live' ? liveText : testText
 }
 
 function liveStripeReady() {
@@ -382,12 +386,32 @@ function reopenIfSettled(data: StoreData, job: Job) {
   }
 }
 
+function lastReopenAt(data: StoreData, jobId: string) {
+  const rows = data.activity.filter((entry) => entry.jobId === jobId && /reopened/i.test(entry.text))
+  return rows.at(-1)?.createdAt ?? ''
+}
+
+/** True when this completion was already written after the latest reopen. */
+function completionAlreadyRecorded(data: StoreData, jobId: string) {
+  const since = lastReopenAt(data, jobId)
+  const noted = data.activity.some((entry) => entry.jobId === jobId && /marked completed/i.test(entry.text) && entry.createdAt >= since)
+  const posted = (data.crmOutbox ?? []).some((entry) => entry.jobId === jobId && entry.kind === 'job_completed' && entry.createdAt >= since)
+  return noted || posted
+}
+
 /** A started job whose balance is paid is finished, so the review request can go out. */
 async function completeIfPaid(data: StoreData, job: Job, text: string) {
+  if (job.status === 'completed') return false
   if (job.status !== 'started') return false
   if (pendingChangeOrder(data, job.id)) return false
   if (jobMoney(data, job).state !== 'paid') return false
   const at = new Date().toISOString()
+  if (completionAlreadyRecorded(data, job.id)) {
+    job.status = 'completed'
+    job.completedAt = job.completedAt ?? at
+    job.updatedAt = at
+    return false
+  }
   job.status = 'completed'
   job.completedAt = job.completedAt ?? at
   job.updatedAt = at
@@ -409,8 +433,9 @@ async function completeIfPaid(data: StoreData, job: Job, text: string) {
 async function backfillPaidStartedJobs(data: StoreData) {
   let changed = false
   for (const job of data.jobs) {
+    const before = job.status
     const done = await completeIfPaid(data, job, 'Paid job marked completed.')
-    if (done) changed = true
+    if (done || job.status !== before) changed = true
   }
   return changed
 }
@@ -1018,6 +1043,7 @@ export class Store {
       const store = new Store(file, { backend: 'memory' })
       await store.backfillJobNumbers()
       await store.backfillPaidJobs()
+      await store.backfillImportedCompletions()
       await store.renameOwnerTechIfNeeded()
       void store.backfillCustomerLocations()
       return store
@@ -1026,6 +1052,7 @@ export class Store {
       const store = new Store(file)
       await store.backfillJobNumbers()
       await store.backfillPaidJobs()
+      await store.backfillImportedCompletions()
       await store.renameOwnerTechIfNeeded()
       void store.backfillCustomerLocations()
       return store
@@ -1038,6 +1065,7 @@ export class Store {
         await store.persist(store.data)
         await store.backfillJobNumbers()
         await store.backfillPaidJobs()
+        await store.backfillImportedCompletions()
         await store.renameOwnerTechIfNeeded()
         void store.backfillCustomerLocations()
         return store
@@ -1050,6 +1078,7 @@ export class Store {
         await store.persist(store.data)
         await store.backfillJobNumbers()
         await store.backfillPaidJobs()
+        await store.backfillImportedCompletions()
         await store.renameOwnerTechIfNeeded()
         void store.backfillCustomerLocations()
         return store
@@ -1061,6 +1090,7 @@ export class Store {
       if (added || zelleChanged || shifted) await store.persist(store.data)
       await store.backfillJobNumbers()
       await store.backfillPaidJobs()
+      await store.backfillImportedCompletions()
       await store.renameOwnerTechIfNeeded()
       void store.backfillCustomerLocations()
       return store
@@ -1166,6 +1196,7 @@ export class Store {
     await this.renameOwnerTechIfNeeded()
     await this.backfillJobNumbers()
     await this.backfillPaidJobs()
+    await this.backfillImportedCompletions()
     void this.backfillCustomerLocations()
     return this.read((data) => {
       const viewer = currentViewer()
@@ -1367,18 +1398,18 @@ export class Store {
         const allowed = data.jobs.some((job) => job.customerId === id && job.techId === viewer.techId)
         if (!allowed) return null
       }
-      return { address: formatAddress(customer), lat: customer.lat, lng: customer.lng, geocodedAddress: customer.geocodedAddress }
+      return { address: formatAddress(customer), city: customer.city, state: customer.state, lat: customer.lat, lng: customer.lng, geocodedAddress: customer.geocodedAddress, geocodeApproximate: customer.geocodeApproximate === true }
     })
     if (!snapshot) {
       if (options.quiet) return null
       throw new HttpError(404, 'Customer not found.')
     }
     if (!options.force && !customerNeedsGeocode(snapshot, snapshot.address) && validCoords(snapshot.lat, snapshot.lng)) {
-      return { lat: snapshot.lat, lng: snapshot.lng }
+      return { lat: snapshot.lat, lng: snapshot.lng, approximate: snapshot.geocodeApproximate }
     }
     if (!customerGeocodeOn()) return null
     try {
-      const point = await lookupGeocode(snapshot.address)
+      const point = await lookupCustomerGeocode({ address: snapshot.address, city: snapshot.city, state: snapshot.state })
       if (needsGeocode(point.lat, point.lng)) throw new HttpError(404, 'Address was not found.')
       await this.update((data) => {
         const customer = data.customers.find((entry) => entry.id === id)
@@ -1386,8 +1417,9 @@ export class Store {
         customer.lat = point.lat
         customer.lng = point.lng
         customer.geocodedAddress = snapshot.address
+        customer.geocodeApproximate = point.approximate
       })
-      return point
+      return { lat: point.lat, lng: point.lng, approximate: point.approximate }
     } catch (error) {
       if (options.quiet) return null
       throw error
@@ -1935,6 +1967,7 @@ export class Store {
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
+      if (status === 'completed' && job.status === 'completed') return clone(job)
       job.status = status
       job.updatedAt = new Date().toISOString()
       Object.assign(job, actorStamp())
@@ -1946,7 +1979,7 @@ export class Store {
       }
       const note = status === 'on_my_way' ? 'Status set to On my way. No text was sent.' : `Status set to ${status.replaceAll('_', ' ')}.`
       data.activity.push({ id: uid('act'), jobId: id, text: note, createdAt: new Date().toISOString() })
-      if (status === 'completed') {
+      if (status === 'completed' && !completionAlreadyRecorded(data, id)) {
         await queueCrm(data, {
           kind: 'job_completed',
           jobId: id,
@@ -2795,7 +2828,7 @@ export class Store {
     const view = await this.payView(token)
     if (!view.signed) throw new HttpError(400, SIGN_FIRST)
     if (view.changeOrderPending) throw new HttpError(400, CHANGE_ORDER_FIRST)
-    if (!stripeModeReady()) throw new HttpError(503, 'Stripe test mode is not connected. Use the test buttons on this page.')
+    if (!stripeModeReady()) throw new HttpError(503, stripePayCopy('Stripe test mode is not connected. Use the test buttons on this page.', 'Card payment is not connected. Use Zelle on this page.'))
     if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
     if (view.balance <= 0) return { alreadyPaid: true as const, view }
     const lines = [{ name: 'Express Air Solutions', amountCents: Math.round(view.balance * 100) }]
@@ -2813,10 +2846,10 @@ export class Store {
     })
     if (!started.ok) {
       const message = started.reason === 'amount'
-        ? 'Stripe test checkout needs at least $0.50. Nothing was charged.'
+        ? stripePayCopy('Stripe test checkout needs at least $0.50. Nothing was charged.', 'Checkout needs at least $0.50. Nothing was charged.')
         : started.reason === 'live_key' || started.reason === 'live_session'
           ? 'This build only accepts a Stripe test key. No charge was made.'
-          : 'Stripe test checkout did not start. Nothing was charged.'
+          : stripePayCopy('Stripe test checkout did not start. Nothing was charged.', 'Checkout did not start. Nothing was charged.')
       throw new HttpError(started.reason === 'amount' ? 400 : 502, message)
     }
     return { url: started.url }
@@ -2825,14 +2858,14 @@ export class Store {
   async completeCheckout(token: string, sessionId: string) {
     const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
     if (stripeKeyRefused(kind)) throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
-    if (kind !== 'test' && !(kind === 'live' && livePaymentsOn())) throw new HttpError(503, 'Stripe test mode is not connected.')
+    if (kind !== 'test' && !(kind === 'live' && livePaymentsOn())) throw new HttpError(503, stripePayCopy('Stripe test mode is not connected.', 'Card payment is not connected.'))
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const read = await readStripeTestCheckout({ secret, sessionId, token })
     if (!read.ok) {
       if (read.reason === 'unpaid') return { paid: false as const, view: await this.payView(token) }
       const message = read.reason === 'live_key' || read.reason === 'live_session'
         ? 'A live Stripe session cannot be recorded. No charge was kept.'
-        : 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.'
+        : stripePayCopy('That Stripe test checkout could not be confirmed. Nothing was recorded as paid.', 'That checkout could not be confirmed. Nothing was recorded as paid.')
       throw new HttpError(400, message)
     }
     const reference = read.paymentIntentId || sessionId
@@ -2849,7 +2882,7 @@ export class Store {
     const tip = tipOf(tipInput)
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
-    if (!read.ok) throw new HttpError(read.reason === 'live_key' || read.reason === 'live_session' ? 400 : 502, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    if (!read.ok) throw new HttpError(read.reason === 'live_key' || read.reason === 'live_session' ? 400 : 502, stripePayCopy('That Stripe test payment method could not be checked. Nothing was charged.', 'That payment method could not be checked. Nothing was charged.'))
     if (isDroppedPayMethod(read.method)) throw new HttpError(400, 'That payment method is not offered.')
     const fee = feeFor(view.balance, read.method, read.funding, read.country)
     const amountCents = Math.round(round2(view.balance + fee.surcharge + tip) * 100)
@@ -2864,7 +2897,7 @@ export class Store {
       balanceCents: Math.round(view.balance * 100),
       surchargeMayApply: surchargePlan().enabled,
     })
-    if (!started.ok) throw new HttpError(502, 'Stripe test payment did not start. Nothing was charged.')
+    if (!started.ok) throw new HttpError(502, stripePayCopy('Stripe test payment did not start. Nothing was charged.', 'Payment did not start. Nothing was charged.'))
     const surcharge = round2(started.surchargeCents / 100)
     return {
       paymentIntentId: started.id,
@@ -2891,9 +2924,9 @@ export class Store {
     const view = await this.payView(token)
     if (!view.signed) throw new HttpError(400, SIGN_FIRST)
     const quoted = await readStripeTestIntent({ secret, paymentIntentId })
-    if (!quoted.ok || quoted.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+    if (!quoted.ok || quoted.payToken !== token) throw new HttpError(400, stripePayCopy('That Stripe test payment could not be confirmed. Nothing was recorded as paid.', 'That payment could not be confirmed. Nothing was recorded as paid.'))
     const read = await readStripeConfirmationToken({ secret, confirmationTokenId })
-    if (!read.ok) throw new HttpError(400, 'That Stripe test payment method could not be checked. Nothing was charged.')
+    if (!read.ok) throw new HttpError(400, stripePayCopy('That Stripe test payment method could not be checked. Nothing was charged.', 'That payment method could not be checked. Nothing was charged.'))
     if (isDroppedPayMethod(read.method)) throw new HttpError(400, 'That payment method is not offered.')
     const fee = feeFor(view.balance, read.method, read.funding, read.country)
     const allowedCents = Math.round(fee.surcharge * 100)
@@ -2913,7 +2946,7 @@ export class Store {
       surchargeCents: quoted.surchargeCents,
       surchargeMayApply: surchargePlan().enabled,
     })
-    if (!confirmed.ok) throw new HttpError(502, 'Stripe test payment did not confirm. Nothing was recorded as paid.')
+    if (!confirmed.ok) throw new HttpError(502, stripePayCopy('Stripe test payment did not confirm. Nothing was recorded as paid.', 'Payment did not confirm. Nothing was recorded as paid.'))
     return this.settleIntent(token, confirmed, read)
   }
 
@@ -2921,7 +2954,7 @@ export class Store {
     this.requireStripeTest()
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const intent = await readStripeTestIntent({ secret, paymentIntentId })
-    if (!intent.ok || intent.payToken !== token) throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+    if (!intent.ok || intent.payToken !== token) throw new HttpError(400, stripePayCopy('That Stripe test payment could not be confirmed. Nothing was recorded as paid.', 'That payment could not be confirmed. Nothing was recorded as paid.'))
     const view = await this.payView(token)
     if (!view.signed) throw new HttpError(400, SIGN_FIRST)
     let method: MethodRead = { method: 'card', funding: 'unknown', last4: '', brand: 'Card', country: '' }
@@ -2970,7 +3003,7 @@ export class Store {
       const amountCents = object?.amount
       if (!token) return { ignored: true as const, reason: 'no_pay_link' }
       if (!intentId.startsWith('pi_') || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
-        throw new HttpError(400, 'That Stripe test payment could not be confirmed. Nothing was recorded as paid.')
+        throw new HttpError(400, stripePayCopy('That Stripe test payment could not be confirmed. Nothing was recorded as paid.', 'That payment could not be confirmed. Nothing was recorded as paid.'))
       }
       const method = await this.webhookMethod(object?.payment_method)
       const surchargeCents = Number(object?.metadata?.surchargeCents ?? '')
@@ -2990,7 +3023,7 @@ export class Store {
     const amountCents = session?.amount_total
     const sessionOk = sessionId.startsWith('cs_test_') || (liveStripeReady() && sessionId.startsWith('cs_live_'))
     if (!token || !sessionOk || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
-      throw new HttpError(400, 'That Stripe test checkout could not be confirmed. Nothing was recorded as paid.')
+      throw new HttpError(400, stripePayCopy('That Stripe test checkout could not be confirmed. Nothing was recorded as paid.', 'That checkout could not be confirmed. Nothing was recorded as paid.'))
     }
     if (body.type === 'checkout.session.async_payment_failed') {
       return this.recordStripePayment(token, reference, amountCents, { method: 'ach', funding: 'non_card', last4: '', brand: 'US bank account' }, 'failed')
@@ -5054,6 +5087,7 @@ export class Store {
         const result = applyImportedAppointments(data, pulled.events, pulled.contacts)
         if (!sampleDataOn()) {
           await loadCrmState(data, process.env, fetchImpl)
+          restoreImportedCompletions(data)
           await rebuildPaymentsFromStripe(data, process.env, fetchImpl)
         }
         data.syncPlan.push({
@@ -5071,6 +5105,7 @@ export class Store {
     }
     await this.backfillJobNumbers()
     await this.backfillPaidJobs()
+    await this.backfillImportedCompletions()
     void this.backfillCustomerLocations()
     return imported
   }
@@ -5098,6 +5133,7 @@ export class Store {
       imported = await this.update(async (data) => {
         const result = applyImportedAppointments(data, pulled.events, pulled.contacts, new Date(), process.env, { history: true })
         await loadCrmState(data, process.env, fetchImpl)
+        restoreImportedCompletions(data)
         const paid = applyPaidInvoices(data, invoices.invoices)
         const unknown = markUnknownImportedPayments(data)
         data.syncPlan.push({
@@ -5124,6 +5160,7 @@ export class Store {
     }
     await this.backfillJobNumbers()
     await this.backfillPaidJobs()
+    await this.backfillImportedCompletions()
     void this.backfillCustomerLocations()
     return imported
   }
@@ -5146,6 +5183,14 @@ export class Store {
       const changed = await backfillPaidStartedJobs(data)
       return { changed }
     })
+  }
+
+  /** Past jobs that already have a completion time are put back to completed. Safe to run again. */
+  async backfillImportedCompletions() {
+    const today = nyDateISO()
+    const waiting = this.data.jobs.some((job) => job.status !== 'cancelled' && job.status !== 'completed' && Boolean(job.completedAt) && job.date < today)
+    if (!waiting) return { changed: false }
+    return this.update((data) => ({ changed: restoreImportedCompletions(data, today) > 0 }))
   }
 
   previewDocument(jobId: string, kind: 'invoice' | 'estimate', estimateId = '') {

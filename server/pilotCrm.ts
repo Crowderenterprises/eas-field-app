@@ -7,7 +7,7 @@ import { BLOCKED_CALENDAR_ID, IMPORT_CALENDARS } from './highlevelImport.ts'
 import { highLevelUserIdForTech } from './officeConfig.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
-import { timestampNY } from '../shared/format.ts'
+import { nyDateISO, timestampNY } from '../shared/format.ts'
 import { buildJobDocument } from './highlevelSend.ts'
 import { buildPdf, documentName, jpegFromDataUrl } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
@@ -258,6 +258,21 @@ export async function syncPilotCrm(data: StoreData, env: NodeJS.ProcessEnv, fetc
   return log
 }
 
+/** A finished job keeps that completion. An older app note that still says scheduled, on my way, or started does not move it back. */
+function crmStatusWouldReopen(job: Job, next: JobStatus) {
+  if (next === 'completed' || next === 'cancelled') return false
+  if (job.status === 'cancelled') return true
+  return job.status === 'completed' || Boolean(job.completedAt)
+}
+
+function applyCrmStatus(job: Job, next: JobStatus) {
+  if (crmStatusWouldReopen(job, next)) {
+    if (job.completedAt && job.status !== 'cancelled' && job.status !== 'completed') job.status = 'completed'
+    return
+  }
+  job.status = next
+}
+
 export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: string[], notes: string[]) {
   const link = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.remoteId === contactId)
   if (!link) return
@@ -266,13 +281,13 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
   for (const job of jobs) {
     const note = [...notes].reverse().find((body) => body.includes(`EAS job ${job.id}`))
     if (job.status !== 'cancelled' && (jobs.length === 1 || Boolean(note))) {
-      if (lower.includes('job-completed')) job.status = 'completed'
-      else if (lower.includes('job-started')) job.status = 'started'
-      else if (lower.includes('job-on-my-way')) job.status = 'on_my_way'
+      if (lower.includes('job-completed')) applyCrmStatus(job, 'completed')
+      else if (lower.includes('job-started')) applyCrmStatus(job, 'started')
+      else if (lower.includes('job-on-my-way')) applyCrmStatus(job, 'on_my_way')
     }
     if (note) {
       const status = /status:\s*(scheduled|on_my_way|started|completed)/.exec(note)?.[1] as JobStatus | undefined
-      if (status) job.status = status
+      if (status) applyCrmStatus(job, status)
       const tip = Number(/tip:\s*([0-9.]+)/.exec(note)?.[1] ?? '')
       const payment = /payment:\s*(\S+)\s+(\S+)\s+(\S+)/.exec(note)
       if (payment && payment[2] === 'succeeded' && !data.payments.some((row) => row.reference === payment[3])) {
@@ -366,6 +381,19 @@ export function applyPaidInvoices(data: StoreData, invoices: { id: string; conta
     matched += 1
   }
   return matched
+}
+
+/** Past jobs the importer already completed stay completed, even if an older note set them back to scheduled. */
+export function restoreImportedCompletions(data: StoreData, today = nyDateISO()) {
+  let restored = 0
+  for (const job of data.jobs) {
+    if (job.status === 'cancelled' || job.status === 'completed') continue
+    if (!job.completedAt) continue
+    if (job.date >= today) continue
+    job.status = 'completed'
+    restored += 1
+  }
+  return restored
 }
 
 export function markUnknownImportedPayments(data: StoreData) {

@@ -65,6 +65,8 @@ export type Customer = {
   notes: string
   /** Address string that produced the stored lat/lng. */
   geocodedAddress?: string
+  /** True when the pin is the city and state only, because the street address did not match. */
+  geocodeApproximate?: boolean
 }
 
 export type CatalogItem = {

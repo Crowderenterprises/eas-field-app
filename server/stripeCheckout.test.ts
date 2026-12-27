@@ -6,7 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
-import { ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
+import { ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS, STRIPE_PAYMENT_METHOD_ORDER, payPageFooter } from '../shared/payMethods.ts'
 import { createApp } from './app.ts'
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 
@@ -47,11 +47,20 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(stripeKeyKind(''), 'missing')
     assert.equal(stripeKeyKind(liveKey), 'live')
     assert.deepEqual([...STRIPE_PAYMENT_METHOD_ORDER], ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay'])
-    assert.deepEqual([...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES], ['us_bank_account', 'crypto', 'cashapp'])
+    assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('wechat_pay'), true)
+    assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('us_bank_account'), true)
+    assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('card'), false)
+    assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('affirm'), false)
+    assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('klarna'), false)
+    assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('amazon_pay'), false)
     assert.equal(EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.every((type) => (ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES as readonly string[]).includes(type)), true)
     assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('link'), false)
     assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('apple_pay'), false)
     assert.equal((EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES as readonly string[]).includes('google_pay'), false)
+    assert.match(payPageFooter({ mode: 'stripe_live', publishableKey: 'pk_live_example' }), /Card, Apple Pay/)
+    assert.equal(payPageFooter({ mode: 'stripe_live', publishableKey: 'pk_live_example' }).includes('test mode'), false)
+    assert.equal(payPageFooter({ mode: 'stripe_live', publishableKey: 'pk_live_example' }).includes('live card is not charged'), false)
+    assert.match(payPageFooter({ mode: 'stripe_test', publishableKey: 'pk_test_example' }), /Stripe test mode/)
     assert.equal(PAYMENT_ELEMENT_OPTIONS.wallets.link, 'never')
     assert.equal(PAYMENT_ELEMENT_OPTIONS.wallets.applePay, 'auto')
     assert.equal(PAYMENT_ELEMENT_OPTIONS.wallets.googlePay, 'auto')
@@ -127,10 +136,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(fields.get('line_items[1][price_data][product_data][name]'), null)
     assert.equal(fields.get('payment_method_types[0]'), null)
     assert.equal([...fields.keys()].some((key) => key.startsWith('payment_method_types')), false)
-    assert.equal(fields.get('excluded_payment_method_types[0]'), 'us_bank_account')
-    assert.equal(fields.get('excluded_payment_method_types[1]'), 'crypto')
-    assert.equal(fields.get('excluded_payment_method_types[2]'), 'cashapp')
-    assert.equal(fields.get('excluded_payment_method_types[3]'), null)
+    assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'wechat_pay'), true)
+    assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'card'), false)
+    assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && (value === 'affirm' || value === 'klarna' || value === 'amazon_pay')), false)
     assert.equal([...fields.values()].includes('link'), false)
     assert.equal(fields.get('saved_payment_method_options[payment_method_save]'), 'disabled')
     assert.equal([...fields.keys()].some((key) => key.includes('setup_future_usage') || key === 'customer' || key.startsWith('customer')), false)
@@ -455,9 +463,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.match(String(ach.body.error), /not offered/)
       assert.equal(intents.some((raw) => [...new URLSearchParams(raw).keys()].some((key) => key.startsWith('payment_method_types'))), false)
       assert.equal(intents.some((raw) => new URLSearchParams(raw).get('automatic_payment_methods[enabled]') === 'true'), true)
-      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[0]') === 'us_bank_account'), true)
-      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[2]') === 'cashapp'), true)
-      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[3]') == null), true)
+      assert.equal(intents.every((raw) => [...new URLSearchParams(raw).entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'wechat_pay')), true)
+      assert.equal(intents.every((raw) => [...new URLSearchParams(raw).entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'card')), false)
       assert.equal(intents.every((raw) => [...new URLSearchParams(raw).entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && value === 'link')), false)
       assert.equal(intents.every((raw) => [...new URLSearchParams(raw).keys()].some((key) => key.includes('setup_future_usage') || key === 'customer' || key.startsWith('customer[') || key === 'save_payment_method')), false)
       assert.equal(JSON.stringify(credit.body).includes(testKey), false)

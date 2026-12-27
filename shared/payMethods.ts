@@ -53,8 +53,12 @@ export const ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES = [
   'zip',
 ] as const
 
-/** ACH, crypto, and Cash App Pay stay off the pay page. Link is hidden with the wallet options, because Elements rejects `link` here. */
-export const EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES = ['us_bank_account', 'crypto', 'cashapp'] as const
+/** Card stays on. Apple Pay and Google Pay ride on card. Affirm, Klarna, and Amazon Pay stay on. Everything else Stripe lets us exclude is turned off, including WeChat Pay. Link is hidden with the wallet options, because Elements rejects `link` here. */
+const ALLOWED_EXCLUDABLE_STRIPE_METHODS = new Set(['card', 'affirm', 'klarna', 'amazon_pay'])
+
+export const EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES = ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES.filter(
+  (type) => !ALLOWED_EXCLUDABLE_STRIPE_METHODS.has(type),
+)
 
 export const DROPPED_PAY_METHODS = ['ach', 'crypto', 'cash_app', 'link'] as const
 
@@ -80,4 +84,17 @@ export const EXPRESS_CHECKOUT_WALLETS = {
 
 export function isDroppedPayMethod(method: string): boolean {
   return (DROPPED_PAY_METHODS as readonly string[]).includes(method)
+}
+
+/** Customer pay-page footer. A live publishable key uses live wording. */
+export function payPageFooter(input: { mode?: string; publishableKey?: string }): string {
+  const key = input.publishableKey ?? ''
+  const live = input.mode === 'stripe_live' || key.startsWith('pk_live_')
+  if (live) {
+    return 'Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. Checks are not accepted.'
+  }
+  if (input.mode === 'stripe_test' || key.startsWith('pk_test_')) {
+    return 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. A live card is not charged. Checks are not accepted.'
+  }
+  return 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved. Checks are not accepted.'
 }

@@ -173,15 +173,9 @@ async function geocodeOnce(query: string): Promise<LatLng | null> {
   }
 }
 
-export async function lookupGeocode(rawQuery: string): Promise<LatLng> {
-  const query = geocodeQuery(rawQuery)
-  if (query.length < 5) throw new HttpError(400, 'Address is too short to look up.')
+async function lookupCached(query: string): Promise<LatLng | null> {
   const key = query.toLowerCase()
-  if (geocodeCache.has(key)) {
-    const cached = geocodeCache.get(key)
-    if (!cached) throw new HttpError(404, 'Address was not found.')
-    return cached
-  }
+  if (geocodeCache.has(key)) return geocodeCache.get(key) ?? null
   const run = geocodeChain.then(async () => {
     const gap = 1100 - (Date.now() - lastGeocodeAt)
     if (gap > 0) await wait(gap)
@@ -191,6 +185,30 @@ export async function lookupGeocode(rawQuery: string): Promise<LatLng> {
   geocodeChain = run.then(() => undefined, () => undefined)
   const found = await run
   geocodeCache.set(key, found)
+  return found
+}
+
+export async function lookupGeocode(rawQuery: string): Promise<LatLng> {
+  const query = geocodeQuery(rawQuery)
+  if (query.length < 5) throw new HttpError(400, 'Address is too short to look up.')
+  const found = await lookupCached(query)
   if (!found) throw new HttpError(404, 'Address was not found.')
   return found
+}
+
+/** Street lookup first. If that misses, pin the city and state and mark the point approximate. */
+export async function lookupCustomerGeocode(input: { address: string; city: string; state: string }): Promise<LatLng & { approximate: boolean }> {
+  const street = geocodeQuery(input.address)
+  if (street.length >= 5) {
+    const found = await lookupCached(street)
+    if (found) return { ...found, approximate: false }
+  }
+  const city = input.city.trim()
+  const state = input.state.trim()
+  const fallback = geocodeQuery([city, state].filter(Boolean).join(', '))
+  if (fallback.length >= 5 && fallback.toLowerCase() !== street.toLowerCase()) {
+    const found = await lookupCached(fallback)
+    if (found) return { ...found, approximate: true }
+  }
+  throw new HttpError(404, 'Address was not found.')
 }

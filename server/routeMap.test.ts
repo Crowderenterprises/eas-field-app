@@ -17,7 +17,7 @@ import {
   type RouteStop,
 } from '../shared/routeMap.ts'
 import { createApp } from './app.ts'
-import { lookupGeocode, lookupRoute, resetRouteLookup, setRouteFetch } from './routeLookup.ts'
+import { lookupCustomerGeocode, lookupGeocode, lookupRoute, resetRouteLookup, setRouteFetch } from './routeLookup.ts'
 import { createSeed } from './seed.ts'
 
 const stops: RouteStop[] = [
@@ -118,6 +118,30 @@ describe('route map helpers', () => {
     assert.deepEqual(point, { lat: 33.782, lng: -84.383 })
     assert.deepEqual(again, point)
     assert.equal(calls, 2)
+    resetRouteLookup()
+  })
+
+  test('a street miss falls back to the city and stays approximate', async () => {
+    resetRouteLookup()
+    setRouteFetch(async (input) => {
+      const url = String(input)
+      if (url.includes('nominatim.openstreetmap.org') && url.includes('Cumming') && !url.includes('Bramblett')) {
+        return new Response(JSON.stringify([{ lat: '34.207', lon: '-84.140' }]), { status: 200 })
+      }
+      if (url.includes('nominatim.openstreetmap.org')) return new Response(JSON.stringify([]), { status: 200 })
+      if (url.includes('geocoding.geo.census.gov')) {
+        return new Response(JSON.stringify({ result: { addressMatches: [] } }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    })
+    const point = await lookupCustomerGeocode({
+      address: '1370 Doctor Bramblett Road, Cumming, GA',
+      city: 'Cumming',
+      state: 'GA',
+    })
+    assert.equal(point.approximate, true)
+    assert.equal(point.lat, 34.207)
+    assert.equal(point.lng, -84.14)
     resetRouteLookup()
   })
 

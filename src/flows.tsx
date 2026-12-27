@@ -11,6 +11,7 @@ import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
 import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, stripeAppLinks, terminalIosUrl } from '../shared/stripeApps.ts'
+import { payPageFooter } from '../shared/payMethods.ts'
 import { tapDescription, tapReference } from '../shared/tapPay.ts'
 
 function jobMemo(job: { id: string; jobNumber?: number | null }) {
@@ -834,6 +835,11 @@ type PayView = {
   jobCode?: string
 }
 
+function livePayPage(view: { stripe?: { mode?: string; publishableKey?: string } } | null) {
+  const key = view?.stripe?.publishableKey ?? ''
+  return view?.stripe?.mode === 'stripe_live' || key.startsWith('pk_live_')
+}
+
 const LATER_METHODS: { method: PayChoice; label: string }[] = [
   { method: 'affirm', label: 'Affirm (test)' },
   { method: 'klarna', label: 'Klarna (test)' },
@@ -894,7 +900,7 @@ export function PayPage() {
       setNotice('Checkout was canceled. Nothing was charged.')
       return
     }
-    if (checkout !== 'success' || !sessionId.startsWith('cs_test_')) return
+    if (checkout !== 'success' || !(sessionId.startsWith('cs_test_') || sessionId.startsWith('cs_live_'))) return
     setPending(true)
     post<{ paid?: boolean; view: PayView }>(`/api/pay/${token}/checkout/complete`, { sessionId })
       .then((result) => {
@@ -949,9 +955,9 @@ export function PayPage() {
         setDone(true)
         void loadInvoice()
       } else if (method === 'zelle') setNotice('Zelle is marked pending. The office confirms it after the deposit shows in the bank.')
-      else if (outcome === 'failed') setError('That test card was declined. Nothing was charged.')
+      else if (outcome === 'failed') setError(livePayPage(view) ? 'That card was declined. Nothing was charged.' : 'That test card was declined. Nothing was charged.')
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not record the test payment.')
+      setError(err instanceof Error ? err.message : livePayPage(view) ? 'Could not record the payment.' : 'Could not record the test payment.')
     } finally {
       setPending(false)
     }
@@ -1127,10 +1133,8 @@ export function PayPage() {
               <div className="between"><strong>Due now</strong><strong className="money">{money(view.balance)}</strong></div>
               {view.payOverTime && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
             </div>
-            <p className="small muted">
-              {(view.stripe?.mode === 'stripe_test' || view.stripe?.mode === 'stripe_live')
-                ? 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. A live card is not charged. Checks are not accepted.'
-                : 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved. Checks are not accepted.'}
+            <p className="small muted" data-testid="pay-footer">
+              {payPageFooter({ mode: view.stripe?.mode, publishableKey: view.stripe?.publishableKey })}
             </p>
             {notice && <p>{notice}</p>}
             {error && <p className="error">{error}</p>}

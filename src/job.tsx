@@ -178,7 +178,7 @@ export function JobDetail() {
   if (!job || !summary) return <div className="pad"><h1>That job isn’t in the sample data.</h1></div>
   const customer = data.customers.find((item) => item.id === job.customerId)
   const address = customer ? formatAddress(customer) : ''
-  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer)
+  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer?.geocodeApproximate ? undefined : customer)
   const dnd = isDnd(job)
   const photos = data.photos.filter((photo) => photo.jobId === job.id)
   const hasBefore = photos.some((photo) => photo.kind === 'before')
