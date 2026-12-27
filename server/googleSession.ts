@@ -1,9 +1,10 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 
 export type GoogleSessionClaims = {
   email: string
   role: string
   exp: number
+  nonce: string
 }
 
 const PREFIX = 'eas1'
@@ -14,6 +15,7 @@ export function signGoogleSession(email: string, role: string, secret: string, n
     email: email.trim().toLowerCase(),
     role,
     exp: Math.floor(now / 1000) + LIFETIME_SEC,
+    nonce: randomBytes(8).toString('hex'),
   }
   const body = Buffer.from(JSON.stringify(claims)).toString('base64url')
   const signature = createHmac('sha256', secret).update(`${PREFIX}.${body}`).digest('base64url')
@@ -37,8 +39,9 @@ export function readGoogleSession(token: string, secret: string, now = Date.now(
     const email = String(claims.email ?? '').trim().toLowerCase()
     const role = String(claims.role ?? '')
     const exp = Number(claims.exp)
+    const nonce = typeof claims.nonce === 'string' ? claims.nonce : ''
     if (!email.includes('@') || !role || !Number.isFinite(exp) || exp * 1000 <= now) return null
-    return { email, role, exp }
+    return { email, role, exp, nonce }
   } catch {
     return null
   }

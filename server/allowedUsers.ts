@@ -174,27 +174,58 @@ function ensureTech(data: StoreData, user: AllowedUser) {
   user.techId = id
   const existing = data.techs.find((tech) => tech.id === id)
   if (existing) {
+    existing.active = true
     if (user.name) existing.name = user.name
     if (typeof user.commissionRate === 'number') existing.commissionRate = user.commissionRate
     if (user.homeAddress) existing.homeAddress = user.homeAddress
-    return
+  } else {
+    const tech: Tech = {
+      id,
+      name: user.name || user.email,
+      phone: '',
+      commissionRate: typeof user.commissionRate === 'number' ? user.commissionRate : 0.3,
+      color: '#1B354B',
+      active: true,
+      payMode: 'percent',
+      flatByItem: {},
+      tipsEnabled: true,
+      tipSplit: 'tech',
+      tipTechShare: 1,
+      areas: [],
+      homeAddress: user.homeAddress || '',
+    }
+    data.techs.push(tech)
   }
-  const tech: Tech = {
-    id,
-    name: user.name || user.email,
-    phone: '',
-    commissionRate: typeof user.commissionRate === 'number' ? user.commissionRate : 0.3,
-    color: '#1B354B',
-    active: true,
-    payMode: 'percent',
-    flatByItem: {},
-    tipsEnabled: true,
-    tipSplit: 'tech',
-    tipTechShare: 1,
-    areas: [],
-    homeAddress: user.homeAddress || '',
-  }
-  data.techs.push(tech)
   const entry = data.googleAllowlist.find((row) => row.email === user.email)
   if (entry) entry.techId = id
+}
+
+/** Put every active allowed technician on the tech list, including before that person signs in. */
+export function syncAllowedTechs(data: StoreData): boolean {
+  let changed = false
+  for (const entry of data.googleAllowlist ?? []) {
+    if (!entry.active || entry.role !== 'technician') continue
+    const beforeId = entry.techId
+    const present = Boolean(entry.techId && data.techs.some((tech) => tech.id === entry.techId && tech.active))
+    ensureTech(data, {
+      email: entry.email,
+      role: 'technician',
+      techId: entry.techId,
+      name: entry.name,
+      commissionRate: entry.commissionRate,
+      homeAddress: entry.homeAddress,
+      active: true,
+    })
+    if (!present || entry.techId !== beforeId) changed = true
+  }
+  return changed
+}
+
+export function allowedTechsMissing(data: StoreData): boolean {
+  return (data.googleAllowlist ?? []).some((entry) => {
+    if (!entry.active || entry.role !== 'technician') return false
+    if (!entry.techId) return true
+    const tech = data.techs.find((row) => row.id === entry.techId)
+    return !tech || !tech.active
+  })
 }

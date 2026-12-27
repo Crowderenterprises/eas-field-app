@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { payModeLabel } from '../shared/payRules.ts'
 import type { CatalogItem, PayMode, PayRuleChange, Tech, ZipMove } from '../shared/types.ts'
 import { api, patch, post } from './api.ts'
+import { useData } from './data.tsx'
 import { useSession } from './session.tsx'
 import { DecimalInput } from './numberField.tsx'
 import { usePage } from './ui.tsx'
@@ -154,6 +155,7 @@ function ZipRotation({ techs, moves, onSaved, onError }: { techs: Tech[]; moves:
 }
 
 export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () => void }) {
+  const { reload } = useData()
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('technician')
   const [name, setName] = useState('')
@@ -193,7 +195,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
         setNote(saved.note ?? '')
         setJson(saved.allowedUsersJson ?? '')
         onSaved?.()
-        return load()
+        return reload().then(() => load())
       }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not add that Google account.'))
     }}>
       <h2>Allowed users</h2>
@@ -206,7 +208,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
               void post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist/remove', { email: row.email }).then((saved) => {
                 setNote(saved.note ?? '')
                 setJson(saved.allowedUsersJson ?? '')
-                return load()
+                return reload().then(() => load())
               }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not remove that Google account.'))
             }}>Remove</button>
           )}

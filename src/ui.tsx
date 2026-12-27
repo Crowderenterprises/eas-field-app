@@ -9,6 +9,7 @@ import { signInRequiredMessage } from '../shared/signIn.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
 import { useData } from './data.tsx'
 import { useSession, type Session } from './session.tsx'
+import { signOut } from './signOut.ts'
 import { ThemeSwitch } from './theme.tsx'
 
 const PageCtx = createContext<{
@@ -103,7 +104,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
           {page?.back ? <BackButton /> : <Logo small />}
           <h1>{page?.title ?? 'Express Air'}</h1>
           <ThemeSwitch />
-          <WhoButton />
+          <AccountBar />
         </header>
         <Ribbon />
         <div className="page-body">{children}</div>
@@ -162,7 +163,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
       <div className="office-main">
         <div className="office-top">
           <ThemeSwitch />
-          <WhoButton />
+          <AccountBar />
         </div>
         <Ribbon />
         {children}
@@ -217,6 +218,43 @@ function useSheetLock(open: boolean) {
       window.scrollTo(0, y)
     }
   }, [open])
+}
+
+function roleLabel(role: string | undefined) {
+  if (role === 'technician') return 'Technician'
+  if (role === 'dispatcher') return 'Dispatcher'
+  if (role === 'office') return 'Office'
+  return 'Owner'
+}
+
+export function SignOutButton({ className = 'btn secondary inline' }: { className?: string }) {
+  return (
+    <button className={className} type="button" data-testid="sign-out" onClick={() => void signOut()}>
+      Sign out
+    </button>
+  )
+}
+
+export function SignOutCard() {
+  const { session } = useSession()
+  return (
+    <section className="card stack" data-testid="sign-out-row">
+      <h2>Sign out</h2>
+      <p className="muted">{session?.name} · {roleLabel(session?.role)}</p>
+      <SignOutButton className="btn" />
+    </section>
+  )
+}
+
+function AccountBar() {
+  const { session } = useSession()
+  return (
+    <div className="account-bar">
+      <span className="account-who" data-testid="signed-in-as">{session?.name} · {roleLabel(session?.role)}</span>
+      <SignOutButton />
+      {!session?.token && <WhoButton />}
+    </div>
+  )
 }
 
 export function WhoButton() {

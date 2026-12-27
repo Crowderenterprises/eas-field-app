@@ -83,7 +83,7 @@ import { readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
 import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './googleAuth.ts'
 import { readGoogleSession, signGoogleSession } from './googleSession.ts'
-import { ALLOWED_USERS_VALUE_NAME, NOT_SET_UP, allowedUsersJson, applyAllowedUsers, highLevelUsersReady, ownerGoogleEmails, parseAllowedUsers, readHighLevelAllowedUsers, writeHighLevelAllowedUsers } from './allowedUsers.ts'
+import { ALLOWED_USERS_VALUE_NAME, NOT_SET_UP, allowedTechsMissing, allowedUsersJson, applyAllowedUsers, highLevelUsersReady, ownerGoogleEmails, parseAllowedUsers, readHighLevelAllowedUsers, syncAllowedTechs, writeHighLevelAllowedUsers } from './allowedUsers.ts'
 import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
 import { loadHighLevelConfig } from './highlevelConfig.ts'
 import { parsePriceCsv } from './priceBook.ts'
@@ -932,6 +932,7 @@ export class Store {
   private importing = false
   private allowedUsersReady = false
   private allowedUsersNote = ''
+  private revokedSessions = new Set<string>()
   private backend: 'file' | 'postgres' | 'memory'
   private db: Db | null
 
@@ -1071,7 +1072,8 @@ export class Store {
     return task
   }
 
-  bootstrap(demoRole?: string | null) {
+  async bootstrap(demoRole?: string | null) {
+    await this.ensureAllowedUsers()
     return this.read((data) => {
       const viewer = currentViewer()
       const source = viewer ? scopeStore(data, viewer) : data
@@ -3847,7 +3849,14 @@ export class Store {
   }
 
   async ensureAllowedUsers(fetchImpl: typeof fetch = globalThis.fetch) {
-    if (this.allowedUsersReady) return
+    if (this.allowedUsersReady) {
+      if (await this.read((data) => allowedTechsMissing(data))) {
+        await this.update((data) => {
+          syncAllowedTechs(data)
+        })
+      }
+      return
+    }
     this.allowedUsersReady = true
     let users = [] as ReturnType<typeof parseAllowedUsers>
     try {
@@ -3872,21 +3881,28 @@ export class Store {
         ? 'Sample data is on, so the user list stays in this app until HighLevel is connected with sample data off. Copy ALLOWED_USERS into Render if the list must survive a restart.'
         : 'HighLevel is not connected. Copy the ALLOWED_USERS JSON into Render so the list survives a restart.'
     }
-    if (users.length === 0 && ownerGoogleEmails().length === 0 && !dispatcherGoogleEmail()) return
-    await this.update((data) => {
-      applyAllowedUsers(data, users, OWNER_TECH_ID)
-      const dispatcherEmail = dispatcherGoogleEmail()
-      if (dispatcherEmail && !data.googleAllowlist.some((entry) => entry.email === dispatcherEmail)) {
-        data.googleAllowlist.push({
-          id: uid('gacc'),
-          email: dispatcherEmail,
-          role: 'dispatcher',
-          techId: null,
-          name: 'Naomi',
-          active: true,
-        })
-      }
-    })
+    if (users.length > 0 || ownerGoogleEmails().length > 0 || dispatcherGoogleEmail()) {
+      await this.update((data) => {
+        applyAllowedUsers(data, users, OWNER_TECH_ID)
+        const dispatcherEmail = dispatcherGoogleEmail()
+        if (dispatcherEmail && !data.googleAllowlist.some((entry) => entry.email === dispatcherEmail)) {
+          data.googleAllowlist.push({
+            id: uid('gacc'),
+            email: dispatcherEmail,
+            role: 'dispatcher',
+            techId: null,
+            name: 'Naomi',
+            active: true,
+          })
+        }
+        syncAllowedTechs(data)
+      })
+    }
+    if (await this.read((data) => allowedTechsMissing(data))) {
+      await this.update((data) => {
+        syncAllowedTechs(data)
+      })
+    }
   }
 
   private async persistAllowedUsers(fetchImpl: typeof fetch = globalThis.fetch) {
@@ -3902,9 +3918,15 @@ export class Store {
     return { durable: 'env' as const, note: this.allowedUsersNote, allowedUsersJson: allowedUsersJson(entries) }
   }
 
+  revokeSession(token: string) {
+    if (!token) return
+    this.revokedSessions.add(hashToken(token))
+  }
+
   async viewerForToken(token: string) {
     await this.ensureAllowedUsers()
     if (!token) return null
+    if (this.revokedSessions.has(hashToken(token))) return null
     if (authPlan().mode === 'google') {
       const claims = readGoogleSession(token, process.env.SESSION_SECRET?.trim() ?? '')
       if (claims) {
@@ -4514,8 +4536,12 @@ export class Store {
       if (role === 'technician') {
         if (!techId) {
           if (!name) throw new HttpError(400, 'Enter the technician name.')
-          techId = `tech_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'new'}`
-          if (data.techs.some((tech) => tech.id === techId)) techId = `${techId}_${uid('t').slice(-4)}`
+          const prior = data.googleAllowlist.find((entry) => entry.email === email)
+          if (prior?.techId && data.techs.some((tech) => tech.id === prior.techId)) techId = prior.techId
+          else {
+            techId = `tech_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'new'}`
+            if (data.techs.some((tech) => tech.id === techId)) techId = `${techId}_${uid('t').slice(-4)}`
+          }
         }
         let tech = data.techs.find((entry) => entry.id === techId)
         if (!tech) {
@@ -4535,6 +4561,7 @@ export class Store {
           }
           data.techs.push(tech)
         } else {
+          tech.active = true
           if (name) tech.name = name
           tech.commissionRate = commissionPercent / 100
         }
@@ -4573,6 +4600,7 @@ export class Store {
         user.active = true
         if (name) user.name = name
       }
+      syncAllowedTechs(data)
       audit(data, 'user_change', `Google account ${email} allowed as ${role}.`)
       return { email, role, techId }
     })

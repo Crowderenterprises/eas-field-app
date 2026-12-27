@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { sessionUsable } from '../shared/signIn.ts'
+import { clearAuthState } from './signOut.ts'
 import type { Role } from '../shared/types.ts'
 
 export type Session = {
@@ -40,6 +41,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (cancelled) return
       const mode = body.mode || 'demo'
       setAuthMode(mode)
+      const params = new URLSearchParams(window.location.search)
+      if (params.get('signedout') === '1') {
+        clearAuthState()
+        params.delete('signedout')
+        const query = params.toString()
+        window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`)
+      }
       const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''))
       const token = hash.get('token')
       const role = hash.get('role')

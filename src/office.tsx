@@ -14,7 +14,7 @@ import { CustomerSearch } from './customers.tsx'
 import { DecimalInput } from './numberField.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { api } from './api.ts'
-import { ActionError, PayChip, Sheet, StatusChip, usePage } from './ui.tsx'
+import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
 import { GoogleAllow } from './admin.tsx'
 import { jobIsSigned } from './showUp.tsx'
 
@@ -160,6 +160,7 @@ export function Dispatch() {
           )
         })}
       </div>
+      {dispatcher && <SignOutCard />}
     </div>
   )
 }
@@ -927,6 +928,7 @@ export function SettingsPage() {
         <Link to="/office/admin">Admin</Link>
         <Link to="/office/jobs/new">New job</Link>
       </nav>
+      <SignOutCard />
     </div>
   )
 }

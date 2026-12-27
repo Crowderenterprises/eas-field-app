@@ -15,7 +15,7 @@ import { takeTapTestReturn } from './tapTestReturn.ts'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { DecimalInput } from './numberField.tsx'
-import { ActionError, ContactLine, Logo, PayChip, Sheet, usePage } from './ui.tsx'
+import { ActionError, ContactLine, Logo, PayChip, Sheet, SignOutCard, usePage } from './ui.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 
@@ -318,6 +318,7 @@ export function MorePage() {
       <Link className="card" to="/money">My money</Link>
       <Link className="card" to="/prices">Price list</Link>
       {session?.role !== 'technician' && <Link className="card" to="/office">Open the office board</Link>}
+      <SignOutCard />
       <ContactLine />
     </div>
   )

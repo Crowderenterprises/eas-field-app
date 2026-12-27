@@ -8,6 +8,7 @@ import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
+import { signedOutPath } from '../shared/signIn.ts'
 import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
 import { stripHomeKeys } from '../shared/homePrivacy.ts'
 import { dispatcherMayCall, stripMoney } from './dispatchScope.ts'
@@ -60,6 +61,28 @@ function cookieValue(req: Request, name: string) {
   return ''
 }
 
+function cookieSecure(req: Request) {
+  const forwarded = req.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  return req.secure || forwarded === 'https'
+}
+
+function sessionCookie(req: Request, token: string) {
+  return `eas_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=43200${cookieSecure(req) ? '; Secure' : ''}`
+}
+
+function clearedAuthCookies(req: Request) {
+  const tail = `HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecure(req) ? '; Secure' : ''}`
+  return [`eas_session=; ${tail}`, `eas_google_state=; ${tail}`]
+}
+
+function requestToken(req: Request) {
+  return bearerToken(req) || cookieValue(req, 'eas_session')
+}
+
+function logoutTarget() {
+  return `${signedOutPath(authPlan().mode)}?signedout=1`
+}
+
 function demoViewer(req: Request): Viewer | null {
   const role = req.get('x-demo-role')
   if (role === 'owner' || role === 'office') return { role, techId: null, name: role === 'owner' ? 'Owner' : 'Office' }
@@ -83,8 +106,8 @@ function isOpenApi(req: Request) {
   if (req.path.startsWith('/api/pay/')) return true
   if (req.path.startsWith('/api/change-orders/')) return true
   if (req.method === 'POST' && req.path === '/api/stripe/webhook') return true
-  if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/integrations')) return true
-  if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
+  if (req.method === 'GET' && (req.path === '/api/health' || req.path === '/api/readiness' || req.path === '/api/auth' || req.path === '/api/auth/logout' || req.path === '/api/integrations')) return true
+  if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login' || req.path === '/api/auth/logout')) return true
   if (req.method === 'GET' && (req.path === '/api/auth/google/start' || req.path === '/api/auth/google/callback')) return true
   if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
   if (req.method === 'POST' && req.path === '/api/estimates/signed') return true
@@ -134,7 +157,7 @@ export function createApp(dataFile: string, existing?: Store) {
       runAs(demoViewer(req), () => next())
       return
     }
-    const token = bearerToken(req)
+    const token = requestToken(req)
     if (plan.mode === 'local' || plan.mode === 'google') {
       if (plan.mode === 'google' && !plan.ready) {
         next(new AccessError(503, `Sign-in is not ready. Still needed: ${plan.missing.join(', ')}.`))
@@ -222,6 +245,18 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json({ viewer: await verifyAccessToken(token), storesPasswords: false })
   }))
 
+  app.post('/api/auth/logout', asyncRoute(async (req, res) => {
+    store.revokeSession(requestToken(req))
+    res.setHeader('set-cookie', clearedAuthCookies(req))
+    res.json({ ok: true, redirect: logoutTarget() })
+  }))
+
+  app.get('/api/auth/logout', asyncRoute(async (req, res) => {
+    store.revokeSession(requestToken(req))
+    res.setHeader('set-cookie', clearedAuthCookies(req))
+    res.redirect(logoutTarget())
+  }))
+
   app.post('/api/auth/login', asyncRoute(async (req, res) => {
     const username = String(req.body?.username ?? '')
     const password = String(req.body?.password ?? '')
@@ -233,6 +268,7 @@ export function createApp(dataFile: string, existing?: Store) {
     try {
       const result = await store.login(username, password)
       clearLoginFailures(key)
+      res.setHeader('set-cookie', sessionCookie(req, result.token))
       res.json(result)
     } catch (error) {
       if (error instanceof AccessError && error.status === 401) noteLoginFailure(key)
@@ -295,6 +331,10 @@ export function createApp(dataFile: string, existing?: Store) {
     try {
       const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
       const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' || result.viewer.techId ? '/today' : result.viewer.role === 'dispatcher' ? '/office/dispatch' : '/office'
+      res.setHeader('set-cookie', [
+        sessionCookie(req, result.token),
+        `eas_google_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecure(req) ? '; Secure' : ''}`,
+      ])
       res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
     } catch (error) {
       if (error instanceof AccessError && error.status === 403) {
