@@ -1,13 +1,13 @@
-import { AFFIRM_MINIMUM, KLARNA_MINIMUM } from './payTip.ts'
+import { AFFIRM_MAXIMUM, AFFIRM_MINIMUM, KLARNA_MAXIMUM, KLARNA_MINIMUM } from './payTip.ts'
 
 export const STRIPE_PAYMENT_METHOD_ORDER = ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay'] as const
 
-/** Hosted Checkout allowlist. Link is omitted so Stripe cannot offer it. Klarna and Affirm drop out below their minimums. */
+/** Hosted Checkout allowlist by US amount eligibility. Klarna and Affirm drop out outside their US min/max limits. */
 export function checkoutPaymentMethodTypes(amountCents: number): string[] {
   const dollars = amountCents / 100
   const types = ['card']
-  if (dollars + 0.001 >= KLARNA_MINIMUM) types.push('klarna')
-  if (dollars + 0.001 >= AFFIRM_MINIMUM) types.push('affirm')
+  if (dollars + 0.001 >= KLARNA_MINIMUM && dollars - 0.001 <= KLARNA_MAXIMUM) types.push('klarna')
+  if (dollars + 0.001 >= AFFIRM_MINIMUM && dollars - 0.001 <= AFFIRM_MAXIMUM) types.push('affirm')
   types.push('amazon_pay')
   return types
 }
