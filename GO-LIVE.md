@@ -90,7 +90,7 @@ These Render environment variables turn Google sign-in on. Do not put the secret
 1. `AUTH_MODE=google` — the switch. Leave it unset to keep the sample identity picker, even if the Google client id and secret are already saved.
 2. `GOOGLE_CLIENT_ID` — the client id from the Google screen below.
 3. `GOOGLE_CLIENT_SECRET` — the client secret from that same screen.
-4. `SESSION_SECRET` — a private random string, at least 16 characters. The app uses it to sign the session. A restart signs everyone out, and they sign in with Google again.
+4. `SESSION_SECRET` — a private random string, at least 16 characters. The app uses it to sign the session. The signed session survives a restart when `SESSION_SECRET` is unchanged. Each request is checked against the current allow list.
 5. `OWNER_GOOGLE_EMAILS` — the owner’s Google email, or several separated by commas. These emails always sign in as owner. The owner cannot remove them in Settings, so he cannot lock himself out.
 6. `GOOGLE_ALLOWED_EMAILS` — optional bootstrap. A comma-separated list of Google emails. An email on this list still needs a role from Settings, `ALLOWED_USERS`, or the HighLevel user list before it can sign in. Owner emails do not need to be repeated here.
 7. `ALLOWED_USERS` — optional JSON fallback for the allowed-user list. Used when HighLevel has not saved the list yet. Example: `[{"email":"tech@example.com","role":"technician","name":"Pat Lee","commissionRate":0.3,"active":true}]`.

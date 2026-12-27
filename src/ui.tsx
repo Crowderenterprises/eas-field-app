@@ -5,6 +5,7 @@ import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
 import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
 import { payoutWeekdayLabel } from '../shared/payout.ts'
+import { signInRequiredMessage } from '../shared/signIn.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
 import { useData } from './data.tsx'
 import { useSession, type Session } from './session.tsx'
@@ -389,13 +390,16 @@ export function ActionError({ message, testId }: { message: string | null | unde
 }
 
 export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  const signIn = signInRequiredMessage(message)
   return (
     <div className="welcome">
       <div className="welcome-inner">
         <Logo />
-        <h1>The demo didn’t load</h1>
+        <h1>{signIn ? 'Sign in is required' : 'The demo didn’t load'}</h1>
         <p className="error">{message}</p>
-        <button className="btn" type="button" onClick={onRetry}>Try again</button>
+        {signIn
+          ? <a className="btn" href="/google-sign-in" data-testid="sign-in-google">Sign in with Google</a>
+          : <button className="btn" type="button" onClick={onRetry}>Try again</button>}
       </div>
     </div>
   )

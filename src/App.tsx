@@ -12,28 +12,29 @@ import { rememberTapTestReturn, TapTestPage } from './tapTest.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
 import { CustomersPage } from './customers.tsx'
 import { useSession } from './session.tsx'
+import { signedOutPath, sessionUsable } from '../shared/signIn.ts'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
 
 function Home() {
-  const { ready, session } = useSession()
+  const { ready, session, authMode } = useSession()
   if (!ready) return <Loading />
-  if (!session) return <Navigate to="/welcome" replace />
-  return <Navigate to={session.role === 'technician' ? '/today' : session.role === 'dispatcher' ? '/office/dispatch' : '/office'} replace />
+  if (!sessionUsable(session, authMode)) return <Navigate to={signedOutPath(authMode)} replace />
+  return <Navigate to={session!.role === 'technician' ? '/today' : session!.role === 'dispatcher' ? '/office/dispatch' : '/office'} replace />
 }
 
 function RequireSession() {
-  const { ready, session } = useSession()
+  const { ready, session, authMode } = useSession()
   if (!ready) return <Loading />
-  if (!session) return <Navigate to="/welcome" replace />
+  if (!sessionUsable(session, authMode)) return <Navigate to={signedOutPath(authMode)} replace />
   return <Outlet />
 }
 
 function TapTestGate() {
-  const { ready, session } = useSession()
+  const { ready, session, authMode } = useSession()
   if (!ready) return <Loading />
-  if (!session) {
+  if (!sessionUsable(session, authMode)) {
     rememberTapTestReturn()
-    return <Navigate to="/welcome" replace />
+    return <Navigate to={signedOutPath(authMode)} replace />
   }
   return <TapTestPage />
 }

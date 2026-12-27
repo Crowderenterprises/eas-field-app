@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, money } from '../shared/format.ts'
 import { payOverTimeAvailable } from '../shared/billing.ts'
@@ -11,7 +11,7 @@ import type { CatalogItem } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
-import { takeTapTestReturn } from './tapTest.tsx'
+import { takeTapTestReturn } from './tapTestReturn.ts'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { DecimalInput } from './numberField.tsx'
@@ -598,6 +598,8 @@ export function Welcome() {
   useEffect(() => {
     api<{ mode: string }>('/api/auth').then((body) => setMode(body.mode)).catch(() => setMode('demo'))
   }, [])
+
+  if (mode === 'google') return <Navigate to="/google-sign-in" replace />
 
   async function signIn(event: FormEvent) {
     event.preventDefault()

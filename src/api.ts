@@ -1,9 +1,21 @@
+import { signedOutPath, signInReturnPath } from '../shared/signIn.ts'
+import { rememberTapTestReturn } from './tapTestReturn.ts'
+
 function savedSession() {
   try {
     const raw = localStorage.getItem('eas-demo-session-v1')
     return raw ? JSON.parse(raw) as { token?: string; role?: string; techId?: string } : null
   } catch {
     return null
+  }
+}
+
+async function authMode(): Promise<string> {
+  try {
+    const body = await fetch('/api/auth').then((res) => res.json() as Promise<{ mode?: string }>)
+    return body.mode || 'demo'
+  } catch {
+    return 'demo'
   }
 }
 
@@ -17,10 +29,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { ...init, headers })
   const text = await res.text()
   const body = text ? (JSON.parse(text) as { error?: string }) : {}
-  if (res.status === 401 && session?.token && !path.startsWith('/api/auth/login')) {
+  if (res.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth')) {
+    const hadSession = Boolean(savedSession())
     localStorage.removeItem('eas-demo-session-v1')
-    if (!window.location.pathname.startsWith('/welcome') && !window.location.pathname.startsWith('/google') && window.location.pathname !== '/account-not-setup') {
-      window.location.assign('/welcome')
+    const here = window.location.pathname
+    if (hadSession && !here.startsWith('/welcome') && !here.startsWith('/google') && here !== '/account-not-setup') {
+      if (signInReturnPath(here)) rememberTapTestReturn()
+      window.location.assign(signedOutPath(await authMode()))
     }
   }
   if (!res.ok) throw new Error(body.error || 'Something went wrong.')

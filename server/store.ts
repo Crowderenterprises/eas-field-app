@@ -82,6 +82,7 @@ import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDo
 import { readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
 import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './googleAuth.ts'
+import { readGoogleSession, signGoogleSession } from './googleSession.ts'
 import { ALLOWED_USERS_VALUE_NAME, NOT_SET_UP, allowedUsersJson, applyAllowedUsers, highLevelUsersReady, ownerGoogleEmails, parseAllowedUsers, readHighLevelAllowedUsers, writeHighLevelAllowedUsers } from './allowedUsers.ts'
 import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
 import { loadHighLevelConfig } from './highlevelConfig.ts'
@@ -816,6 +817,42 @@ function actorStamp() {
     recordedByName: viewer?.name?.trim() || (viewer ? 'Signed in' : 'Sample demo'),
     recordedByUserId: viewer?.userId ?? null,
   }
+}
+
+function viewerForGoogleEmail(data: StoreData, email: string, createUser = false) {
+  const owner = ownerGoogleEmails().includes(email)
+  const allowed = data.googleAllowlist.find((entry) => entry.email === email && entry.active)
+  if (!owner && !allowed) return null
+  const role = owner ? 'owner' as const : allowed!.role
+  const techId = owner
+    ? (data.techs.some((tech) => tech.id === OWNER_TECH_ID) ? OWNER_TECH_ID : (allowed?.techId ?? null))
+    : (allowed?.techId ?? null)
+  const name = (data.users.find((entry) => entry.username === email)?.name || allowed?.name || (owner ? 'Mr. Crowder' : email)).trim()
+  let user = data.users.find((entry) => entry.username === email)
+  if (!user && createUser) {
+    user = {
+      id: uid('user'),
+      username: email,
+      name,
+      role,
+      techId,
+      passwordHash: '',
+      passwordSalt: '',
+      active: true,
+      nameConfirmed: role !== 'technician' || name.split(/\s+/).length >= 2,
+    }
+    data.users.push(user)
+  }
+  if (!user) return null
+  if (createUser) {
+    user.active = true
+    user.role = role
+    user.techId = techId
+    if (!user.name) user.name = name
+  } else if (!user.active) {
+    return null
+  }
+  return { role, techId: user.techId ?? techId, name: user.name || name, userId: user.id }
 }
 
 function assignZips(data: StoreData, techId: string, zips: string[]) {
@@ -3867,8 +3904,16 @@ export class Store {
 
   async viewerForToken(token: string) {
     await this.ensureAllowedUsers()
+    if (!token) return null
+    if (authPlan().mode === 'google') {
+      const claims = readGoogleSession(token, process.env.SESSION_SECRET?.trim() ?? '')
+      if (claims) {
+        const current = await this.read((data) => viewerForGoogleEmail(data, claims.email))
+        if (current) return current
+        return this.update((data) => viewerForGoogleEmail(data, claims.email, true))
+      }
+    }
     return this.read((data) => {
-      if (!token) return null
       const tokenHash = hashToken(token)
       const session = data.sessions.find((entry) => entry.tokenHash === tokenHash && entry.expiresAt > new Date().toISOString())
       const user = session ? data.users.find((entry) => entry.id === session.userId && entry.active) : undefined
@@ -3876,13 +3921,7 @@ export class Store {
       if (authPlan().mode !== 'google') {
         return { role: user.role, techId: user.techId, name: user.name, userId: user.id }
       }
-      const email = user.username.trim().toLowerCase()
-      if (ownerGoogleEmails().includes(email)) {
-        return { role: 'owner' as const, techId: user.techId, name: user.name, userId: user.id }
-      }
-      const allowed = data.googleAllowlist.find((entry) => entry.email === email && entry.active)
-      if (!allowed) return null
-      return { role: allowed.role, techId: allowed.techId, name: user.name || allowed.name, userId: user.id }
+      return viewerForGoogleEmail(data, user.username.trim().toLowerCase())
     })
   }
 
@@ -4618,14 +4657,8 @@ export class Store {
         user.active = true
       }
       const needsName = user.role === 'technician' && user.nameConfirmed !== true
-      const { token, tokenHash } = newSessionToken()
-      data.sessions.push({
-        id: uid('sess'),
-        userId: user.id,
-        tokenHash,
-        createdAt: new Date().toISOString(),
-        expiresAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
-      })
+      const secret = process.env.SESSION_SECRET?.trim() ?? ''
+      const token = signGoogleSession(profile.email, user.role, secret)
       return {
         token,
         needsName,

@@ -2,20 +2,25 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api, post } from './api.ts'
 import { useSession } from './session.tsx'
-import { takeTapTestReturn } from './tapTest.tsx'
+import { takeTapTestReturn } from './tapTestReturn.ts'
 import { Logo, usePage } from './ui.tsx'
 
 export function GoogleSignInPage() {
   usePage('Google sign-in')
-  const [mode, setMode] = useState('demo')
+  const [mode, setMode] = useState('')
   const [missing, setMissing] = useState<string[]>([])
+  const [loaded, setLoaded] = useState(false)
   useEffect(() => {
     api<{ mode: string; missing: string[] }>('/api/auth').then((body) => {
       setMode(body.mode)
       setMissing(body.missing ?? [])
-    }).catch(() => setMode('demo'))
+      setLoaded(true)
+    }).catch(() => {
+      setMode('demo')
+      setLoaded(true)
+    })
   }, [])
-  const ready = mode === 'google' && missing.length === 0
+  const ready = loaded && mode === 'google' && missing.length === 0
   return (
     <div className="welcome">
       <div className="welcome-inner">
@@ -25,9 +30,10 @@ export function GoogleSignInPage() {
         <button className="btn" type="button" disabled={!ready} onClick={() => { window.location.href = '/api/auth/google/start' }}>
           Continue with Google
         </button>
-        {!ready && <p>Google sign-in is off. The sample demo still uses the identity switch.</p>}
-        {ready && missing.length > 0 && <p>Google sign-in still needs {missing.join(', ')}.</p>}
-        {mode !== 'google' && <a className="btn secondary" href="/welcome">Back to the sample demo</a>}
+        {!loaded && <p className="muted">Checking Google sign-in…</p>}
+        {loaded && !ready && mode !== 'google' && <p>Google sign-in is off. The sample demo still uses the identity switch.</p>}
+        {loaded && mode === 'google' && missing.length > 0 && <p>Google sign-in still needs {missing.join(', ')}.</p>}
+        {loaded && mode !== 'google' && <a className="btn secondary" href="/welcome">Back to the sample demo</a>}
       </div>
     </div>
   )
