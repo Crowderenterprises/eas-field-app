@@ -20,7 +20,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   const [note, setNote] = useState('')
   const customer = data.customers.find((item) => item.id === job.customerId)
   const address = customer ? formatAddress(customer) : ''
-  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent)
+  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer)
   const summary = jobMoney(data, job)
   const signed = jobIsSigned(data, job)
   const chip = showUpChip({ status: job.status, signed, paid: summary.state === 'paid' })
@@ -81,7 +81,11 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
       {(job.status === 'scheduled' || job.status === 'on_my_way') && (
         <>
           <a className="btn tap-launch secondary" href={maps.primary} data-testid={`directions-${job.id}`}>Directions</a>
-          {maps.apple && <a className="show-alt" href={maps.google} target="_blank" rel="noreferrer">Google Maps</a>}
+          <div className="dir-grid" data-testid={`directions-apps-${job.id}`}>
+            <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
+            <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
+            <a href={maps.waze} target="_blank" rel="noreferrer" data-testid={`waze-${job.id}`}>Waze</a>
+          </div>
         </>
       )}
 

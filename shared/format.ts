@@ -134,12 +134,15 @@ export function formatAddress(c: Pick<Customer, 'line1' | 'city' | 'state' | 'zi
   return `${c.line1}, ${c.city}, ${c.state} ${c.zip}`
 }
 
-export function directionLinks(address: string): { google: string; apple: string; waze: string } {
+export function directionLinks(address: string, point?: { lat?: number | null; lng?: number | null }): { google: string; apple: string; waze: string } {
   const q = encodeURIComponent(address)
+  const lat = point?.lat
+  const lng = point?.lng
+  const known = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0)
   return {
     google: `https://www.google.com/maps/dir/?api=1&destination=${q}`,
     apple: `https://maps.apple.com/?daddr=${q}`,
-    waze: `https://waze.com/ul?q=${q}&navigate=yes`,
+    waze: known ? `https://waze.com/ul?ll=${lat},${lng}&navigate=yes` : `https://waze.com/ul?q=${q}&navigate=yes`,
   }
 }
 

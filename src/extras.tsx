@@ -62,7 +62,7 @@ export function RoutePage() {
           {stops.map((job, index) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
             if (!customer) return null
-            const links = directionLinks(formatAddress(customer))
+            const links = directionLinks(formatAddress(customer), customer)
             return (
               <article key={job.id} className={selectedId === job.id ? 'card stack route-hit' : 'card stack'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
                 <div className="between">

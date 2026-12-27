@@ -167,7 +167,7 @@ export function JobDetail() {
   if (!job || !summary) return <div className="pad"><h1>That job isn’t in the sample data.</h1></div>
   const customer = data.customers.find((item) => item.id === job.customerId)
   const address = customer ? formatAddress(customer) : ''
-  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent)
+  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer)
   const dnd = isDnd(job)
   const photos = data.photos.filter((photo) => photo.jobId === job.id)
   const hasBefore = photos.some((photo) => photo.kind === 'before')
@@ -216,7 +216,11 @@ export function JobDetail() {
       {showDirections && (
         <>
           <a className="btn tap-launch secondary" href={maps.primary} data-testid="directions">Directions</a>
-          {maps.apple && <a className="show-alt" href={maps.google} target="_blank" rel="noreferrer">Google Maps</a>}
+          <div className="dir-grid" data-testid="directions-apps">
+            <a href={maps.google} target="_blank" rel="noreferrer" data-testid="directions-google">Google</a>
+            <a href={maps.apple} target="_blank" rel="noreferrer" data-testid="directions-apple">Apple</a>
+            <a href={maps.waze} target="_blank" rel="noreferrer" data-testid="directions-waze">Waze</a>
+          </div>
         </>
       )}
       {job.onMyWaySentAt && job.onMyWayTexted && (

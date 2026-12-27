@@ -1,3 +1,4 @@
+import { directionLinks } from './format.ts'
 import type { JobStatus } from './types.ts'
 
 const BLOCKED = 'enterprisescrowder'
@@ -33,14 +34,16 @@ export function onMyWayAlreadyHandled(sentAt: string | null | undefined, resend:
   return Boolean(sentAt) && !resend
 }
 
-export function navigateLinks(address: string, userAgent: string): { primary: string; google: string; apple: boolean } {
+export function navigateLinks(address: string, userAgent: string, point?: { lat?: number | null; lng?: number | null }): { primary: string; google: string; apple: string; waze: string; appleDevice: boolean } {
   const q = encodeURIComponent(address)
-  const google = `https://www.google.com/maps/dir/?api=1&destination=${q}`
-  const apple = /iPhone|iPad|iPod/i.test(userAgent)
+  const links = directionLinks(address, point)
+  const appleDevice = /iPhone|iPad|iPod/i.test(userAgent)
   return {
-    primary: apple ? `maps://?daddr=${q}` : google,
-    google,
-    apple,
+    primary: appleDevice ? `maps://?daddr=${q}` : links.google,
+    google: links.google,
+    apple: links.apple,
+    waze: links.waze,
+    appleDevice,
   }
 }
 
