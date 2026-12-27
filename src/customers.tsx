@@ -4,6 +4,8 @@ import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { ActionError, Sheet, usePage } from './ui.tsx'
 
+const PAGE_SIZE = 50
+
 type TechDrive = {
   techId: string
   name: string
@@ -19,7 +21,6 @@ type SearchJob = {
   techId: string | null
   techName: string
   misterBrush: boolean
-  techDrives?: TechDrive[]
 }
 
 type SearchCustomer = {
@@ -31,32 +32,82 @@ type SearchCustomer = {
   jobs: SearchJob[]
 }
 
+type CustomerPage = {
+  results: SearchCustomer[]
+  count: number
+  offset: number
+  limit: number
+}
+
+function customerUrl(query: string, offset: number) {
+  const params = new URLSearchParams()
+  if (query) params.set('q', query)
+  params.set('offset', String(offset))
+  params.set('limit', String(PAGE_SIZE))
+  return `/api/office/customers?${params.toString()}`
+}
+
 export function CustomerSearch({ compact = false }: { compact?: boolean }) {
   const { data, reload } = useData()
   const save = useSave()
+  const listOnOpen = !compact
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<SearchCustomer[]>([])
+  const [count, setCount] = useState(0)
   const [openJob, setOpenJob] = useState('')
+  const [drives, setDrives] = useState<TechDrive[]>([])
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [searchError, setSearchError] = useState('')
+  const [loadingMore, setLoadingMore] = useState(false)
 
   useEffect(() => {
     const needle = query.trim()
-    if (!needle) {
+    if (!listOnOpen && !needle) {
       setResults([])
+      setCount(0)
       setSearchError('')
       return
     }
     const timer = window.setTimeout(() => {
-      void api<{ results: SearchCustomer[] }>(`/api/office/customers?q=${encodeURIComponent(needle)}`)
+      void api<CustomerPage>(customerUrl(needle, 0))
         .then((body) => {
           setResults(body.results)
+          setCount(body.count)
           setSearchError('')
         })
-        .catch((err: unknown) => setSearchError(err instanceof Error ? err.message : 'Could not search.'))
-    }, 120)
+        .catch((err: unknown) => setSearchError(err instanceof Error ? err.message : 'Could not load customers.'))
+    }, needle ? 120 : 0)
     return () => window.clearTimeout(timer)
-  }, [query])
+  }, [query, listOnOpen])
+
+  async function showMore() {
+    const needle = query.trim()
+    setLoadingMore(true)
+    try {
+      const body = await api<CustomerPage>(customerUrl(needle, results.length))
+      setResults((current) => {
+        const seen = new Set(current.map((customer) => customer.id))
+        return [...current, ...body.results.filter((customer) => !seen.has(customer.id))]
+      })
+      setCount(body.count)
+      setSearchError('')
+    } catch (err) {
+      setSearchError(err instanceof Error ? err.message : 'Could not load customers.')
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  async function openAssign(jobId: string) {
+    setOpenJob(jobId)
+    setDrives([])
+    try {
+      const body = await api<{ techs: TechDrive[] }>(`/api/office/assign-hints?jobId=${encodeURIComponent(jobId)}`)
+      setDrives(body.techs)
+    } catch {
+      setDrives([])
+    }
+  }
 
   async function assign(jobId: string, techId: string, customerName: string) {
     const tech = data.techs.find((entry) => entry.id === techId)
@@ -65,12 +116,15 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
     setNotes((current) => ({ ...current, [jobId]: `${customerName} is now with ${tech?.name.split(' ')[0] ?? 'Unassigned'}.` }))
     setOpenJob('')
     const needle = query.trim()
-    if (needle) {
-      const body = await api<{ results: SearchCustomer[] }>(`/api/office/customers?q=${encodeURIComponent(needle)}`)
+    if (listOnOpen || needle) {
+      const body = await api<CustomerPage>(customerUrl(needle, 0))
       setResults(body.results)
+      setCount(body.count)
     }
     await reload()
   }
+
+  const noun = count === 1 ? 'customer' : 'customers'
 
   return (
     <section className="stack" data-testid="customer-search">
@@ -87,7 +141,8 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
         />
       </label>
       {searchError && <ActionError message={searchError} />}
-      {query.trim() && results.length === 0 && !searchError && <p className="muted">No matching customers.</p>}
+      {listOnOpen && !searchError && <p className="muted" data-testid="customer-count">{count} {noun}, A to Z</p>}
+      {(listOnOpen || query.trim()) && results.length === 0 && !searchError && <p className="muted">No matching customers.</p>}
       {results.map((customer) => (
         <article key={customer.id} className="card stack" data-testid={`customer-result-${customer.id}`}>
           <strong>{customer.name}</strong>
@@ -105,7 +160,7 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
                 className="btn secondary"
                 type="button"
                 data-testid={`assign-open-${job.id}`}
-                onClick={() => setOpenJob(openJob === job.id ? '' : job.id)}
+                onClick={() => void openAssign(job.id)}
               >
                 {job.techId ? 'Reassign' : 'Assign'}
               </button>
@@ -114,7 +169,7 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
                   <div className="stack" data-testid={`assign-picker-${job.id}`}>
                     <button className="choice" type="button" onClick={() => void assign(job.id, '', customer.name)}>Unassigned</button>
                     {data.techs.filter((tech) => tech.active).map((tech) => {
-                      const drive = job.techDrives?.find((entry) => entry.techId === tech.id)
+                      const drive = drives.find((entry) => entry.techId === tech.id)
                       return (
                         <button
                           key={tech.id}
@@ -140,6 +195,11 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
           ))}
         </article>
       ))}
+      {results.length < count && (
+        <button className="btn secondary" type="button" data-testid="customer-show-more" disabled={loadingMore} onClick={() => void showMore()}>
+          {loadingMore ? 'Loading…' : `Show more (${results.length} of ${count})`}
+        </button>
+      )}
     </section>
   )
 }

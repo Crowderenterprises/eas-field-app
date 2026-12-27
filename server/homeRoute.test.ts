@@ -158,7 +158,10 @@ describe('tech home base routing', { concurrency: false }, () => {
       const search = await j(`${base}/api/office/customers?q=Jordan`, { headers: office })
       assert.equal(search.status, 200)
       assert.deepEqual(homeHits(search.body), [])
-      const drives = ((search.body.results as { jobs: { techDrives?: { hint: string; techId: string }[] }[] }[])[0]?.jobs[0]?.techDrives) ?? []
+      const hints = await j(`${base}/api/office/assign-hints?jobId=job_jordan`, { headers: office })
+      assert.equal(hints.status, 200)
+      assert.deepEqual(homeHits(hints.body), [])
+      const drives = (hints.body.techs as { hint: string; techId: string }[]) ?? []
       assert.equal(drives.some((row) => row.techId === 'tech_marcus' && row.hint.includes('min')), true)
 
       const invoiceJob = await j(`${base}/api/jobs/job_helen/document?kind=invoice`, { headers: owner })

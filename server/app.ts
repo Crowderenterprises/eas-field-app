@@ -444,7 +444,10 @@ export function createApp(dataFile: string, existing?: Store) {
   }))
 
   app.get('/api/office/customers', asyncRoute(async (req, res) => {
-    res.json(await store.searchCustomers(String(req.query.q ?? '')))
+    res.json(await store.searchCustomers(String(req.query.q ?? ''), {
+      offset: Number(req.query.offset ?? 0),
+      limit: Number(req.query.limit ?? 50),
+    }))
   }))
 
   app.get('/api/office/assign-hints', asyncRoute(async (req, res) => {

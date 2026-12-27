@@ -224,6 +224,41 @@ export function cashLedger(data: StoreData, techId: string, earned: number, week
   return { cashCollected, cashTips, cardTips, handedIn, cashHeld, net }
 }
 
+/** Display figures taken from the existing weekly statement. Net stays commission + card tips − cash held. */
+export function payoutBreakdown(data: StoreData, techId: string, week?: PayWeek) {
+  const statement = techStatement(data, techId, week)
+  if (!statement) return null
+  const expressJobIds = new Set(data.jobs.filter((job) => job.techId === techId && job.source !== 'mister_brush').map((job) => job.id))
+  const refunds = round2(data.payments
+    .filter((payment) => payment.status === 'succeeded' && expressJobIds.has(payment.jobId) && inPayWeek(payment, week))
+    .reduce((sum, payment) => sum + serviceRefund(payment), 0))
+  const jobs = new Set(statement.lines.map((line) => line.jobId)).size
+  const collected = round2(statement.lines.reduce((sum, line) => sum + line.amount, 0))
+  const partner = round2(statement.lines.reduce((sum, line) => sum + line.partner, 0))
+  const materials = round2(statement.lines.reduce((sum, line) => sum + line.materials, 0))
+  const rates = [...new Set(statement.lines.map((line) => line.rate))]
+  const netFromParts = round2(statement.earned + statement.cardTips - statement.cashHeld)
+  return {
+    jobs,
+    collected,
+    rate: statement.tech.commissionRate,
+    rates,
+    commission: statement.earned,
+    refunds,
+    cardTips: statement.cardTips,
+    cashTips: statement.cashTips,
+    cashHeld: statement.cashHeld,
+    partner,
+    materials,
+    net: statement.net,
+    netFromParts,
+  }
+}
+
+export function payoutGrandTotal(data: StoreData, week?: PayWeek) {
+  return round2(data.techs.filter((tech) => tech.active).reduce((sum, tech) => sum + (techStatement(data, tech.id, week)?.net ?? 0), 0))
+}
+
 export function settlementReport(data: StoreData, start: string, end: string) {
   const jobs = data.jobs
     .filter((job) => job.source === 'mister_brush' && job.date >= start && job.date <= end)

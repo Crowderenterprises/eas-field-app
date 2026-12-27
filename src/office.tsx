@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
-import { addDays, formatDay, formatTime, money, weekdayShort } from '../shared/format.ts'
+import { addDays, formatDay, formatTime, money, round2, weekdayShort } from '../shared/format.ts'
 import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
-import { dashboard, jobMoney, jobPrice, settlementReport, techStatement } from '../shared/selectors.ts'
+import { dashboard, jobMoney, jobPrice, payoutBreakdown, settlementReport, techStatement } from '../shared/selectors.ts'
 import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
@@ -386,6 +387,8 @@ function OfficeJobForm() {
         <label className="field">Start<input type="time" value={start} onChange={(event) => setStart(event.target.value)} /></label>
         <label className="field">End<input type="time" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
       </div>
+      <TechPickField jobId={job?.id ?? ''} techId={techId} onPick={(next) => { setTechTouched(true); setTechId(next) }} testId="office-tech" />
+      {!job && suggestedName && <p className="small muted">Suggested from ZIP {zip}: {suggestedName}. The office can pick someone else.</p>}
       <div className="chips">
         {[
           ['08:00', '10:00'],
@@ -396,8 +399,6 @@ function OfficeJobForm() {
           <button key={from} className="chip" type="button" onClick={() => { setStart(from); setEnd(to) }}>{formatTime(from)}</button>
         ))}
       </div>
-      <TechPickField jobId={job?.id ?? ''} techId={techId} onPick={(next) => { setTechTouched(true); setTechId(next) }} testId="office-tech" />
-      {!job && suggestedName && <p className="small muted">Suggested from ZIP {zip}: {suggestedName}. The office can pick someone else.</p>}
       <label className="field">Source
         <select value={source} onChange={(event) => setSource(event.target.value as JobSource)}>
           <option value="direct">Express Air</option>
@@ -466,42 +467,126 @@ function OfficeJobForm() {
 
 function TechPickField({ jobId, techId, onPick, testId }: { jobId: string; techId: string; onPick: (techId: string) => void; testId: string }) {
   const { data } = useData()
-  const [open, setOpen] = useState(false)
   const [drives, setDrives] = useState<{ techId: string; hint: string }[]>([])
-  const assigned = data.techs.find((tech) => tech.id === techId)
+  const [open, setOpen] = useState(false)
+  const [menu, setMenu] = useState({ left: 0, width: 0, top: 0, bottom: 0, maxHeight: 240, flip: false })
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const choices = data.techs.filter((tech) => tech.active || tech.id === techId)
+  useEffect(() => {
+    if (!jobId) {
+      setDrives([])
+      return
+    }
+    let cancelled = false
+    void api<{ techs: { techId: string; hint: string }[] }>(`/api/office/assign-hints?jobId=${encodeURIComponent(jobId)}`)
+      .then((body) => { if (!cancelled) setDrives(body.techs) })
+      .catch(() => { if (!cancelled) setDrives([]) })
+    return () => { cancelled = true }
+  }, [jobId])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    function place() {
+      const button = buttonRef.current
+      if (!button) return
+      const rect = button.getBoundingClientRect()
+      const nav = document.querySelector('.office-bottom')
+      const navBox = nav?.getBoundingClientRect()
+      const navVisible = Boolean(nav && navBox && getComputedStyle(nav).display !== 'none' && navBox.height > 0)
+      const floor = navVisible && navBox ? navBox.top : window.innerHeight
+      const gap = 8
+      const spaceBelow = floor - rect.bottom - gap
+      const spaceAbove = rect.top - gap
+      const flip = spaceBelow < 220 && spaceAbove > spaceBelow
+      const room = Math.max(120, flip ? spaceAbove : spaceBelow)
+      setMenu({
+        left: Math.max(8, rect.left),
+        width: Math.min(rect.width, window.innerWidth - 16),
+        top: rect.bottom + 4,
+        bottom: window.innerHeight - rect.top + 4,
+        maxHeight: Math.min(room, window.innerHeight - 16),
+        flip,
+      })
+    }
+    place()
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    function onPointer(event: MouseEvent) {
+      const target = event.target as Node
+      if (buttonRef.current?.contains(target) || listRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('mousedown', onPointer)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('mousedown', onPointer)
+    }
+  }, [open, choices.length])
+
+  const selected = choices.find((tech) => tech.id === techId)
+  const selectedHint = drives.find((entry) => entry.techId === techId)?.hint
+  function choose(next: string) {
+    onPick(next)
+    setOpen(false)
+  }
+
   return (
     <div className="field">
-      Technician
+      <span>Technician</span>
       <button
-        className="btn secondary"
+        ref={buttonRef}
+        className="tech-pick"
         type="button"
         data-testid={testId}
-        onClick={() => {
-          setOpen(true)
-          if (!jobId) return
-          void api<{ techs: { techId: string; hint: string }[] }>(`/api/office/assign-hints?jobId=${encodeURIComponent(jobId)}`)
-            .then((body) => setDrives(body.techs))
-            .catch(() => setDrives([]))
-        }}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
       >
-        {assigned?.name ?? 'Unassigned'}
+        {selected?.name ?? 'Unassigned'}
       </button>
-      {open && (
-        <Sheet title="Pick technician" onClose={() => setOpen(false)}>
-          <button className="choice" type="button" onClick={() => { onPick(''); setOpen(false) }}>Unassigned</button>
-          {data.techs.map((tech) => {
+      {selectedHint && <span className="small muted">{selectedHint} from home</span>}
+      {open && createPortal(
+        <div
+          ref={listRef}
+          className="tech-pick-menu"
+          role="listbox"
+          aria-label="Technician"
+          data-testid={`${testId}-list`}
+          style={{
+            left: menu.left,
+            width: menu.width,
+            maxHeight: menu.maxHeight,
+            top: menu.flip ? undefined : menu.top,
+            bottom: menu.flip ? menu.bottom : undefined,
+          }}
+        >
+          <button className="tech-pick-option" type="button" role="option" aria-selected={!techId} data-testid={`${testId}-option-none`} onClick={() => choose('')}>Unassigned</button>
+          {choices.map((tech) => {
             const drive = drives.find((entry) => entry.techId === tech.id)
             return (
-              <button key={tech.id} className="choice" type="button" onClick={() => { onPick(tech.id); setOpen(false) }}>
+              <button
+                key={tech.id}
+                className="tech-pick-option"
+                type="button"
+                role="option"
+                aria-selected={tech.id === techId}
+                data-testid={`${testId}-option-${tech.id}`}
+                onClick={() => choose(tech.id)}
+              >
                 <span className="dot" style={{ background: tech.color }} />
-                <span>
-                  <strong>{tech.name}</strong>
-                  {drive?.hint ? <span className="muted"> · {drive.hint} from home</span> : null}
-                </span>
+                <span>{tech.name}{drive?.hint ? ` · ${drive.hint} from home` : ''}</span>
               </button>
             )
           })}
-        </Sheet>
+        </div>,
+        document.body,
       )}
     </div>
   )
@@ -717,29 +802,59 @@ export function SettlementPage() {
   const payoutDate = payoutDateForWeek(weekEnd, weekday)
   const report = settlementReport(data, start, weekEnd)
   const payoutLabel = payoutWeekdayLabel(weekday)
+  const week = { start, end: weekEnd, payoutDate }
+  const activeTechs = data.techs.filter((tech) => tech.active)
+  const grandTotal = round2(activeTechs.reduce((sum, tech) => sum + (payoutBreakdown(data, tech.id, week)?.net ?? 0), 0))
   usePage(`${payoutLabel} payout`)
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>{payoutLabel} payout</h1>
       <p className="muted" data-testid="payout-date">Pay week Monday {formatDay(start, false)} – Sunday {formatDay(weekEnd, false)}. Paid out {payoutLabel}, {formatDay(payoutDate, false)}.</p>
       <p className="muted">This payout is each technician’s net for that week: commission + card, tap, and Zelle tips − cash held. Mister Brush is settled separately on Sunday.</p>
+      <section className="card" data-testid="payout-grand">
+        <div className="between">
+          <strong>All technicians</strong>
+          <strong className="money payout-net" data-testid="payout-grand-total">{money(grandTotal)}</strong>
+        </div>
+        <p className="small muted">Grand total of every technician’s net payout for this week.</p>
+      </section>
       <details className="card" data-testid="how-calculated">
         <summary>How this is calculated</summary>
         <p className="small">Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds stay out of that base, and a refunded service amount reduces it. Each technician’s rate is set by the office. The current default is 30%. Commission is rounded to the cent once per job.</p>
         <p className="small">Net = commission + tips on card, tap, and Zelle − cash held. Cash tips stay with the technician, so they are shown and neither added nor subtracted. Positive means the business owes the technician. Negative means the technician owes the business.</p>
         <p className="small">Mister Brush jobs keep the existing office split, separate from tech commission. That commission math is unchanged.</p>
       </details>
-      {data.techs.filter((tech) => tech.active).map((tech) => {
-        const statement = techStatement(data, tech.id, { start, end: weekEnd, payoutDate })
-        if (!statement) return null
+      {activeTechs.map((tech) => {
+        const statement = techStatement(data, tech.id, week)
+        const breakdown = payoutBreakdown(data, tech.id, week)
+        if (!statement || !breakdown) return null
         const amount = handoff[tech.id] ?? statement.cashHeld
+        const rateLabel = breakdown.rates.length === 1
+          ? `${Math.round(breakdown.rates[0] * 100)}%`
+          : breakdown.rates.length > 1
+            ? breakdown.rates.map((rate) => `${Math.round(rate * 100)}%`).join(', ')
+            : `${Math.round(tech.commissionRate * 100)}%`
         return (
           <section key={tech.id} className="card stack" data-testid={`settlement-${tech.id}`}>
-            <div className="between"><strong>{tech.name}</strong><span className="money" data-testid={`net-${tech.id}`}>{money(statement.net)}</span></div>
-            <div className="between"><span>Commission {Math.round(tech.commissionRate * 100)}%</span><span className="money">{money(statement.earned)}</span></div>
-            <div className="between"><span>Tips on card, tap, and Zelle</span><span className="money">{money(statement.cardTips)}</span></div>
-            <div className="between"><span>Cash tips</span><span className="money">{money(statement.cashTips)}</span></div>
-            <div className="between"><span>Cash held</span><span className="money">{money(statement.cashHeld)}</span></div>
+            <div className="between"><strong>{tech.name}</strong><span className="money">{money(statement.net)}</span></div>
+            <div className="between"><span>Jobs</span><span data-testid={`jobs-${tech.id}`}>{breakdown.jobs}</span></div>
+            <div className="between"><span>Collected services</span><span className="money" data-testid={`collected-${tech.id}`}>{money(breakdown.collected)}</span></div>
+            <p className="small muted">Service amount collected, excluding tips, card surcharge, and sales tax.</p>
+            <div className="between"><span>Commission {rateLabel}</span><span className="money" data-testid={`commission-${tech.id}`}>{money(breakdown.commission)}</span></div>
+            <div className="between"><span>Refunds adjustment</span><span className="money" data-testid={`refunds-${tech.id}`}>{money(breakdown.refunds)}</span></div>
+            <div className="between"><span>Card, tap, and Zelle tips (added)</span><span className="money" data-testid={`card-tips-${tech.id}`}>{money(breakdown.cardTips)}</span></div>
+            <div className="between"><span>Cash tips (shown, not added)</span><span className="money" data-testid={`cash-tips-${tech.id}`}>{money(breakdown.cashTips)}</span></div>
+            <div className="between"><span>Cash held (subtracted)</span><span className="money" data-testid={`cash-held-${tech.id}`}>{money(breakdown.cashHeld)}</span></div>
+            {(breakdown.partner > 0 || breakdown.materials > 0) && (
+              <>
+                {breakdown.partner > 0 && <div className="between"><span>Mister Brush partner share</span><span className="money" data-testid={`partner-${tech.id}`}>{money(breakdown.partner)}</span></div>}
+                {breakdown.materials > 0 && <div className="between"><span>Materials deduction</span><span className="money" data-testid={`materials-${tech.id}`}>{money(breakdown.materials)}</span></div>}
+              </>
+            )}
+            <div className="between payout-net-row">
+              <strong>Net payout</strong>
+              <strong className="money payout-net" data-testid={`net-${tech.id}`}>{money(breakdown.net)}</strong>
+            </div>
             <p className="small muted">{statement.net >= 0 ? 'The business owes this technician.' : 'This technician owes the business.'}</p>
             {statement.lines.map((line) => {
               const customer = data.customers.find((item) => item.id === line.customerId)

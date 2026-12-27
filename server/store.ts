@@ -1154,30 +1154,33 @@ export class Store {
     })
   }
 
-  async searchCustomers(query: string) {
+  async searchCustomers(query: string, page: { offset?: number; limit?: number } = {}) {
     dispatchOnly()
     const raw = query.trim().slice(0, 80)
     const needle = raw.toLowerCase()
     const digits = raw.replace(/\D/g, '')
-    const snapshot = await this.read((data) => {
-      if (!needle) return { results: [] as { id: string; name: string; phone: string; email: string; address: string; lat: number; lng: number; jobs: { id: string; date: string; start: string; status: string; code: string; techId: string | null; techName: string; misterBrush: boolean }[] }[], techs: [] as Tech[] }
-      const results = []
+    const limit = Math.min(100, Math.max(1, Number.isFinite(page.limit) ? Number(page.limit) : 50))
+    const offset = Math.max(0, Number.isFinite(page.offset) ? Number(page.offset) : 0)
+    return this.read((data) => {
+      const matched = []
       for (const customer of data.customers) {
         const jobs = data.jobs.filter((job) => job.customerId === customer.id)
-        const hay = [
-          customer.name,
-          customer.phone,
-          customer.email,
-          customer.line1,
-          customer.city,
-          customer.state,
-          customer.zip,
-          customer.neighborhood,
-          ...jobs.flatMap((job) => [job.id, tapReference(job.id), job.estimateRemoteNumber]),
-        ].join(' ').toLowerCase()
-        const phoneDigits = customer.phone.replace(/\D/g, '')
-        const matched = hay.includes(needle) || (digits.length >= 3 && phoneDigits.includes(digits))
-        if (!matched) continue
+        if (needle) {
+          const hay = [
+            customer.name,
+            customer.phone,
+            customer.email,
+            customer.line1,
+            customer.city,
+            customer.state,
+            customer.zip,
+            customer.neighborhood,
+            ...jobs.flatMap((job) => [job.id, tapReference(job.id), job.estimateRemoteNumber]),
+          ].join(' ').toLowerCase()
+          const phoneDigits = customer.phone.replace(/\D/g, '')
+          const hit = hay.includes(needle) || (digits.length >= 3 && phoneDigits.includes(digits))
+          if (!hit) continue
+        }
         const openJobs = jobs
           .filter((job) => job.status !== 'completed' || jobMoney(data, job).balance > 0)
           .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
@@ -1194,40 +1197,23 @@ export class Store {
               misterBrush: job.source === 'mister_brush',
             }
           })
-        results.push({
+        matched.push({
           id: customer.id,
           name: customer.name,
           phone: customer.phone,
           email: customer.email,
           address: formatAddress(customer),
-          lat: customer.lat,
-          lng: customer.lng,
           jobs: openJobs,
         })
-        if (results.length >= 20) break
       }
-      return { results, techs: data.techs.filter((tech) => tech.active) }
+      matched.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id))
+      return {
+        results: matched.slice(offset, offset + limit),
+        count: matched.length,
+        offset,
+        limit,
+      }
     })
-    if (!needle) return { results: [] }
-    const results = []
-    for (const customer of snapshot.results) {
-      const jobs = []
-      for (const job of customer.jobs) {
-        jobs.push({
-          ...job,
-          techDrives: await driveHints(snapshot.techs ?? [], { lat: customer.lat, lng: customer.lng }),
-        })
-      }
-      results.push({
-        id: customer.id,
-        name: customer.name,
-        phone: customer.phone,
-        email: customer.email,
-        address: customer.address,
-        jobs,
-      })
-    }
-    return { results }
   }
 
   async assignHints(jobId: string) {
