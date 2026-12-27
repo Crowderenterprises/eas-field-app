@@ -18,7 +18,7 @@ import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
 import { GrowTextarea } from './growText.tsx'
-import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
+import { customerMessageSkip, navigateLinks, notSentLine, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import { JobWeek } from './jobWeek.tsx'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
@@ -199,9 +199,22 @@ export function JobDetail() {
   const showPay = started && signed && hasAfter && summary.balance > 0 && summary.state !== 'pending' && !pendingOrder
 
   async function onMyWay(resend = false) {
-    const result = await save.run(() => save.post<{ texted: boolean }>(`/api/jobs/${job!.id}/on-my-way`, { resend }))
-    if (result && !result.texted) setTextNote('Not texted')
+    const result = await save.run(() => save.post<{ texted: boolean; emailed?: boolean; detail: string }>(`/api/jobs/${job!.id}/on-my-way`, { resend }))
+    if (result && !result.texted) setTextNote(result.detail)
   }
+  const canResendOnMyWay = Boolean(job.onMyWaySentAt) && job.status !== 'completed' && job.status !== 'cancelled'
+  const onMyWayLabel = job.onMyWayTexted || job.onMyWayEmailed ? 'Send again' : 'Send text'
+  const payLink = data.links.find((entry) => entry.jobId === job.id)
+  const payLinkSkip = customerMessageSkip({
+    sampleDataOn: data.sampleData,
+    customerTexts: data.customerTexts,
+    customerLinked: job.customerLinked,
+    phone: customer?.phone,
+    email: customer?.email,
+    dnd,
+    misterBrush: job.source === 'mister_brush',
+    need: 'phone-or-email',
+  })
 
   return (
     <div className="pad stack" data-testid="job-screen">
@@ -248,13 +261,18 @@ export function JobDetail() {
         </>
       )}
       {job.onMyWaySentAt && job.onMyWayTexted && (
-        <p data-testid="text-sent">
-          {textSentLabel(job.onMyWaySentAt)}
-          {' '}
-          <button className="btn ghost inline" type="button" data-testid="send-again" disabled={save.pending} onClick={() => void onMyWay(true)}>Send again</button>
-        </p>
+        <p data-testid="text-sent">{textSentLabel(job.onMyWaySentAt)}</p>
       )}
-      {(textNote || (job.onMyWaySentAt && !job.onMyWayTexted)) && <p data-testid="not-texted">Not texted</p>}
+      {job.onMyWaySentAt && job.onMyWayEmailed && <p data-testid="email-sent">Email sent</p>}
+      {(textNote || (job.onMyWaySentAt && !job.onMyWayTexted)) && (
+        <p data-testid="not-texted">{job.onMyWayTextSkip ? notSentLine('text', job.onMyWayTextSkip) : (textNote || 'Not texted')}</p>
+      )}
+      {job.onMyWaySentAt && !job.onMyWayEmailed && job.onMyWayEmailSkip && (
+        <p data-testid="not-emailed">{notSentLine('email', job.onMyWayEmailSkip)}</p>
+      )}
+      {canResendOnMyWay && (
+        <button className="btn secondary" type="button" data-testid="send-again" disabled={save.pending} onClick={() => void onMyWay(true)}>{onMyWayLabel}</button>
+      )}
 
       {started && !hasBefore && (
         <Link className="btn tap-launch" to={`/jobs/${job.id}/photos?kind=before`} data-testid="before-photos">Take before photos</Link>
@@ -329,9 +347,12 @@ export function JobDetail() {
               })
             }}
           >
-            Send payment link
+            {payLink && !payLink.sentVia ? 'Send again' : 'Send payment link'}
           </button>
-          {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
+          {(linkNote || (payLink && !payLink.sentVia)) && (
+            <p className="small" data-testid="pay-link-note">{linkNote || (payLinkSkip ? `Not texted. ${payLinkSkip}.` : 'Not texted')}</p>
+          )}
+          {dnd && <p className="small" data-testid="pay-link-skip">{job.source === 'mister_brush' ? 'Not texted. Mister Brush.' : 'Not texted. Do not disturb.'}</p>}
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/pay`} data-testid="show-zelle-qr">Zelle</Link>
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/zelle`} data-testid="zelle-pending-link">Customer sent Zelle</Link>
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/cash`} data-testid="job-cash">Cash</Link>
@@ -623,6 +644,7 @@ export function SendReviewButton({ jobId }: { jobId: string }) {
   const save = useSave()
   const [detail, setDetail] = useState('')
   const job = data.jobs.find((item) => item.id === jobId)
+  const customer = data.customers.find((item) => item.id === job?.customerId)
   const prior = data.reviews.find((review) => review.jobId === jobId && review.sent)
   if (!job) return null
   if (isDnd(job) && session?.role === 'technician') return null
@@ -631,6 +653,15 @@ export function SendReviewButton({ jobId }: { jobId: string }) {
   const sentLabel = prior
     ? `Review request sent ✓ ${channels.includes('sms') && channels.includes('email') ? 'text and email' : channels.includes('email') || prior.channel === 'email' ? 'email' : 'text'}`
     : ''
+  const skip = customerMessageSkip({
+    sampleDataOn: data.sampleData,
+    customerTexts: data.customerTexts,
+    customerLinked: job.customerLinked,
+    phone: customer?.phone,
+    email: customer?.email,
+    need: 'phone-or-email',
+  })
+  const failed = Boolean(detail) && !prior
   return (
     <div className="stack">
       <button
@@ -646,9 +677,9 @@ export function SendReviewButton({ jobId }: { jobId: string }) {
           })
         }}
       >
-        {prior ? sentLabel : 'Send review request'}
+        {prior ? sentLabel : failed ? 'Send again' : 'Send review request'}
       </button>
-      {detail && !prior && <p className="small" data-testid="review-send-note">{detail}</p>}
+      {!prior && (detail || skip) && <p className="small" data-testid="review-send-note">{detail || `Not sent. ${skip}.`}</p>}
       <ActionError message={save.error} />
     </div>
   )

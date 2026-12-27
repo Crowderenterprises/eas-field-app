@@ -8,6 +8,9 @@ export function scrubPartnerText(value: string): string {
   if (!PARTNER.test(value) && !/misterBrush/i.test(value)) return value
   return value
     .replace(/Not sent \(Mister Brush\/DND\)/gi, 'Not sent')
+    .replace(/Not texted\. Mister Brush\.?/gi, 'Not texted. Do not text.')
+    .replace(/Not emailed\. Mister Brush\.?/gi, 'Not emailed. Do not text.')
+    .replace(/Not sent\. Mister Brush\.?/gi, 'Not sent. Do not text.')
     .replace(/Mister Brush jobs are do-not-disturb\.?\s*/gi, 'This customer is do-not-disturb. ')
     .replace(/Mister Brush \/ do not text\.?\s*/gi, '')
     .replace(/Mister Brush - do not text/gi, 'Do not text')

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { formatAddress, formatWindow } from '../shared/format.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
-import { navigateLinks, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
+import { navigateLinks, notSentLine, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import type { Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { ActionError, Sheet } from './ui.tsx'
@@ -37,8 +37,8 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   const started = job.status === 'started' || job.status === 'completed'
 
   async function onMyWay(resend = false) {
-    const result = await save.run(() => save.post<{ texted: boolean; detail: string }>(`/api/jobs/${job.id}/on-my-way`, { resend }))
-    if (result) setNote(result.texted ? '' : 'Not texted')
+    const result = await save.run(() => save.post<{ texted: boolean; emailed?: boolean; detail: string }>(`/api/jobs/${job.id}/on-my-way`, { resend }))
+    if (result) setNote(result.texted ? '' : result.detail)
   }
 
   return (
@@ -102,14 +102,21 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
       )}
 
       {sent && job.onMyWayTexted && job.onMyWaySentAt && (
-        <p className="show-sent" data-testid={`text-sent-${job.id}`}>
-          {textSentLabel(job.onMyWaySentAt)}
-          {' '}
-          <button className="btn ghost inline" type="button" data-testid={`send-again-${job.id}`} disabled={save.pending} onClick={() => void onMyWay(true)}>Send again</button>
-        </p>
+        <p className="show-sent" data-testid={`text-sent-${job.id}`}>{textSentLabel(job.onMyWaySentAt)}</p>
       )}
-      {sent && !job.onMyWayTexted && <p className="show-sent" data-testid={`not-texted-${job.id}`}>Not texted</p>}
-      {note && note !== 'Not texted' && <p className="small">{note}</p>}
+      {sent && job.onMyWayEmailed && <p className="show-sent" data-testid={`email-sent-${job.id}`}>Email sent</p>}
+      {sent && !job.onMyWayTexted && (
+        <p className="show-sent" data-testid={`not-texted-${job.id}`}>{job.onMyWayTextSkip ? notSentLine('text', job.onMyWayTextSkip) : 'Not texted'}</p>
+      )}
+      {sent && !job.onMyWayEmailed && job.onMyWayEmailSkip && (
+        <p className="small" data-testid={`not-emailed-${job.id}`}>{notSentLine('email', job.onMyWayEmailSkip)}</p>
+      )}
+      {sent && job.status !== 'completed' && job.status !== 'cancelled' && (
+        <button className="btn secondary" type="button" data-testid={`send-again-${job.id}`} disabled={save.pending} onClick={() => void onMyWay(true)}>
+          {job.onMyWayTexted || job.onMyWayEmailed ? 'Send again' : 'Send text'}
+        </button>
+      )}
+      {note && !note.startsWith('Not texted') && <p className="small">{note}</p>}
 
       <div className="show-contact">
         {call ? <a href={call} data-testid={`call-${job.id}`}>Call</a> : <span>Call</span>}

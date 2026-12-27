@@ -124,6 +124,11 @@ export type Job = {
   payTerms: PayTerms | null
   onMyWaySentAt: string | null
   onMyWayTexted: boolean
+  onMyWayEmailed?: boolean
+  onMyWayTextSkip?: string
+  onMyWayEmailSkip?: string
+  /** Set on bootstrap. True when this customer has a CRM contact link. */
+  customerLinked?: boolean
   arrivedAt: string | null
   completedAt?: string | null
   jobNumber?: number | null

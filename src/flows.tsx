@@ -7,6 +7,7 @@ import { formatWhen, METHOD_LABEL, money, round2 } from '../shared/format.ts'
 import { buildPreviews } from '../shared/preview.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { customerMessageSkip } from '../shared/showUp.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
 import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
@@ -71,6 +72,17 @@ export function PayHub() {
   const pendingOrder = pendingChangeOrder(data, job.id)
   const due = summary.balance
   const tapMessage = params.get('tap')
+  const payLink = data.links.find((entry) => entry.jobId === job.id)
+  const payLinkSkip = customerMessageSkip({
+    sampleDataOn: data.sampleData,
+    customerTexts: data.customerTexts,
+    customerLinked: job.customerLinked,
+    phone: customer.phone,
+    email: customer.email,
+    dnd: isDnd(job),
+    misterBrush: job.source === 'mister_brush',
+    need: 'phone-or-email',
+  })
   return (
     <div className="pad stack">
       <div className="between">
@@ -137,9 +149,12 @@ export function PayHub() {
               })
             }}
           >
-            Send payment link
+            {payLink && !payLink.sentVia ? 'Send again' : 'Send payment link'}
           </button>
-          {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
+          {(linkNote || (payLink && !payLink.sentVia)) && (
+            <p className="small" data-testid="pay-link-note">{linkNote || (payLinkSkip ? `Not texted. ${payLinkSkip}.` : 'Not texted')}</p>
+          )}
+          {isDnd(job) && <p className="small" data-testid="pay-link-skip">{job.source === 'mister_brush' ? 'Not texted. Mister Brush.' : 'Not texted. Do not disturb.'}</p>}
           <section className="card stack" data-testid="take-payment-zelle">
             <ZellePanel
               name={data.settings.zelleName || 'CROWDER AIR SOLUTIONS LLC'}

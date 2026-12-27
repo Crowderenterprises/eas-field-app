@@ -18,7 +18,7 @@ import { reviewRequestPlan } from '../shared/reviewMessage.ts'
 import { zelleQrUrl, zelleReceivedMessage, zelleSendMessage } from '../shared/zelleMessage.ts'
 import { cashReceivedMessage } from '../shared/cashMessage.ts'
 import { reviewIsBlocked } from '../shared/reviewMessage.ts'
-import { onMyWayAlreadyHandled, onMyWaySms, smsSendAllowed } from '../shared/showUp.ts'
+import { appointmentEta, customerMessageSkip, notSentLine, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT } from '../shared/showUp.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { assignJobNumbers, nextJobNumber } from '../shared/jobNumber.ts'
 import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
@@ -166,6 +166,28 @@ export function uid(prefix: string): string {
 
 function clone<T>(value: T): T {
   return structuredClone(value)
+}
+
+function onMyWayEta(data: StoreData, job: Job): string {
+  const customer = data.customers.find((entry) => entry.id === job.customerId)
+  const here = customer && !needsGeocode(customer.lat, customer.lng) ? { lat: customer.lat, lng: customer.lng } : null
+  let from: { lat: number; lng: number } | null = null
+  const earlier = data.jobs
+    .filter((entry) => entry.techId && entry.techId === job.techId && entry.date === job.date && entry.id !== job.id && entry.status !== 'cancelled' && entry.start < job.start)
+    .sort((a, b) => b.start.localeCompare(a.start))[0]
+  const previous = earlier ? data.customers.find((entry) => entry.id === earlier.customerId) : undefined
+  if (previous && !needsGeocode(previous.lat, previous.lng)) from = { lat: previous.lat, lng: previous.lng }
+  if (!from) {
+    const tech = data.techs.find((entry) => entry.id === job.techId)
+    if (tech && typeof tech.homeLat === 'number' && typeof tech.homeLng === 'number' && !needsGeocode(tech.homeLat, tech.homeLng)) {
+      from = { lat: tech.homeLat, lng: tech.homeLng }
+    }
+  }
+  if (from && here) {
+    const minutes = Math.max(1, Math.round(estimateDrive(from, here).durationSec / 60))
+    return `in about ${minutes} minutes`
+  }
+  return appointmentEta(job.start)
 }
 
 function surchargePlan() {
@@ -773,6 +795,18 @@ function ensureCollections(data: StoreData): boolean {
       job.onMyWayTexted = false
       changed = true
     }
+    if (typeof job.onMyWayEmailed !== 'boolean') {
+      job.onMyWayEmailed = false
+      changed = true
+    }
+    if (typeof job.onMyWayTextSkip !== 'string') {
+      job.onMyWayTextSkip = ''
+      changed = true
+    }
+    if (typeof job.onMyWayEmailSkip !== 'string') {
+      job.onMyWayEmailSkip = ''
+      changed = true
+    }
     if (job.arrivedAt === undefined) {
       job.arrivedAt = null
       changed = true
@@ -1354,6 +1388,8 @@ export class Store {
       if (viewer?.role === 'technician' || viewer?.role === 'dispatcher' || (!viewer && (demoRole === 'technician' || demoRole === 'dispatcher'))) {
         scoped.jobs = scoped.jobs.filter((job) => job.status !== 'cancelled')
       }
+      const linkedCustomers = new Set((data.crmLinks ?? []).filter((link) => link.kind === 'contact').map((link) => link.localId))
+      scoped.jobs = scoped.jobs.map((job) => ({ ...job, customerLinked: linkedCustomers.has(job.customerId) }))
       return {
         ...scoped,
         today: nyDateISO(),
@@ -1767,6 +1803,9 @@ export class Store {
       payTerms: existing?.payTerms ?? null,
       onMyWaySentAt: existing?.onMyWaySentAt ?? null,
       onMyWayTexted: existing?.onMyWayTexted ?? false,
+      onMyWayEmailed: existing?.onMyWayEmailed ?? false,
+      onMyWayTextSkip: existing?.onMyWayTextSkip ?? '',
+      onMyWayEmailSkip: existing?.onMyWayEmailSkip ?? '',
       arrivedAt: existing?.arrivedAt ?? null,
       completedAt: existing?.completedAt ?? null,
       jobNumber: existing?.jobNumber ?? null,
@@ -1980,9 +2019,13 @@ export class Store {
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
+      if (job.status === 'completed' || job.status === 'cancelled') throw new HttpError(400, 'This job is already finished.')
       const resend = input.resend === true
       if (onMyWayAlreadyHandled(job.onMyWaySentAt, resend)) {
-        return { job: clone(job), texted: job.onMyWayTexted, detail: job.onMyWayTexted ? 'Text already sent.' : 'Not texted', duplicate: true }
+        const detail = job.onMyWayTexted || job.onMyWayEmailed
+          ? 'Already sent.'
+          : [notSentLine('text', job.onMyWayTextSkip ?? ''), notSentLine('email', job.onMyWayEmailSkip ?? '')].join(' ')
+        return { job: clone(job), texted: job.onMyWayTexted, emailed: Boolean(job.onMyWayEmailed), detail, duplicate: true }
       }
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const tech = data.techs.find((entry) => entry.id === job.techId)
@@ -1990,55 +2033,92 @@ export class Store {
       const message = onMyWaySms({
         customerName: customer?.name ?? '',
         techName: tech?.name || viewerName,
+        eta: onMyWayEta(data, job),
       })
-      const phone = customer?.phone?.trim() ?? ''
+      let phone = customer?.phone?.trim() ?? ''
+      let email = customer?.email?.trim() ?? ''
       const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
-      const allowed = smsSendAllowed({
-        sampleDataOn: sampleDataOn(),
-        highlevelSend: highlevelSendOn(),
-        contactId,
-        phone,
-        dnd: isDnd(job),
-      })
-      let texted = false
-      let detail = 'Not texted'
-      if (allowed) {
-        const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
-        if (token) {
-          const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-            body: JSON.stringify({
-              type: 'SMS',
-              contactId,
-              message,
-              fromNumber: '+14704704078',
-              toNumber: phone,
-            }),
-          })
-          texted = response.ok
-          detail = texted ? 'On my way text sent from (470) 470-4078.' : 'Not texted'
-        }
+      const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+      const misterBrush = job.source === 'mister_brush'
+      const blocked = isDnd(job)
+      const armed = !sampleDataOn() && highlevelSendOn() && Boolean(contactId && token) && !blocked
+      let contactDnd = false
+      if (armed) {
+        const contactRes = await fetch(`https://services.leadconnectorhq.com/contacts/${encodeURIComponent(contactId)}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
+        })
+        const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
+        const contact = contactBody.contact ?? contactBody
+        if (typeof contact.phone === 'string' && contact.phone.trim()) phone = contact.phone.trim()
+        if (typeof contact.email === 'string' && contact.email.trim()) email = contact.email.trim()
+        const tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
+        contactDnd = contact.dnd === true || tags.some((tag) => tag.trim().toLowerCase() === 'mister brush')
       }
+      const skipBase = {
+        sampleDataOn: sampleDataOn(),
+        customerTexts: !sampleDataOn() && highlevelSendOn(),
+        customerLinked: Boolean(contactId),
+        phone,
+        email,
+        dnd: blocked || contactDnd,
+        misterBrush,
+      }
+      let textSkip = customerMessageSkip({ ...skipBase, need: 'phone' })
+      let emailSkip = customerMessageSkip({ ...skipBase, need: 'email' })
+      let texted = false
+      let emailed = false
+      if (!textSkip && armed && !contactDnd) {
+        const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+          body: JSON.stringify({
+            type: 'SMS',
+            contactId,
+            message,
+            fromNumber: '+14704704078',
+            toNumber: phone,
+          }),
+        })
+        texted = response.ok
+        if (!texted) textSkip = 'HighLevel did not accept the message'
+      }
+      if (!emailSkip && armed && !contactDnd) {
+        const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+          body: JSON.stringify({
+            type: 'Email',
+            contactId,
+            emailFrom: BRAND.email,
+            emailTo: email,
+            subject: ON_MY_WAY_EMAIL_SUBJECT,
+            html: onMyWayEmailHtml(message),
+          }),
+        })
+        emailed = response.ok
+        if (!emailed) emailSkip = 'HighLevel did not accept the message'
+      }
+      const textLine = texted ? 'Texted' : notSentLine('text', textSkip)
+      const emailLine = emailed ? 'Emailed' : notSentLine('email', emailSkip)
       const at = new Date().toISOString()
-      job.status = 'on_my_way'
+      if (job.status === 'scheduled') job.status = 'on_my_way'
       job.onMyWaySentAt = at
       job.onMyWayTexted = texted
+      job.onMyWayEmailed = emailed
+      job.onMyWayTextSkip = texted ? '' : textSkip
+      job.onMyWayEmailSkip = emailed ? '' : emailSkip
       job.updatedAt = at
       Object.assign(job, actorStamp())
-      data.activity.push({
-        id: uid('act'),
-        jobId: id,
-        text: texted ? `On my way. Text sent. ${message}` : 'On my way. Not texted.',
-        createdAt: at,
-      })
+      data.activity.push({ id: uid('act'), jobId: id, text: textLine, createdAt: at })
+      data.activity.push({ id: uid('act'), jobId: id, text: emailLine, createdAt: at })
       await queueCrm(data, {
         kind: 'note_added',
         jobId: id,
-        summary: texted ? `On my way. Customer texted: ${message}` : 'On my way. Not texted.',
+        summary: `On my way. ${textLine}. ${emailLine}.`,
         customerContact: customerContactFor(job),
       })
-      return { job: clone(job), texted, detail, duplicate: false, message }
+      const detail = [texted ? 'Texted' : textLine, emailed ? 'Emailed' : emailLine].join(' ')
+      return { job: clone(job), texted, emailed, detail, duplicate: false, message }
     })
   }
 
@@ -2296,9 +2376,20 @@ export class Store {
       const qr = zelleQrUrl(origin)
       let texted = false
       let emailed = false
+      const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      const skip = customerMessageSkip({
+        sampleDataOn: sampleDataOn(),
+        customerTexts: !sampleDataOn() && highlevelSendOn(),
+        customerLinked: Boolean(contactId),
+        phone,
+        email,
+        dnd: isDnd(job),
+        misterBrush: job.source === 'mister_brush',
+        need: canText || !canEmail ? 'phone' : 'email',
+      })
       let detail = canEmail ? 'Zelle instructions are ready. Nothing was emailed.' : 'Zelle instructions are ready. Nothing was texted.'
-      if (!sampleDataOn() && highlevelSendOn() && (canText || canEmail)) {
-        const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      if (skip) detail = `${detail} ${skip}.`
+      if (!skip && !sampleDataOn() && highlevelSendOn() && (canText || canEmail)) {
         const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
         if (contactId && token) {
           const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
@@ -2489,9 +2580,20 @@ export class Store {
       const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
       let texted = false
       let emailed = false
+      const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      const skip = customerMessageSkip({
+        sampleDataOn: sampleDataOn(),
+        customerTexts: !sampleDataOn() && highlevelSendOn(),
+        customerLinked: Boolean(contactId),
+        phone,
+        email,
+        dnd: isDnd(job),
+        misterBrush: job.source === 'mister_brush',
+        need: canText || !canEmail ? 'phone' : 'email',
+      })
       let detail = canEmail ? 'Pay link is ready. Nothing was emailed.' : 'Pay link is ready. Nothing was texted.'
-      if (!sampleDataOn() && highlevelSendOn() && (canText || canEmail)) {
-        const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      if (skip) detail = `${detail} ${skip}.`
+      if (!skip && !sampleDataOn() && highlevelSendOn() && (canText || canEmail)) {
         const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
         if (contactId && token) {
           const message = payLinkSms({
@@ -2530,13 +2632,16 @@ export class Store {
           }
         }
       }
-      link.sentVia = emailed ? 'email' : 'sms'
-      link.sentAt = new Date().toISOString()
+      const sentAt = new Date().toISOString()
+      if (texted || emailed) {
+        link.sentVia = emailed ? 'email' : 'sms'
+        link.sentAt = sentAt
+      }
       data.activity.push({
         id: uid('act'),
         jobId: id,
         text: detail,
-        createdAt: link.sentAt,
+        createdAt: sentAt,
       })
       return { link: clone(link), url, texted, emailed, detail }
     })
@@ -3910,7 +4015,20 @@ export class Store {
         return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: 'Not sent (Mister Brush/DND)' }
       }
       if (plan.skip === 'neither') {
-        return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: 'Not sent. No phone or email.' }
+        return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: 'Not sent. No phone number or email.' }
+      }
+      if (!armed) {
+        const reason = customerMessageSkip({
+          sampleDataOn: sampleDataOn(),
+          customerTexts: !sampleDataOn() && highlevelSendOn(),
+          customerLinked: Boolean(contactId),
+          phone,
+          email,
+          dnd: isDnd(job) || dnd,
+          misterBrush: isDnd(job),
+          need: 'phone-or-email',
+        }) || 'Texting is off'
+        return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: `Not sent. ${reason}.` }
       }
       const channels: Array<'sms' | 'email'> = []
       if (armed) {
@@ -3951,7 +4069,7 @@ export class Store {
           text: 'Review request not sent.',
           createdAt: new Date().toISOString(),
         })
-        return { sent: false, duplicate: false, channels, detail: 'Not sent' }
+        return { sent: false, duplicate: false, channels, detail: 'Not sent. HighLevel did not accept the message.' }
       }
       const channel = channels.length === 2 ? 'both' as const : channels[0] === 'email' ? 'email' as const : 'sms' as const
       data.reviews.push({
@@ -4803,9 +4921,19 @@ export class Store {
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const phone = customer?.phone?.trim() ?? ''
       let texted = false
+      const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      const skip = customerMessageSkip({
+        sampleDataOn: sampleDataOn(),
+        customerTexts: !sampleDataOn() && highlevelSendOn(),
+        customerLinked: Boolean(contactId),
+        phone,
+        dnd: isDnd(job),
+        misterBrush: job.source === 'mister_brush',
+        need: 'phone',
+      })
       let detail = 'Signing link is ready. Nothing was texted.'
-      if (!sampleDataOn() && highlevelSendOn() && phone.replace(/\D/g, '').length >= 10) {
-        const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      if (skip) detail = `${detail} ${skip}.`
+      if (!skip && !sampleDataOn() && highlevelSendOn() && phone.replace(/\D/g, '').length >= 10) {
         const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
         if (contactId && token) {
           const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {

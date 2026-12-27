@@ -4,7 +4,9 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { navigateLinks, onMyWayAlreadyHandled, onMyWaySms, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { customerMessageSkip, navigateLinks, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
 import { createApp } from './app.ts'
 import { Store } from './store.ts'
 
@@ -47,6 +49,14 @@ describe('showing up', () => {
       "Hi Jordan, this is Ben with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.",
     )
     assert.equal(onMyWaySms({ customerName: 'Jordan', techName: 'Marcus' }).includes('enterprisescrowder'), false)
+    assert.equal(ON_MY_WAY_EMAIL_SUBJECT, 'Your Express Air Solutions tech is on the way')
+    assert.match(onMyWaySms({ customerName: 'Jordan Ellis', techName: 'Marcus Hale', eta: 'around 8:00 AM' }), /I should arrive around 8:00 AM/)
+    assert.match(onMyWayEmailHtml('Hi Jordan, <script>'), /Express Air Solutions/)
+    assert.equal(onMyWayEmailHtml('Hi Jordan, <script>').includes('<script>'), false)
+    assert.equal(customerMessageSkip({ sampleDataOn: false, customerTexts: true, customerLinked: false, phone: '4045550101', need: 'phone' }), 'Customer is not linked to the CRM')
+    assert.equal(customerMessageSkip({ sampleDataOn: false, customerTexts: true, customerLinked: true, phone: '555', need: 'phone' }), 'No phone number')
+    assert.equal(customerMessageSkip({ dnd: true, phone: '4045550101', need: 'phone' }), 'Do not disturb')
+    assert.equal(customerMessageSkip({ misterBrush: true, phone: '4045550101', need: 'phone' }), 'Mister Brush')
     assert.equal(smsSendAllowed({ sampleDataOn: true, highlevelSend: true, contactId: 'c1', phone: '4045550101' }), false)
     assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: false, contactId: 'c1', phone: '4045550101' }), false)
     assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: true, contactId: '', phone: '4045550101' }), false)
@@ -83,7 +93,9 @@ describe('showing up', () => {
       })
       assert.equal(first.status, 200)
       assert.equal(first.body.texted, false)
-      assert.equal(first.body.detail, 'Not texted')
+      assert.equal(first.body.emailed, false)
+      assert.match(String(first.body.detail), /Not texted\. Sample data is on/)
+      assert.match(String(first.body.detail), /Not emailed\. Sample data is on/)
       assert.equal((first.body.job as { status: string }).status, 'on_my_way')
       const sentAt = (first.body.job as { onMyWaySentAt: string }).onMyWaySentAt
       assert.ok(sentAt)
@@ -106,6 +118,16 @@ describe('showing up', () => {
       assert.equal((arrived.body.job as { status: string }).status, 'started')
       assert.ok((arrived.body.job as { arrivedAt: string }).arrivedAt)
 
+      const again = await j(`${base}/api/jobs/job_jordan/on-my-way`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ resend: true }),
+      })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.texted, false)
+      assert.equal((again.body.job as { status: string }).status, 'started')
+      assert.match(String(again.body.detail), /Sample data is on/)
+
       const store = new Store(file)
       const boot = await store.bootstrap()
       const job = boot.jobs.find((entry) => entry.id === 'job_jordan')
@@ -113,7 +135,10 @@ describe('showing up', () => {
       const done = await store.setStatus('job_jordan', 'completed')
       assert.equal(done.status, 'completed')
       const activity = (await store.bootstrap()).activity.filter((entry) => entry.jobId === 'job_jordan')
-      assert.equal(activity.filter((entry) => entry.text === 'On my way. Not texted.').length, 1)
+      assert.equal(activity.filter((entry) => entry.text === 'Not texted. Sample data is on.').length, 2)
+      assert.equal(activity.filter((entry) => entry.text === 'Not emailed. Sample data is on.').length, 2)
+      const retry = await store.markOnMyWay('job_jordan', { resend: true }).then(() => 'sent', (error: Error) => error.message)
+      assert.match(retry, /already finished/)
       assert.ok(activity.some((entry) => entry.text.startsWith('Job started at ')))
     } finally {
       await close()
@@ -189,5 +214,17 @@ describe('showing up', () => {
     } finally {
       await close()
     }
+  })
+
+  test('a not-texted on my way still offers Send text before the job is completed', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
+    const job = readFileSync(path.join(root, 'job.tsx'), 'utf8')
+    const show = readFileSync(path.join(root, 'showUp.tsx'), 'utf8')
+    assert.match(job, /onMyWaySentAt\) && job\.status !== 'completed'/)
+    assert.match(job, /Send text/)
+    assert.match(job, /onMyWayTextSkip/)
+    assert.match(show, /Send text/)
+    assert.match(show, /onMyWayTextSkip/)
+    assert.match(show, /status !== 'completed'/)
   })
 })
