@@ -192,7 +192,7 @@ export function methodFromStripe(preview: {
 }
 
 export async function createStripeTestCheckout(
-  input: { secret: string; token: string; jobId: string; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
+  input: { secret: string; token: string; jobId: string; jobCode?: string; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<CheckoutStart> {
   const problem = keyProblem(input.secret)
@@ -210,9 +210,12 @@ export async function createStripeTestCheckout(
     'metadata[payToken]': input.token,
     'metadata[jobId]': input.jobId,
     'metadata[job_id]': input.jobId,
+    'metadata[eas_ref]': input.jobCode || input.jobId,
+    'payment_intent_data[description]': input.jobCode || input.jobId,
     'payment_intent_data[metadata][payToken]': input.token,
     'payment_intent_data[metadata][jobId]': input.jobId,
     'payment_intent_data[metadata][job_id]': input.jobId,
+    'payment_intent_data[metadata][eas_ref]': input.jobCode || input.jobId,
     ...ONE_TIME_CHECKOUT_FIELDS,
   }
   if (input.surchargeMayApply) {
@@ -331,6 +334,7 @@ export async function createStripeTestIntent(
     secret: string
     token: string
     jobId: string
+    jobCode?: string
     amountCents: number
     surchargeCents: number
     tipCents: number
@@ -415,6 +419,7 @@ async function postPaymentIntent(
     secret: string
     token: string
     jobId: string
+    jobCode?: string
     amountCents: number
     tipCents: number
     balanceCents: number
@@ -427,9 +432,11 @@ async function postPaymentIntent(
     amount: String(input.amountCents),
     currency: 'usd',
     'automatic_payment_methods[enabled]': 'true',
+    description: input.jobCode || input.jobId,
     'metadata[payToken]': input.token,
     'metadata[jobId]': input.jobId,
     'metadata[job_id]': input.jobId,
+    'metadata[eas_ref]': input.jobCode || input.jobId,
     'metadata[tipCents]': String(input.tipCents),
     'metadata[balanceCents]': String(input.balanceCents),
     'metadata[surchargeCents]': String(surchargeCents),

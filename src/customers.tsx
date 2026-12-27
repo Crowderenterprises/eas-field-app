@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import { formatDay, formatTime } from '../shared/format.ts'
-import { api } from './api.ts'
+import { techShortName } from '../shared/names.ts'
+import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
+import { useSession } from './session.tsx'
 import { ActionError, Sheet, usePage } from './ui.tsx'
 
 const PAGE_SIZE = 50
@@ -113,7 +115,7 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
     const tech = data.techs.find((entry) => entry.id === techId)
     const result = await save.run(() => save.patch(`/api/jobs/${jobId}`, { techId: techId || null }), jobId)
     if (!result) return
-    setNotes((current) => ({ ...current, [jobId]: `${customerName} is now with ${tech?.name.split(' ')[0] ?? 'Unassigned'}.` }))
+    setNotes((current) => ({ ...current, [jobId]: `${customerName} is now with ${tech ? techShortName(tech.name, 'Unassigned') : 'Unassigned'}.` }))
     setOpenJob('')
     const needle = query.trim()
     if (listOnOpen || needle) {
@@ -148,14 +150,15 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
           <strong>{customer.name}</strong>
           <p className="muted">{customer.phone}{customer.email ? ` · ${customer.email}` : ''}</p>
           <p className="muted">{customer.address}</p>
-          {customer.jobs.length === 0 && <p className="muted">No open jobs.</p>}
+          {customer.jobs.length === 0 && <p className="muted">No jobs.</p>}
           {customer.jobs.map((job) => (
             <div key={job.id} className="stack" data-testid={`customer-job-${job.id}`}>
               <div className="between">
                 <span>{formatDay(job.date, false)} · {formatTime(job.start)}</span>
                 <span>{job.techName}</span>
               </div>
-              <p className="small muted">{job.code}{job.misterBrush ? ' · Mister Brush' : ''}</p>
+              <p className="small muted">{job.code} · {job.status.replaceAll('_', ' ')}{job.misterBrush ? ' · Mister Brush' : ''}</p>
+              {job.status !== 'completed' && job.status !== 'cancelled' && (
               <button
                 className="btn secondary"
                 type="button"
@@ -164,6 +167,7 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
               >
                 {job.techId ? 'Reassign' : 'Assign'}
               </button>
+              )}
               {openJob === job.id && (
                 <Sheet title="Assign technician" onClose={() => setOpenJob('')}>
                   <div className="stack" data-testid={`assign-picker-${job.id}`}>
@@ -204,10 +208,59 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
   )
 }
 
+type HistoryImport = {
+  mode: string
+  created: number
+  updated: number
+  cancelled: number
+  paid: number
+  unknown: number
+  invoicesReadable: boolean
+  customers: number
+}
+
+function CrmHistoryImport() {
+  const { session } = useSession()
+  const { reload } = useData()
+  const save = useSave()
+  const [result, setResult] = useState<HistoryImport | null>(null)
+  if (session?.role !== 'owner' && session?.role !== 'office') return null
+  return (
+    <section className="card stack" data-testid="crm-history">
+      <h2>CRM history</h2>
+      <p className="muted">Pulls every past appointment from the six allowed calendars, starting January 1, 2026. Safe to run again. Existing jobs are not duplicated.</p>
+      <button
+        className="btn"
+        type="button"
+        data-testid="import-crm-history"
+        disabled={save.pending}
+        onClick={() => {
+          void save.run(() => post<HistoryImport>('/api/office/crm-history'), 'crm-history').then(async (body) => {
+            if (!body) return
+            setResult(body)
+            await reload()
+          })
+        }}
+      >
+        Import CRM history
+      </button>
+      <ActionError message={save.errorFor('crm-history')} />
+      {result && (
+        <p data-testid="crm-history-counts">
+          {result.mode === 'off'
+            ? 'HighLevel is not connected.'
+            : `${result.created} new jobs, ${result.updated} already in the app, ${result.customers} new customers, ${result.cancelled} cancelled, ${result.paid} marked paid from invoices, ${result.unknown} payment unknown (imported).${result.invoicesReadable ? '' : ' Invoices could not be read with this token.'}`}
+        </p>
+      )}
+    </section>
+  )
+}
+
 export function CustomersPage() {
   usePage('Customers')
   return (
     <div className="stack" style={{ marginTop: 16 }}>
+      <CrmHistoryImport />
       <CustomerSearch />
     </div>
   )

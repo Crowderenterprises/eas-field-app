@@ -230,8 +230,12 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
       assert.equal(view.status, 200)
       assert.equal((view.body.zelle as { name: string }).name, 'CROWDER AIR SOLUTIONS LLC')
       assert.equal((view.body.zelle as { tag: string }).tag, 'expressairsolutions')
-      assert.equal((view.body.zelle as { memo: string }).memo, 'EAS-helen')
-      assert.equal(view.body.jobCode, 'EAS-helen')
+      const helenBoot = await j(`${base}/api/bootstrap`)
+      const helen = (helenBoot.body.jobs as { id: string; jobNumber: number }[]).find((job) => job.id === 'job_helen')
+      const helenCode = `EAS-${helen?.jobNumber}`
+      assert.match(helenCode, /^EAS-\d+$/)
+      assert.equal((view.body.zelle as { memo: string }).memo, helenCode)
+      assert.equal(view.body.jobCode, helenCode)
       assert.equal(JSON.stringify(view.body).includes('zellepay.com'), false)
       assert.equal(JSON.stringify(view.body).includes('enroll.zellepay'), false)
 

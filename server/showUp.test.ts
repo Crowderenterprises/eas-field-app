@@ -38,6 +38,14 @@ describe('showing up', () => {
       onMyWaySms({ customerName: '  ', techName: '' }),
       "Hi there, this is your technician with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.",
     )
+    assert.equal(
+      onMyWaySms({ customerName: 'Jordan Ellis', techName: 'Mr. Crowder' }),
+      "Hi Jordan, this is Mr. Crowder with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.",
+    )
+    assert.equal(
+      onMyWaySms({ customerName: 'Jordan Ellis', techName: 'Ben' }),
+      "Hi Jordan, this is Ben with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.",
+    )
     assert.equal(onMyWaySms({ customerName: 'Jordan', techName: 'Marcus' }).includes('enterprisescrowder'), false)
     assert.equal(smsSendAllowed({ sampleDataOn: true, highlevelSend: true, contactId: 'c1', phone: '4045550101' }), false)
     assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: false, contactId: 'c1', phone: '4045550101' }), false)
@@ -112,7 +120,7 @@ describe('showing up', () => {
     }
   })
 
-  test('a technician can add items only after Start job, and the office can still plan items', async () => {
+  test('a technician can edit items before Start job, and the office can still plan items', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-start-items-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
@@ -125,13 +133,13 @@ describe('showing up', () => {
       assert.equal(jordan!.status, 'scheduled')
       const planned = jordan!.lines.map((line) => ({ ...line, quantity: line.quantity || 1, description: line.description ?? '' }))
 
-      const blocked = await j(`${base}/api/jobs/job_jordan/items`, {
+      const early = await j(`${base}/api/jobs/job_jordan/items`, {
         method: 'POST',
         headers: tech,
         body: JSON.stringify({ lines: [...planned, { id: 'line_early', catalogId: null, name: 'Early add', description: '', quantity: 1, price: 10 }] }),
       })
-      assert.equal(blocked.status, 403)
-      assert.match(String(blocked.body.error), /Start the job/)
+      assert.equal(early.status, 200)
+      assert.equal(early.body.mode, 'estimate')
 
       const officePlan = await j(`${base}/api/jobs/job_jordan/items`, {
         method: 'POST',
@@ -144,12 +152,12 @@ describe('showing up', () => {
       assert.equal(jordanPlanned?.lines[0]?.description, 'Office planning note')
 
       await j(`${base}/api/jobs/job_jordan/on-my-way`, { method: 'POST', headers: tech, body: '{}' })
-      const stillBlocked = await j(`${base}/api/jobs/job_jordan/items`, {
+      const stillOpen = await j(`${base}/api/jobs/job_jordan/items`, {
         method: 'POST',
         headers: tech,
         body: JSON.stringify({ lines: planned }),
       })
-      assert.equal(stillBlocked.status, 403)
+      assert.equal(stillOpen.status, 200)
 
       const started = await j(`${base}/api/jobs/job_jordan/arrived`, { method: 'POST', headers: tech, body: '{}' })
       assert.equal(started.status, 200)

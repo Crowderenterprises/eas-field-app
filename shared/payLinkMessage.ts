@@ -29,6 +29,7 @@ export function payLinkSms(input: {
   amount: number
   url: string
   jobId: string
+  jobNumber?: number | null
   zelleTag?: string
   zelleName?: string
 }): string {
@@ -36,7 +37,7 @@ export function payLinkSms(input: {
   const greeting = first ? `Hi ${first},` : 'Hi there,'
   const message = [
     `${greeting} thanks for choosing Express Air Solutions! Your total is ${payLinkAmount(input.amount)}. Pay by card, Apple Pay, Google Pay or Affirm/Klarna here: ${input.url}`,
-    `Prefer Zelle? Send to ${zelleTag(input.zelleTag)} (${zellePayee(input.zelleName)}) and put ${tapReference(input.jobId)} in the memo.`,
+    `Prefer Zelle? Send to ${zelleTag(input.zelleTag)} (${zellePayee(input.zelleName)}) and put ${tapReference(input.jobId, input.jobNumber)} in the memo.`,
     'Questions? Call (470) 470-4078.',
   ].join('\n')
   if (message.toLowerCase().includes(BLOCKED_EMAIL) || message.toLowerCase().includes('enterprisescrowder')) {

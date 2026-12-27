@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
-import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, money } from '../shared/format.ts'
+import { addDays, directionLinks, formatAddress, formatDay, formatTime, formatWhen, money, weekdayShort } from '../shared/format.ts'
+import { defaultRouteDate, routeStripDays } from '../shared/routeDays.ts'
+import { needsGeocode } from '../shared/routeMap.ts'
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
 import { payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
+import { techShortName } from '../shared/names.ts'
 import type { CatalogItem } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -44,26 +47,54 @@ export function RoutePage() {
   const canReorder = session?.role !== 'technician'
   const canOptimize = session?.role === 'owner' || session?.role === 'dispatcher'
   const canSeeHome = session?.role === 'owner' || session?.role === 'dispatcher' || session?.role === 'technician'
+  const canOpenTeam = session?.role === 'owner' || session?.role === 'office'
+  const [params, setParams] = useSearchParams()
   const [techId, setTechId] = useState(technician ? session.techId : 'all')
   const [selectedId, setSelectedId] = useState('')
   const [legs, setLegs] = useState<Record<string, string>>({})
   const [homeDrive, setHomeDrive] = useState('')
   const [suggestion, setSuggestion] = useState<RouteSuggestion | null>(null)
   const [directionsFor, setDirectionsFor] = useState('')
+  const [unknownIds, setUnknownIds] = useState<string[]>([])
   const routeTech = technician ? session.techId : techId
   const selectedTech = data.techs.find((tech) => tech.id === routeTech)
   const home = canSeeHome && routeTech !== 'all' ? techHome(selectedTech) : null
-  const stops = data.jobs
-    .filter((job) => job.date === data.today && (routeTech === 'all' || job.techId === routeTech))
+  const homeMissing = Boolean(routeTech && routeTech !== 'all' && selectedTech && !home && selectedTech.homeSet !== true)
+  const visibleJobs = data.jobs.filter((job) => job.status !== 'cancelled' && (routeTech === 'all' || job.techId === routeTech))
+  const datesWithJobs = [...new Set(visibleJobs.map((job) => job.date))]
+  const paramDate = params.get('date') ?? ''
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(paramDate) ? paramDate : defaultRouteDate(data.today, datesWithJobs)
+  const strip = routeStripDays(data.today)
+  const stops = visibleJobs
+    .filter((job) => job.date === date)
     .sort((a, b) => (a.routeOrder ?? 99) - (b.routeOrder ?? 99) || a.start.localeCompare(b.start))
+  const unknownStops = stops.filter((job) => {
+    const customer = data.customers.find((item) => item.id === job.customerId)
+    return unknownIds.includes(job.id) || !customer || needsGeocode(customer.lat, customer.lng)
+  })
+
+  function moveDay(next: string) {
+    const copy = new URLSearchParams(params)
+    copy.set('date', next)
+    setParams(copy)
+  }
+
+  useEffect(() => {
+    if (params.get('date')) return
+    const next = defaultRouteDate(data.today, datesWithJobs)
+    if (next === data.today) return
+    const copy = new URLSearchParams(params)
+    copy.set('date', next)
+    setParams(copy, { replace: true })
+  }, [data.today, datesWithJobs.join(','), params, setParams])
 
   useEffect(() => {
     setSuggestion(null)
     if (!canOptimize || !routeTech || routeTech === 'all' || stops.length === 0) return
-    void api<RouteSuggestion>(`/api/dispatch/optimize?techId=${encodeURIComponent(routeTech)}&date=${encodeURIComponent(data.today)}`)
+    void api<RouteSuggestion>(`/api/dispatch/optimize?techId=${encodeURIComponent(routeTech)}&date=${encodeURIComponent(date)}`)
       .then((body) => setSuggestion(body))
       .catch(() => setSuggestion(null))
-  }, [canOptimize, routeTech, data.today, stops.length])
+  }, [canOptimize, routeTech, date, stops.length])
 
   async function reorder(jobId: string, direction: -1 | 1) {
     if (!routeTech || routeTech === 'all') return
@@ -75,12 +106,12 @@ export function RoutePage() {
     const swap = copy[index]
     copy[index] = copy[next]
     copy[next] = swap
-    await save.run(() => post('/api/dispatch/reorder', { techId: routeTech, date: data.today, jobIds: copy }), jobId)
+    await save.run(() => post('/api/dispatch/reorder', { techId: routeTech, date, jobIds: copy }), jobId)
   }
 
   async function acceptSuggestion() {
     if (!routeTech || routeTech === 'all' || !suggestion) return
-    const result = await save.run(() => post('/api/dispatch/optimize/accept', { techId: routeTech, date: data.today }), 'optimize')
+    const result = await save.run(() => post('/api/dispatch/optimize/accept', { techId: routeTech, date }), 'optimize')
     if (!result) return
     await reload()
   }
@@ -96,19 +127,52 @@ export function RoutePage() {
         <div className="chips" data-testid="route-tech-switch">
           <button type="button" className={techId === 'all' ? 'chip selected' : 'chip'} onClick={() => setTechId('all')}>All</button>
           {data.techs.map((tech) => (
-            <button key={tech.id} type="button" className={techId === tech.id ? 'chip selected' : 'chip'} onClick={() => setTechId(tech.id)}>{tech.name.split(' ')[0]}</button>
+            <button key={tech.id} type="button" className={techId === tech.id ? 'chip selected' : 'chip'} onClick={() => setTechId(tech.id)}>{techShortName(tech.name)}</button>
           ))}
         </div>
       )}
+      <div className="between" data-testid="route-day-nav">
+        <button className="btn secondary inline" type="button" data-testid="route-prev-day" onClick={() => moveDay(addDays(date, -1))}>Previous</button>
+        <strong>{formatDay(date)}</strong>
+        <button className="btn secondary inline" type="button" data-testid="route-next-day" onClick={() => moveDay(addDays(date, 1))}>Next</button>
+      </div>
+      <div className="route-days" data-testid="route-day-strip">
+        {strip.map((day) => {
+          const count = visibleJobs.filter((job) => job.date === day).length
+          return (
+            <button key={day} type="button" className={day === date ? 'chip selected' : 'chip'} data-testid={`route-day-${day}`} onClick={() => moveDay(day)}>
+              {weekdayShort(day)} {formatDay(day, false)} · {count}
+            </button>
+          )
+        })}
+      </div>
+      {date !== data.today && !visibleJobs.some((job) => job.date === data.today) && (
+        <p className="muted" data-testid="route-jumped">Nothing today. Showing the next day with jobs.</p>
+      )}
       {home && (
         <p className="muted" data-testid="route-home">Home · {home.address}</p>
+      )}
+      {homeMissing && (
+        <p className="card" data-testid="route-no-home">
+          No home start is set for {techShortName(selectedTech?.name, 'this technician')}.{' '}
+          {canOpenTeam ? <Link to="/office/team">Set it on the Team page.</Link> : 'The office sets it on the Team page.'}
+        </p>
+      )}
+      {unknownStops.length > 0 && (
+        <section className="card stack" data-testid="route-unknown">
+          <strong>Unknown location</strong>
+          {unknownStops.map((job) => {
+            const customer = data.customers.find((item) => item.id === job.customerId)
+            return <p key={job.id}>{customer?.name ?? 'Job'} · {customer ? formatAddress(customer) : 'No address'}</p>
+          })}
+        </section>
       )}
       {canOptimize && routeTech !== 'all' && stops.length > 0 && (
         <section className="card stack" data-testid="optimize-route">
           <div className="between">
             <strong>Optimize route</strong>
             <button className="btn secondary inline" type="button" data-testid="optimize-refresh" onClick={() => {
-              void api<RouteSuggestion>(`/api/dispatch/optimize?techId=${encodeURIComponent(routeTech)}&date=${encodeURIComponent(data.today)}`).then(setSuggestion)
+              void api<RouteSuggestion>(`/api/dispatch/optimize?techId=${encodeURIComponent(routeTech)}&date=${encodeURIComponent(date)}`).then(setSuggestion)
             }}>Optimize route</button>
           </div>
           {suggestion && (
@@ -130,7 +194,7 @@ export function RoutePage() {
         </section>
       )}
       {stops.length === 0 ? (
-        <div className="card"><h2>No stops today.</h2><p className="muted">When jobs are on the board, they show up here in appointment order.</p></div>
+        <div className="card"><h2>No stops on this day.</h2><p className="muted">When jobs are on the board, they show up here in appointment order.</p></div>
       ) : (
         <>
           <RouteMap
@@ -144,6 +208,7 @@ export function RoutePage() {
             }}
             onLegs={setLegs}
             onHomeDrive={setHomeDrive}
+            onUnknown={setUnknownIds}
           />
           {stops.map((job, index) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
@@ -156,6 +221,9 @@ export function RoutePage() {
                   <span>{formatTime(job.start)}</span>
                 </div>
                 <p className="muted">{customer.neighborhood}</p>
+                {(unknownIds.includes(job.id) || needsGeocode(customer.lat, customer.lng)) && (
+                  <p className="small" data-testid={`unknown-${job.id}`}>Unknown location</p>
+                )}
                 {legs[job.id] && <p className="small" data-testid={`leg-${job.id}`}>{legs[job.id]}</p>}
                 <button className="btn secondary" type="button" data-testid={`directions-open-${job.id}`} onClick={() => setDirectionsFor(job.id)}>Directions</button>
                 <div className="dir-grid">

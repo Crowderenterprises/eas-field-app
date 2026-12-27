@@ -44,7 +44,7 @@ function restore(previous: Record<string, string | undefined>) {
 }
 
 describe('live pilot', { concurrency: false }, () => {
-  test('SAMPLE_DATA stays on by default and off starts with only Mr. Crowder', async () => {
+  test('SAMPLE_DATA stays on by default and off starts with only Ben', async () => {
     const previous = process.env.SAMPLE_DATA
     delete process.env.SAMPLE_DATA
     const sample = createSeed('2026-12-26')
@@ -60,7 +60,7 @@ describe('live pilot', { concurrency: false }, () => {
       assert.equal(boot.status, 503)
       const live = createLiveStore('2026-12-26')
       assert.equal(live.techs.length, 1)
-      assert.equal(live.techs[0].name, 'Mr. Crowder')
+      assert.equal(live.techs[0].name, 'Ben')
       assert.equal(live.techs[0].id, 'tech_crowder')
       assert.equal(live.customers.length, 0)
       assert.equal(live.jobs.length, 0)

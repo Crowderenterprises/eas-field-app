@@ -21,9 +21,9 @@ export function tapLaunchTotals(balance: number, tip: number, _cardChoice: TapCa
   }
 }
 
-export function tapLaunchDescription(service: string, jobId: string): string {
+export function tapLaunchDescription(service: string, jobId: string, jobNumber?: number | null): string {
   const clean = service.replace(/\s+/g, ' ').trim() || 'Service'
-  return `Express Air Solutions - ${clean} - ${tapReference(jobId)}`
+  return `Express Air Solutions - ${clean} - ${tapReference(jobId, jobNumber)}`
 }
 
 export function buildPaymentForStripeLink(input: {

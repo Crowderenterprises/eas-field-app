@@ -13,6 +13,7 @@ export function stripHome<T extends Tech>(tech: T): T {
   delete next.homeAddress
   delete next.homeLat
   delete next.homeLng
+  next.homeSet = Boolean(techHome(tech))
   return next
 }
 

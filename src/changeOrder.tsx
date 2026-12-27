@@ -2,11 +2,10 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { UPSELL_IDS } from '../shared/changeOrders.ts'
 import { money } from '../shared/format.ts'
-import { commitPrice, commitQuantity } from '../shared/numberField.ts'
+import { commitLinePrice, commitQuantity } from '../shared/numberField.ts'
 import type { CatalogItem, ChangeOrder } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
-import { useSession } from './session.tsx'
 import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { ActionError, Logo, usePage } from './ui.tsx'
@@ -30,7 +29,6 @@ export function JobItemsPage() {
   usePage('Estimate', true)
   const { id = '' } = useParams()
   const { data } = useData()
-  const { session } = useSession()
   const save = useSave()
   const navigate = useNavigate()
   const job = data.jobs.find((item) => item.id === id)
@@ -57,15 +55,6 @@ export function JobItemsPage() {
   }, [job, pending])
 
   if (!job) return <div className="pad">Job not found.</div>
-  if (session?.role === 'technician' && job.status !== 'started' && job.status !== 'completed') {
-    return (
-      <div className="pad stack" data-testid="estimate-locked">
-        <h2>Estimate</h2>
-        <p>Start the job before adding items.</p>
-        <Link className="btn" to={`/jobs/${job.id}`}>Back to the job</Link>
-      </div>
-    )
-  }
 
   const upsells = UPSELL_IDS.map((catalogId) => data.catalog.find((item) => item.id === catalogId && item.active)).filter((item): item is CatalogItem => Boolean(item))
   const total = lines.reduce((sum, line) => sum + line.price, 0)
@@ -74,7 +63,7 @@ export function JobItemsPage() {
     return next.map((line) => ({
       ...line,
       quantity: commitQuantity(line.qtyText ?? String(line.quantity)),
-      price: commitPrice(line.priceText ?? String(line.price), line.price),
+      price: commitLinePrice(line.priceText ?? String(line.price), line.price),
       qtyText: undefined,
       priceText: undefined,
     }))
@@ -163,7 +152,7 @@ export function JobItemsPage() {
           name: customName,
           description: customDescription,
           quantity: commitQuantity(customQty),
-          price: commitPrice(customPrice, 0),
+          price: commitLinePrice(customPrice, 1),
         }])
         setCustomName('')
         setCustomPrice('')
@@ -181,7 +170,7 @@ export function JobItemsPage() {
             onDraft={setCustomQty}
             onCommit={(next) => setCustomQty(String(next))}
           />
-          <input placeholder="Price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitPrice(current, 0)))} />
+          <input placeholder="Price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitLinePrice(current, 1)))} />
         </div>
         <button className="btn secondary" type="submit">Add custom line</button>
       </form>

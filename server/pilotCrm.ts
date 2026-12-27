@@ -1,4 +1,6 @@
 import { disclosureVisible, receiptLines } from '../shared/billing.ts'
+import { techShortName } from '../shared/names.ts'
+import { jobPayCode } from '../shared/jobNumber.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, JobStatus, Payment, StoreData } from '../shared/types.ts'
 import { BLOCKED_CALENDAR_ID, IMPORT_CALENDARS } from './highlevelImport.ts'
@@ -42,7 +44,7 @@ export function snapshotNote(data: StoreData, job: Job) {
     `total: ${money.price.toFixed(2)}`,
     `tip: ${money.tipAmount.toFixed(2)}`,
     pay ? `payment: ${pay.method} ${pay.status} ${pay.reference}` : pending ? `payment: ${pending.method} pending ${pending.reference}` : 'payment: unpaid',
-    pay?.method === 'cash' ? `cash: amount ${pay.amount.toFixed(2)} tip ${pay.tip.toFixed(2)} held by ${data.techs.find((tech) => tech.id === job.techId)?.name ?? 'technician'}` : '',
+    pay?.method === 'cash' ? `cash: amount ${pay.amount.toFixed(2)} tip ${pay.tip.toFixed(2)} held by ${techShortName(data.techs.find((tech) => tech.id === job.techId)?.name, 'technician')}` : '',
     pay && pay.surcharge - (pay.surchargeRefunded ?? 0) > 0 ? `Credit card surcharge: $${(pay.surcharge - (pay.surchargeRefunded ?? 0)).toFixed(2)}` : '',
     job.paySignedAt && job.paySignName ? `signed: yes ${job.paySignName}` : 'signed: no',
     ...(data.changeOrders ?? []).filter((order) => order.jobId === job.id).map((order) => `change order CO${order.number}: ${order.status} new total ${order.newTotal.toFixed(2)}`),
@@ -207,7 +209,7 @@ export async function fileJobDocuments(data: StoreData, env: NodeJS.ProcessEnv, 
     if (!customer || !contactIdFor(data, job)) continue
     const photos = data.photos.filter((photo) => photo.jobId === job.id)
     const money = jobMoney(data, job)
-    const invoiceNo = `INV-${job.id.replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase()}`
+    const invoiceNo = jobPayCode(job)
     const orders = (data.changeOrders ?? []).filter((order) => order.jobId === job.id)
     const invoiceDoc = await buildJobDocument(data, job, 'invoice')
     if (job.status === 'completed' || money.state === 'paid') {
@@ -262,10 +264,12 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
   const jobs = data.jobs.filter((job) => job.customerId === link.localId)
   const lower = tags.map((tag) => tag.toLowerCase())
   for (const job of jobs) {
-    if (lower.includes('job-completed')) job.status = 'completed'
-    else if (lower.includes('job-started')) job.status = 'started'
-    else if (lower.includes('job-on-my-way')) job.status = 'on_my_way'
     const note = [...notes].reverse().find((body) => body.includes(`EAS job ${job.id}`))
+    if (job.status !== 'cancelled' && (jobs.length === 1 || Boolean(note))) {
+      if (lower.includes('job-completed')) job.status = 'completed'
+      else if (lower.includes('job-started')) job.status = 'started'
+      else if (lower.includes('job-on-my-way')) job.status = 'on_my_way'
+    }
     if (note) {
       const status = /status:\s*(scheduled|on_my_way|started|completed)/.exec(note)?.[1] as JobStatus | undefined
       if (status) job.status = status
@@ -299,26 +303,82 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
       job.paySignName = job.paySignName || 'Signed in CRM'
       if (!job.paySignDataUrl) job.paySignDataUrl = 'data:image/png;base64,crm'
     }
-    if ((lower.includes('paid-card') || lower.includes('paid-zelle') || lower.includes('paid-tap') || lower.includes('paid-cash')) && !data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')) {
-      data.payments.push({
-        id: `pay_tag_${job.id}`.slice(0, 40),
-        jobId: job.id,
-        method: lower.includes('paid-cash') ? 'cash' : lower.includes('paid-zelle') ? 'zelle' : lower.includes('paid-tap') ? 'tap_to_pay' : 'card',
-        status: 'succeeded',
-        amount: jobMoney(data, job).price,
-        tip: 0,
-        surcharge: 0,
-        surchargePercent: 0,
-        reference: lower.includes('paid-zelle') ? 'CRM-ZELLE' : 'CRM-PAID',
-        brand: '',
-        last4: '',
-        createdAt: new Date().toISOString(),
-        confirmedAt: new Date().toISOString(),
-        recordedByName: 'HighLevel',
-        recordedByUserId: null,
-      })
+    const paidTag = lower.includes('paid-card') || lower.includes('paid-zelle') || lower.includes('paid-tap') || lower.includes('paid-cash')
+    const notePaid = notes.some((body) => /paid-(card|zelle|tap|cash)/i.test(body) && (body.includes(job.id) || jobs.length === 1))
+    if ((paidTag && (jobs.length === 1 || Boolean(note))) || notePaid) {
+      if (!data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')) {
+        const blob = `${lower.join(' ')} ${notes.join(' ')}`.toLowerCase()
+        data.payments.push({
+          id: `pay_tag_${job.id}`.slice(0, 40),
+          jobId: job.id,
+          method: blob.includes('paid-cash') ? 'cash' : blob.includes('paid-zelle') ? 'zelle' : blob.includes('paid-tap') ? 'tap_to_pay' : 'card',
+          status: 'succeeded',
+          amount: jobMoney(data, job).price,
+          tip: 0,
+          surcharge: 0,
+          surchargePercent: 0,
+          reference: blob.includes('paid-zelle') ? 'CRM-ZELLE' : 'CRM-PAID',
+          brand: '',
+          last4: '',
+          createdAt: new Date().toISOString(),
+          confirmedAt: new Date().toISOString(),
+          recordedByName: 'HighLevel',
+          recordedByUserId: null,
+        })
+      }
+      job.paymentUnknown = false
     }
   }
+}
+
+export function applyPaidInvoices(data: StoreData, invoices: { id: string; contactId: string; amount: number; issueDate: string }[]) {
+  let matched = 0
+  for (const invoice of invoices) {
+    const link = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.remoteId === invoice.contactId)
+    if (!link) continue
+    const reference = `CRM-INV-${invoice.id}`.slice(0, 40)
+    if (data.payments.some((payment) => payment.reference === reference)) continue
+    const jobs = data.jobs.filter((job) => job.customerId === link.localId && job.status !== 'cancelled')
+    const open = jobs.filter((job) => !data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded'))
+    const byDate = open.filter((job) => job.date === invoice.issueDate)
+    const byAmount = open.filter((job) => Math.abs(jobMoney(data, job).price - invoice.amount) < 0.02)
+    const job = byDate.length === 1 ? byDate[0] : byAmount.length === 1 ? byAmount[0] : open.length === 1 ? open[0] : null
+    if (!job) continue
+    const price = jobMoney(data, job).price
+    data.payments.push({
+      id: `pay_inv_${job.id}`.slice(0, 40),
+      jobId: job.id,
+      method: 'card',
+      status: 'succeeded',
+      amount: price,
+      tip: 0,
+      surcharge: 0,
+      surchargePercent: 0,
+      reference,
+      brand: '',
+      last4: '',
+      createdAt: new Date().toISOString(),
+      confirmedAt: new Date().toISOString(),
+      recordedByName: 'HighLevel',
+      recordedByUserId: null,
+    })
+    job.paymentUnknown = false
+    matched += 1
+  }
+  return matched
+}
+
+export function markUnknownImportedPayments(data: StoreData) {
+  let unknown = 0
+  for (const job of data.jobs) {
+    if (!job.paymentUnknown) continue
+    if (data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')) {
+      job.paymentUnknown = false
+      continue
+    }
+    unknown += 1
+  }
+  return unknown
 }
 
 export async function loadCrmState(data: StoreData, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch) {

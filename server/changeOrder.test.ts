@@ -92,9 +92,8 @@ describe('estimate edits and change orders', { concurrency: false }, () => {
       const techConfirm = await post(`${base}/api/jobs/job_helen/payments/zelle-received`, { amount: 478 }, 'technician')
       assert.equal(techConfirm.status, 403)
       const payOriginal = await officeConfirmZelle(base, 'job_helen', 478)
-      assert.equal(payOriginal.status, 200)
-      assert.equal((payOriginal.body.money as { paidAmount: number; balance: number }).paidAmount, 478)
-      assert.equal((payOriginal.body.money as { balance: number }).balance, 0)
+      assert.equal(payOriginal.status, 400)
+      assert.match(String(payOriginal.body.error), /change order/)
 
       const over = await post(`${base}/api/jobs/job_helen/payments/zelle`, { amount: 249 })
       assert.equal(over.status, 400)
@@ -111,7 +110,7 @@ describe('estimate edits and change orders', { concurrency: false }, () => {
       assert.equal(helenOpen?.lines.some((line) => line.name === 'UV light'), true)
       assert.equal(helenOpen?.status, 'started')
 
-      const supplemental = await officeConfirmZelle(base, 'job_helen', 249)
+      const supplemental = await officeConfirmZelle(base, 'job_helen', 727)
       assert.equal(supplemental.status, 200)
       assert.equal((supplemental.body.money as { state: string }).state, 'paid')
       const paidBoot = await j(`${base}/api/bootstrap`)
@@ -121,7 +120,8 @@ describe('estimate edits and change orders', { concurrency: false }, () => {
       assert.equal(invoice.status, 200)
       assert.ok(Array.isArray(invoice.body.originalLines))
       assert.equal((invoice.body.changeOrders as { number: number }[])[0]?.number, 1)
-      assert.ok((invoice.body.paymentsReceived as unknown[]).length >= 2)
+      assert.ok((invoice.body.paymentsReceived as unknown[]).length >= 1)
+      assert.match(String(invoice.body.jobCode ?? invoice.body.number), /^EAS-\d+$/)
       assert.equal(documentName('Estimate', 'Helen Cho', 'helen', '_CO1'), 'Estimate_Helen_Cho_helen_CO1.pdf')
     } finally {
       await close()

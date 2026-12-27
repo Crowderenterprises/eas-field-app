@@ -1,4 +1,5 @@
 import { directionLinks } from './format.ts'
+import { techShortName } from './names.ts'
 import type { JobStatus } from './types.ts'
 
 const BLOCKED = 'enterprisescrowder'
@@ -12,7 +13,7 @@ export function personFirstName(name: string): string {
 export function onMyWaySms(input: { customerName: string; techName: string }): string {
   const first = personFirstName(input.customerName)
   const greeting = first ? `Hi ${first},` : 'Hi there,'
-  const tech = personFirstName(input.techName) || 'your technician'
+  const tech = techShortName(input.techName, 'your technician')
   const message = `${greeting} this is ${tech} with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.`
   if (message.toLowerCase().includes(BLOCKED)) throw new Error('On my way text cannot include that email.')
   return message

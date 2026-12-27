@@ -41,8 +41,10 @@ const MONEY_KEYS = new Set([
   'monetaryValue',
 ])
 
-export function payLabelFor(data: StoreData, job: Job): 'Paid' | 'Awaiting payment' {
-  return jobMoney(data, job).balance <= 0 ? 'Paid' : 'Awaiting payment'
+export function payLabelFor(data: StoreData, job: Job): 'Paid' | 'Awaiting payment' | 'Payment unknown' {
+  const money = jobMoney(data, job)
+  if (money.state === 'unknown') return 'Payment unknown'
+  return money.balance <= 0 ? 'Paid' : 'Awaiting payment'
 }
 
 export function stripMoney<T>(value: T): T {
@@ -61,7 +63,7 @@ function strip(value: unknown): unknown {
 }
 
 export function scopeDispatcher(data: StoreData): StoreData {
-  const jobs = data.jobs.map((job) => ({
+  const jobs = data.jobs.filter((job) => job.status !== 'cancelled').map((job) => ({
     ...job,
     payLabel: payLabelFor(data, job),
     lines: job.lines.map((line) => ({ ...line, price: 0, standardPrice: null })),
@@ -113,6 +115,7 @@ export function dispatcherMayCall(method: string, pathName: string) {
   if (pathName === '/api/dispatch/optimize' && method === 'GET') return true
   if (pathName === '/api/dispatch/optimize/accept' && method === 'POST') return true
   if (pathName === '/api/office/assign-hints' && method === 'GET') return true
+  if (/^\/api\/customers\/[^/]+\/geocode$/.test(pathName) && method === 'POST') return true
   if (/^\/api\/jobs\/[^/]+$/.test(pathName) && method === 'PATCH') return true
   return false
 }

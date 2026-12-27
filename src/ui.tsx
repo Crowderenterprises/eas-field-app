@@ -5,6 +5,8 @@ import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
 import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
 import { payoutWeekdayLabel } from '../shared/payout.ts'
+import { liveRibbonText } from '../shared/liveRibbon.ts'
+import { techShortName } from '../shared/names.ts'
 import { hasOfficeTechSwitch, signInRequiredMessage } from '../shared/signIn.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
 import { useData } from './data.tsx'
@@ -92,7 +94,91 @@ function Tab({ to, label, icon }: { to: string; label: string; icon: 'jobs' | 'r
 
 function Ribbon() {
   const { data } = useData()
-  return <div className="ribbon">{data.sampleData === false ? 'Live jobs · nothing is texted' : 'Sample data · nothing is sent or charged'}</div>
+  return <div className="ribbon">{liveRibbonText({ sampleData: data.sampleData, customerTexts: data.customerTexts, liveCharges: data.liveCharges })}</div>
+}
+
+function RefreshButton() {
+  const { reload } = useData()
+  const [busy, setBusy] = useState(false)
+  return (
+    <button
+      className="btn secondary inline refresh-btn"
+      type="button"
+      data-testid="refresh-data"
+      disabled={busy}
+      onClick={() => {
+        setBusy(true)
+        void reload({ quiet: true }).finally(() => setBusy(false))
+      }}
+    >
+      {busy ? 'Refreshing…' : 'Refresh'}
+    </button>
+  )
+}
+
+function PullToRefresh() {
+  const { reload } = useData()
+  const [label, setLabel] = useState('')
+  const startY = useRef(0)
+  const armed = useRef(false)
+  const distance = useRef(0)
+  const busy = useRef(false)
+
+  useEffect(() => {
+    const atTop = () => (window.scrollY || document.documentElement.scrollTop || 0) <= 0
+    const blocked = () => Boolean(document.querySelector('.sheet-back'))
+    const onStart = (event: TouchEvent) => {
+      if (busy.current || blocked() || !atTop()) {
+        armed.current = false
+        return
+      }
+      startY.current = event.touches[0]?.clientY ?? 0
+      armed.current = true
+      distance.current = 0
+    }
+    const onMove = (event: TouchEvent) => {
+      if (!armed.current || busy.current) return
+      const y = event.touches[0]?.clientY ?? 0
+      const dy = y - startY.current
+      if (dy <= 0 || !atTop()) {
+        distance.current = 0
+        setLabel('')
+        return
+      }
+      distance.current = dy
+      if (dy > 8) event.preventDefault()
+      setLabel(dy >= 64 ? 'Release to refresh' : 'Pull to refresh')
+    }
+    const onEnd = () => {
+      if (!armed.current) return
+      armed.current = false
+      const shouldRefresh = distance.current >= 64
+      distance.current = 0
+      if (!shouldRefresh) {
+        setLabel('')
+        return
+      }
+      busy.current = true
+      setLabel('Refreshing…')
+      void reload({ quiet: true }).finally(() => {
+        busy.current = false
+        setLabel('')
+      })
+    }
+    window.addEventListener('touchstart', onStart, { passive: true })
+    window.addEventListener('touchmove', onMove, { passive: false })
+    window.addEventListener('touchend', onEnd)
+    window.addEventListener('touchcancel', onEnd)
+    return () => {
+      window.removeEventListener('touchstart', onStart)
+      window.removeEventListener('touchmove', onMove)
+      window.removeEventListener('touchend', onEnd)
+      window.removeEventListener('touchcancel', onEnd)
+    }
+  }, [reload])
+
+  if (!label) return null
+  return <div className="pull-refresh" data-testid="pull-refresh" role="status">{label}</div>
 }
 
 export function TechChrome({ children }: { children: ReactNode }) {
@@ -104,11 +190,13 @@ export function TechChrome({ children }: { children: ReactNode }) {
         <header className="topbar">
           {page?.back ? <BackButton /> : <Logo small />}
           <h1>{page?.title ?? 'Express Air'}</h1>
+          <RefreshButton />
           <ThemeSwitch />
           {hasOfficeTechSwitch(session) && <Link className="btn secondary inline" to="/office" data-testid="office-view">Office view</Link>}
           <AccountBar />
         </header>
         <Ribbon />
+        <PullToRefresh />
         <div className="page-body">{children}</div>
         {page?.back && (
           <nav className="thumbbar" aria-label="Page actions">
@@ -164,11 +252,13 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
       </aside>
       <div className="office-main">
         <div className="office-top">
+          <RefreshButton />
           <ThemeSwitch />
           {hasOfficeTechSwitch(session) && <Link className="btn secondary inline" to="/today" data-testid="my-jobs">My jobs</Link>}
           <AccountBar />
         </div>
         <Ribbon />
+        <PullToRefresh />
         {children}
       </div>
       <nav className="office-bottom" aria-label={dispatcher ? 'Dispatcher' : 'Office'}>
@@ -265,7 +355,7 @@ export function WhoButton() {
   const { data } = useData()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
-  const label = session?.role === 'technician' ? (session.name.split(' ')[0] ?? 'Switch') : session?.role === 'dispatcher' ? 'Naomi' : 'Office'
+  const label = session?.role === 'technician' ? techShortName(session.name, 'Switch') : session?.role === 'dispatcher' ? 'Naomi' : 'Office'
   const demoSwitch = !session?.token && data.sampleData !== false
   const roster = data.demoIdentities ?? data.techs.filter((tech) => tech.active).map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))
   useSheetLock(open)

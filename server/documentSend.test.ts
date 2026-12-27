@@ -47,7 +47,7 @@ describe('document send and pilot store', { concurrency: false }, () => {
       const store = new Store(file)
       const boot = await store.bootstrap()
       assert.equal((boot.jobs as unknown[]).length, 0)
-      assert.equal((boot.techs as { name: string }[])[0]?.name, 'Mr. Crowder')
+      assert.equal((boot.techs as { name: string }[])[0]?.name, 'Ben')
       assert.equal(existsSync(file), false)
       const window = pilotJobWindow(new Date('2026-12-26T17:00:00Z'))
       assert.equal(window.startDate, '2026-12-14')

@@ -32,8 +32,14 @@ export function jobMoney(data: StoreData, job: Job): JobMoney {
   else if (paidAmount > 0) state = 'partial'
   else if (pending) state = 'pending'
   else if (linkSent) state = 'link_sent'
+  else if (job.paymentUnknown) state = 'unknown'
   else state = 'unpaid'
-  return { price, paidAmount, tipAmount, balance, state }
+  const openBalance = state === 'unknown' ? 0 : balance
+  return { price, paidAmount, tipAmount, balance: openBalance, state }
+}
+
+export function jobOnBoard(job: Job): boolean {
+  return job.status !== 'cancelled'
 }
 
 export function isDnd(job: Job): boolean {
@@ -291,7 +297,7 @@ export type Dashboard = {
 
 export function dashboard(data: StoreData, todayISO: string): Dashboard {
   const week = weekRange(todayISO)
-  const weekJobs = data.jobs.filter((job) => job.date >= week.start && job.date <= week.end)
+  const weekJobs = data.jobs.filter((job) => job.status !== 'cancelled' && job.date >= week.start && job.date <= week.end)
   const payDay = (iso: string) => nyDateISO(new Date(iso))
   const inWeek = (iso: string) => {
     const day = payDay(iso)
@@ -300,14 +306,14 @@ export function dashboard(data: StoreData, todayISO: string): Dashboard {
   const weekPayments = data.payments.filter((p) => p.status === 'succeeded' && inWeek(p.createdAt))
   const revenue = round2(weekPayments.reduce((sum, p) => sum + p.amount, 0))
   const tips = round2(weekPayments.reduce((sum, p) => sum + p.tip, 0))
-  const open = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).balance > 0)
+  const open = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).balance > 0 && jobMoney(data, job).state !== 'unknown')
   const unpaid = round2(open.reduce((sum, job) => sum + jobMoney(data, job).balance, 0))
   const pending = data.payments.filter((p) => p.status === 'pending' && p.method === 'zelle')
   const mb = settlementReport(data, week.start, week.end)
   const days = eachDate(week.start, week.end).map((date) => ({
     date,
     label: weekdayShort(date),
-    jobs: data.jobs.filter((job) => job.date === date).length,
+    jobs: data.jobs.filter((job) => job.status !== 'cancelled' && job.date === date).length,
     revenue: round2(
       data.payments
         .filter((p) => p.status === 'succeeded' && payDay(p.createdAt) === date)

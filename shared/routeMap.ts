@@ -56,6 +56,17 @@ export function needsGeocode(lat: number, lng: number): boolean {
   return !validCoords(lat, lng) || isPlaceholderCoords(lat, lng)
 }
 
+/** True when stored coords are missing, still the import placeholder, or the address changed after the last lookup. */
+export function customerNeedsGeocode(customer: {
+  lat: number
+  lng: number
+  geocodedAddress?: string
+}, address: string): boolean {
+  if (needsGeocode(customer.lat, customer.lng)) return true
+  const saved = customer.geocodedAddress?.trim() ?? ''
+  return Boolean(saved) && saved !== address.replace(/\s+/g, ' ').trim()
+}
+
 export function routeCacheKey(points: LatLng[]): string {
   return points.map((point) => `${point.lng.toFixed(5)},${point.lat.toFixed(5)}`).join(';')
 }

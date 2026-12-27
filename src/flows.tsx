@@ -8,9 +8,14 @@ import { buildPreviews } from '../shared/preview.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
+import { techShortName } from '../shared/names.ts'
 import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, stripeAppLinks, terminalIosUrl } from '../shared/stripeApps.ts'
 import { tapDescription, tapReference } from '../shared/tapPay.ts'
+
+function jobMemo(job: { id: string; jobNumber?: number | null }) {
+  return tapReference(job.id, job.jobNumber)
+}
 import type { PayLink, Payment } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -76,7 +81,7 @@ export function PayHub() {
       {pendingOrder && (
         <section className="card stack" data-testid="pay-change-order-lock">
           <strong>Change order CO{pendingOrder.number} needs a signature</strong>
-          <p>The original signed amount stays payable. The added amount stays locked until the change order is signed.</p>
+          <p>Payment stays locked until the customer signs the change order.</p>
           <Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link>
         </section>
       )}
@@ -117,7 +122,7 @@ export function PayHub() {
           <Link className="btn" to={`/jobs/${job.id}/sign`} data-testid="get-signature-first">Get signature first</Link>
         </section>
       )}
-      {summary.balance > 0 && !pending && jobSigned(data, job) && (
+      {summary.balance > 0 && !pending && jobSigned(data, job) && !pendingOrder && (
         <section className="stack" data-testid="pay-hub-actions">
           <Link className="btn tap-launch" to={`/jobs/${job.id}/tap-stripe`} data-testid="tap-pay-hub">Tap to Pay</Link>
           <button
@@ -139,7 +144,7 @@ export function PayHub() {
               name={data.settings.zelleName || 'CROWDER AIR SOLUTIONS LLC'}
               tag={data.settings.zelleContact || 'expressairsolutions'}
               amount={due}
-              memo={tapReference(job.id)}
+              memo={jobMemo(job)}
               disclosureVisible={data.surchargePlan.disclosureVisible}
               audience="tech"
             />
@@ -217,10 +222,11 @@ function PaymentForStripeTap() {
   const [showInstall, setShowInstall] = useState(false)
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   const tip = round2(summary.balance * (tipPct / 100))
   const choice = cardChoice ?? 'unknown'
   const totals = tapLaunchTotals(summary.balance, tip, choice, data.surchargePlan)
-  const reference = tapReference(job.id)
+  const reference = jobMemo(job)
 
   async function openApp() {
     const started = await save.run(() => save.post<{ url: string }>(`/api/jobs/${job!.id}/tap/start`, { tip, cardChoice: choice }))
@@ -316,6 +322,7 @@ function StripeAppTapFlow() {
   const [officeId, setOfficeId] = useState('')
   const description = job && customer ? tapDescription({
     jobId: job.id,
+    jobNumber: job.jobNumber,
     customerName: customer.name,
     services: job.lines.map((line) => line.name),
     date: job.date,
@@ -357,10 +364,11 @@ function StripeAppTapFlow() {
 
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   const app = (data.tapApp ?? data.settings.tapToPayProvider) === 'stripe_dashboard' ? 'stripe_dashboard' : 'stripe_terminal'
   const links = stripeAppLinks(app)
   const enter = summary.balance
-  const reference = tapReference(job.id)
+  const reference = jobMemo(job)
   const android = /android/i.test(navigator.userAgent)
   const iosUrl = terminalIosUrl(data.stripeTerminalIosUrl)
   const office = session?.role === 'owner' || session?.role === 'office'
@@ -520,6 +528,7 @@ export function TapFlow() {
   const [funding, setFunding] = useState<CardFunding | null>(null)
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   const tip = customTip !== '' ? round2(Number(customTip) || 0) : round2(amount * (tipPct / 100))
   const surcharge = 0
   const total = round2(amount + surcharge + tip)
@@ -637,10 +646,12 @@ export function LinkFlow() {
 
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   const dnd = isDnd(job)
   const preview = url ? buildPreviews(summary.balance, url, data.surchargePlan.disclosureVisible, {
     customerName: customer.name,
     jobId: job.id,
+    jobNumber: job.jobNumber,
     zelleTag: data.settings.zelleContact,
     zelleName: data.settings.zelleName,
   }) : null
@@ -709,8 +720,9 @@ export function CashFlow() {
   const [tip, setTip] = useState(0)
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   const tech = data.techs.find((entry) => entry.id === job.techId)
-  const techName = tech?.name.split(' ')[0] || 'the technician'
+  const techName = techShortName(tech?.name)
   if (summary.state === 'paid') {
     return (
       <div className="pad stack">
@@ -761,6 +773,7 @@ export function ZelleFlow() {
   const [amount, setAmount] = useState(String(summary?.balance ?? 0))
   if (!job || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   if (summary.state === 'pending') {
     return (
       <div className="pad stack" data-testid="zelle-waiting">
@@ -807,6 +820,7 @@ type PayView = {
   held?: boolean
   pendingMethod?: string | null
   signed?: boolean
+  changeOrderPending?: boolean
   signatureName?: string
   surchargePercent?: number
   surchargeEnabled?: boolean
@@ -978,6 +992,11 @@ export function PayPage() {
             </div>
             {invoice && <InvoiceDocument invoice={invoice} asReceipt />}
           </div>
+        ) : view.changeOrderPending ? (
+          <section className="card stack" data-testid="pay-change-order-lock">
+            <h2>The customer needs to sign the change order first.</h2>
+            <p>Payment stays locked until the change order is signed.</p>
+          </section>
         ) : !signed ? (
           <section className="card stack" data-testid="sign-before-pay">
             <h2>The customer needs to sign the estimate first.</h2>
@@ -1213,9 +1232,10 @@ export function ZelleQrPage() {
   const { job, summary, data } = useJob()
   if (!job || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
   return (
     <div className="zelle-full" data-testid="zelle-fullscreen">
-      <ZellePanel name="CROWDER AIR SOLUTIONS LLC" tag="expressairsolutions" amount={summary.balance} memo={tapReference(job.id)} disclosureVisible={data.surchargePlan.disclosureVisible} audience="tech" />
+      <ZellePanel name="CROWDER AIR SOLUTIONS LLC" tag="expressairsolutions" amount={summary.balance} memo={jobMemo(job)} disclosureVisible={data.surchargePlan.disclosureVisible} audience="tech" />
       <Link className="btn secondary" to={`/jobs/${job.id}`}>Close</Link>
     </div>
   )

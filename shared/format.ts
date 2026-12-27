@@ -1,3 +1,4 @@
+import { needsGeocode } from './routeMap.ts'
 import type { Customer, JobPayState, JobStatus, PayMethod } from './types.ts'
 
 export const TZ = 'America/New_York'
@@ -138,7 +139,7 @@ export function directionLinks(address: string, point?: { lat?: number | null; l
   const q = encodeURIComponent(address)
   const lat = point?.lat
   const lng = point?.lng
-  const known = typeof lat === 'number' && typeof lng === 'number' && Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && !(lat === 0 && lng === 0)
+  const known = typeof lat === 'number' && typeof lng === 'number' && !needsGeocode(lat, lng)
   return {
     google: `https://www.google.com/maps/dir/?api=1&destination=${q}`,
     apple: `https://maps.apple.com/?daddr=${q}`,
@@ -151,6 +152,7 @@ export const STATUS_LABEL: Record<JobStatus, string> = {
   on_my_way: 'On my way',
   started: 'In progress',
   completed: 'Completed',
+  cancelled: 'Cancelled',
 }
 
 export const NEXT_STATUS: Record<JobStatus, JobStatus | null> = {
@@ -158,6 +160,7 @@ export const NEXT_STATUS: Record<JobStatus, JobStatus | null> = {
   on_my_way: 'started',
   started: 'completed',
   completed: null,
+  cancelled: null,
 }
 
 export const PREV_STATUS: Record<JobStatus, JobStatus | null> = {
@@ -165,6 +168,7 @@ export const PREV_STATUS: Record<JobStatus, JobStatus | null> = {
   on_my_way: 'scheduled',
   started: 'on_my_way',
   completed: 'started',
+  cancelled: null,
 }
 
 export const PAY_LABEL: Record<JobPayState, string> = {
@@ -173,6 +177,7 @@ export const PAY_LABEL: Record<JobPayState, string> = {
   pending: 'Zelle pending',
   partial: 'Partial',
   paid: 'Paid',
+  unknown: 'payment unknown (imported)',
 }
 
 export const METHOD_LABEL: Record<PayMethod, string> = {

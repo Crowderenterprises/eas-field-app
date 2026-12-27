@@ -8,6 +8,7 @@ import { Logo, usePage } from './ui.tsx'
 export type InvoiceView = {
   id: string
   number: string
+  jobCode?: string
   customerName: string
   lines: { name: string; price: number }[]
   originalLines?: { name: string; price: number }[]
@@ -43,6 +44,7 @@ export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: Invoi
   return (
     <article className="receipt invoice-sheet" data-testid="invoice-sheet">
       <p className="tiny">Invoice {invoice.number}</p>
+      {invoice.jobCode ? <p className="tiny" data-testid="invoice-job-code">Job {invoice.jobCode}</p> : null}
       <Logo small />
       <strong>{invoice.business}</strong>
       <p className="muted">{invoice.legalName}</p>

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { BRAND, REVIEW_URL, ZELLE } from '../shared/brand.ts'
 import { addDays, timestampNY, weekRange } from '../shared/format.ts'
 import { reviewPreview } from '../shared/preview.ts'
+import { assignJobNumbers } from '../shared/jobNumber.ts'
 import { previousWeek } from '../shared/selectors.ts'
 import type {
   CatalogItem,
@@ -286,6 +287,7 @@ function makeJob(input: JobInput): Job {
     onMyWaySentAt: null,
     onMyWayTexted: false,
     arrivedAt: input.status === 'started' || input.status === 'completed' ? timestampNY(input.date, 8, 5) : null,
+    completedAt: input.status === 'completed' ? timestampNY(input.date, 11, 0) : null,
     estimateSignToken: '',
     estimateSignUrl: '',
     estimateRemoteId: '',
@@ -595,6 +597,7 @@ export function createSeed(today: string): StoreData {
       effectiveDate: job.date,
     }
   }
+  assignJobNumbers(jobs)
   return data
 }
 
@@ -602,7 +605,7 @@ export function createLiveStore(today: string): StoreData {
   const seeded = createSeed(today)
   return {
     ...seeded,
-    techs: [sampleTech('tech_crowder', BRAND.owner, BRAND.phone, 0.3, '#1B354B', [])],
+    techs: [sampleTech('tech_crowder', 'Ben', BRAND.phone, 0.3, '#1B354B', [])],
     customers: [],
     jobs: [],
     payments: [],

@@ -29,7 +29,7 @@ import {
 } from '../shared/routeMap.ts'
 import type { HomePoint } from '../shared/homePrivacy.ts'
 import type { Customer, Job } from '../shared/types.ts'
-import { api } from './api.ts'
+import { api, post } from './api.ts'
 import { useTheme } from './theme.tsx'
 
 setWorkerUrl(workerUrl)
@@ -83,17 +83,16 @@ async function resolvePoint(customer: Customer): Promise<LatLng | null> {
   }
   const query = geocodeQuery(formatAddress(customer))
   const cached = readCache<LatLng>(GEOCODE_CACHE, query.toLowerCase())
-  if (cached && validCoords(cached.lat, cached.lng)) return cached
+  if (cached && validCoords(cached.lat, cached.lng) && !needsGeocode(cached.lat, cached.lng)) return cached
   try {
-    const found = await api<LatLng>(`/api/geocode?q=${encodeURIComponent(query)}`)
-    if (validCoords(found.lat, found.lng)) {
+    const found = await post<LatLng>(`/api/customers/${encodeURIComponent(customer.id)}/geocode`)
+    if (validCoords(found.lat, found.lng) && !needsGeocode(found.lat, found.lng)) {
       writeCache(GEOCODE_CACHE, query.toLowerCase(), found)
       return found
     }
   } catch {
-    /* Fall through to any stored point. */
+    /* Unknown locations stay off the downtown placeholder pin. */
   }
-  if (validCoords(customer.lat, customer.lng)) return { lat: customer.lat, lng: customer.lng }
   return null
 }
 
@@ -137,6 +136,7 @@ export function RouteMap({
   onLegs,
   home = null,
   onHomeDrive,
+  onUnknown,
 }: {
   jobs: Job[]
   customers: Customer[]
@@ -145,6 +145,7 @@ export function RouteMap({
   onLegs?: (labels: Record<string, string>) => void
   home?: HomePoint | null
   onHomeDrive?: (label: string) => void
+  onUnknown?: (jobIds: string[]) => void
 }) {
   const { theme } = useTheme()
   const host = useRef<HTMLDivElement | null>(null)
@@ -162,12 +163,14 @@ export function RouteMap({
   const onSelectRef = useRef(onSelect)
   const onLegsRef = useRef(onLegs)
   const onHomeDriveRef = useRef(onHomeDrive)
+  const onUnknownRef = useRef(onUnknown)
   const jobsRef = useRef(jobs)
   const customersRef = useRef(customers)
   const homeRef = useRef(home)
   onSelectRef.current = onSelect
   onLegsRef.current = onLegs
   onHomeDriveRef.current = onHomeDrive
+  onUnknownRef.current = onUnknown
   jobsRef.current = jobs
   customersRef.current = customers
   homeRef.current = home
@@ -203,14 +206,23 @@ export function RouteMap({
         next.push({ id: 'here', label: 'You', lat: here.lat, lng: here.lng })
       }
       let number = 0
+      const unknown: string[] = []
       for (const job of jobsRef.current) {
         const customer = customersRef.current.find((item) => item.id === job.customerId)
-        if (!customer) continue
+        if (!customer) {
+          unknown.push(job.id)
+          continue
+        }
         const point = await resolvePoint(customer)
-        if (!point || cancelled) continue
+        if (cancelled) return
+        if (!point) {
+          unknown.push(job.id)
+          continue
+        }
         number += 1
         next.push({ id: job.id, label: String(number), lat: point.lat, lng: point.lng })
       }
+      if (!cancelled) onUnknownRef.current?.(unknown)
       if (homePoint && validCoords(homePoint.lat, homePoint.lng) && number > 0) {
         next.push({ id: 'home-end', label: 'Home', lat: homePoint.lat, lng: homePoint.lng })
       }

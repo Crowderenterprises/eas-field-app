@@ -435,12 +435,22 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await lookupGeocode(String(req.query.q ?? '')))
   }))
 
+  app.post('/api/customers/:id/geocode', asyncRoute(async (req, res) => {
+    const point = await store.geocodeCustomer(String(req.params.id ?? ''))
+    if (!point) throw new HttpError(404, 'Address was not found.')
+    res.json(point)
+  }))
+
   app.post('/api/demo/reset', asyncRoute(async (_req, res) => {
     res.json(await store.reset())
   }))
 
   app.patch('/api/settings', asyncRoute(async (req, res) => {
     res.json(await store.saveSettings(req.body ?? {}))
+  }))
+
+  app.post('/api/office/crm-history', asyncRoute(async (_req, res) => {
+    res.json(await store.importHighLevelHistory())
   }))
 
   app.get('/api/office/customers', asyncRoute(async (req, res) => {

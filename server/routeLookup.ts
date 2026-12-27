@@ -1,6 +1,7 @@
 import { HttpError } from './store.ts'
 import {
   geocodeQuery,
+  needsGeocode,
   osrmPath,
   osrmTablePath,
   osrmTripPath,
@@ -17,6 +18,15 @@ import type { DriveMatrix } from '../shared/routeOptimize.ts'
 const USER_AGENT = 'ExpressAirFieldApp/1.0 (https://expressairsolutions.com; technician route map)'
 const OSRM_BASE = 'https://router.project-osrm.org'
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search'
+const CENSUS = 'https://geocoding.geo.census.gov/geocoder/locations/onelineaddress'
+
+/** Live lookups stay on. Tests skip the network unless GEOCODE=on. */
+export function customerGeocodeOn(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.GEOCODE === 'on') return true
+  if (env.GEOCODE === 'off') return false
+  if (env.NODE_TEST_CONTEXT) return false
+  return true
+}
 
 type FetchLike = typeof fetch
 
@@ -128,15 +138,39 @@ function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function geocodeOnce(query: string): Promise<LatLng | null> {
+async function nominatimOnce(query: string): Promise<LatLng | null> {
   const url = `${NOMINATIM}?format=jsonv2&limit=1&countrycodes=us&q=${encodeURIComponent(query)}`
   const body = await readJson(url)
   if (!Array.isArray(body) || body.length === 0) return null
   const row = body[0] as { lat?: unknown; lon?: unknown }
   const lat = Number(row.lat)
   const lng = Number(row.lon)
-  if (!validCoords(lat, lng)) return null
+  if (!validCoords(lat, lng) || needsGeocode(lat, lng)) return null
   return { lat, lng }
+}
+
+async function censusOnce(query: string): Promise<LatLng | null> {
+  const url = `${CENSUS}?benchmark=Public_AR_Current&format=json&address=${encodeURIComponent(query)}`
+  const body = await readJson(url) as { result?: { addressMatches?: { coordinates?: { x?: unknown; y?: unknown } }[] } }
+  const match = body.result?.addressMatches?.[0]?.coordinates
+  const lat = Number(match?.y)
+  const lng = Number(match?.x)
+  if (!validCoords(lat, lng) || needsGeocode(lat, lng)) return null
+  return { lat, lng }
+}
+
+async function geocodeOnce(query: string): Promise<LatLng | null> {
+  try {
+    const found = await nominatimOnce(query)
+    if (found) return found
+  } catch {
+    /* Census is the free fallback when OpenStreetMap misses or is down. */
+  }
+  try {
+    return await censusOnce(query)
+  } catch {
+    return null
+  }
 }
 
 export async function lookupGeocode(rawQuery: string): Promise<LatLng> {

@@ -6,6 +6,7 @@ import { payLinkSms } from './payLinkMessage.ts'
 export function buildPreviews(amount: number, url: string, disclosureVisible = false, payLink?: {
   customerName: string
   jobId: string
+  jobNumber?: number | null
   zelleTag?: string
   zelleName?: string
 }): {
@@ -16,7 +17,7 @@ export function buildPreviews(amount: number, url: string, disclosureVisible = f
 } {
   const notice = disclosureVisible ? SURCHARGE_DISCLOSURE : ''
   const sms = payLink
-    ? payLinkSms({ customerName: payLink.customerName, amount, url, jobId: payLink.jobId, zelleTag: payLink.zelleTag, zelleName: payLink.zelleName })
+    ? payLinkSms({ customerName: payLink.customerName, amount, url, jobId: payLink.jobId, jobNumber: payLink.jobNumber, zelleTag: payLink.zelleTag, zelleName: payLink.zelleName })
     : `${BRAND.name}: Your balance is ${money(amount)}. TEST link, nothing is charged yet:\n${url}${notice ? `\n${notice}` : ''}\nQuestions: ${BRAND.phone}\n${BRAND.email}`
   const emailBody = [
     'Hello,',

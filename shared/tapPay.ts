@@ -1,10 +1,11 @@
 import { surchargePlanFromEnv, type SurchargePlan } from './billing.ts'
 import { round2 } from './format.ts'
+import { jobPayCode } from './jobNumber.ts'
 
 const TAP_DESCRIPTION_LIMIT = 200
 
-export function tapDescription(input: { jobId: string; customerName: string; services: string[]; date: string }): string {
-  const code = tapReference(input.jobId)
+export function tapDescription(input: { jobId: string; jobNumber?: number | null; customerName: string; services: string[]; date: string }): string {
+  const code = tapReference(input.jobId, input.jobNumber)
   const date = /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? `${input.date.slice(5, 7)}/${input.date.slice(8, 10)}` : input.date.slice(0, 5)
   const name = input.customerName.replace(/\s+/g, ' ').trim() || 'Customer'
   const services = input.services.map((service) => service.replace(/\s+/g, ' ').trim()).filter(Boolean)
@@ -35,9 +36,8 @@ function fitServiceList(services: string[], budget: number): string {
   return kept.join(', ')
 }
 
-export function tapReference(jobId: string): string {
-  const shortId = jobId.startsWith('job_') ? jobId.slice(4) : jobId
-  return `EAS-${shortId}`
+export function tapReference(jobId: string, jobNumber?: number | null): string {
+  return jobPayCode({ id: jobId, jobNumber })
 }
 
 export function readTapReference(text: string): string | null {
@@ -45,9 +45,15 @@ export function readTapReference(text: string): string | null {
   return match ? match[1].toLowerCase() : null
 }
 
-export function jobIdForTapReference(jobIds: string[], reference: string): string | null {
-  const shortId = reference.toLowerCase()
-  return jobIds.find((id) => tapReference(id).toLowerCase() === `eas-${shortId}` || id.toLowerCase() === shortId || id.toLowerCase() === `job_${shortId}`) ?? null
+export function jobIdForTapReference(jobs: Array<string | { id: string; jobNumber?: number | null }>, reference: string): string | null {
+  const shortId = reference.toLowerCase().replace(/^eas-/, '')
+  for (const job of jobs) {
+    const id = typeof job === 'string' ? job : job.id
+    const number = typeof job === 'string' ? null : job.jobNumber
+    if (typeof number === 'number' && String(number) === shortId) return id
+    if (tapReference(id).toLowerCase() === `eas-${shortId}` || id.toLowerCase() === shortId || id.toLowerCase() === `job_${shortId}`) return id
+  }
+  return null
 }
 
 export function tapCreditFee(_balance: number, _plan: SurchargePlan = surchargePlanFromEnv()): number {

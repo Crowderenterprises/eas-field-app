@@ -1,6 +1,6 @@
 export type Role = 'owner' | 'office' | 'dispatcher' | 'technician'
 
-export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
+export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed' | 'cancelled'
 
 export type JobSource = 'direct' | 'mister_brush'
 
@@ -8,7 +8,7 @@ export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'ze
 
 export type PayStatus = 'pending' | 'succeeded' | 'failed'
 
-export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid'
+export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid' | 'unknown'
 
 export type TipSplit = 'tech' | 'house' | 'split'
 
@@ -46,6 +46,8 @@ export type Tech = {
   homeAddress?: string
   homeLat?: number | null
   homeLng?: number | null
+  /** Present when home coords are stripped for office. True when a home start is saved. */
+  homeSet?: boolean
 }
 
 export type Customer = {
@@ -61,6 +63,8 @@ export type Customer = {
   lat: number
   lng: number
   notes: string
+  /** Address string that produced the stored lat/lng. */
+  geocodedAddress?: string
 }
 
 export type CatalogItem = {
@@ -119,13 +123,17 @@ export type Job = {
   onMyWaySentAt: string | null
   onMyWayTexted: boolean
   arrivedAt: string | null
+  completedAt?: string | null
+  jobNumber?: number | null
   estimateSignToken: string
   estimateSignUrl: string
   estimateRemoteId: string
   estimateRemoteNumber: string
   estimateRemoteStatus: string
   routeOrder?: number
-  payLabel?: 'Paid' | 'Awaiting payment'
+  payLabel?: 'Paid' | 'Awaiting payment' | 'Payment unknown'
+  /** Imported from the CRM with no paid tag, note, or invoice. */
+  paymentUnknown?: boolean
 }
 
 export type ChangeOrderLine = {
@@ -404,7 +412,7 @@ export type AuditEntry = {
   at: string
   actor: string
   role: string
-  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test' | 'assign' | 'tech_home'
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test' | 'assign' | 'tech_home' | 'tech_name'
   detail: string
   userId: string | null
 }

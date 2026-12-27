@@ -69,7 +69,7 @@ export function applyOfficeConfig(data: StoreData, env: NodeJS.ProcessEnv = proc
   if (!data.techs.some((tech) => tech.id === OWNER_TECH_ID)) {
     data.techs.unshift({
       id: OWNER_TECH_ID,
-      name: 'Mr. Crowder',
+      name: 'Ben',
       phone: '',
       commissionRate: 0.3,
       color: '#1B354B',

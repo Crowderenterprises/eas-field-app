@@ -43,9 +43,11 @@ export function readiness(env: NodeJS.ProcessEnv = process.env) {
       sends: sendArmed,
       tokenSet,
       reason: sendArmed ? 'armed' as const : 'not_configured' as const,
-      note: tokenSet
-        ? 'A HighLevel token is present. Nothing is sent unless HIGHLEVEL_SEND=1, and this build still does not message customers.'
-        : 'Completed jobs, payments, notes, and signed estimates are queued in the app. HighLevel is not called until you add HIGHLEVEL_TOKEN and set HIGHLEVEL_SEND=1.',
+      note: sendArmed
+        ? 'HighLevel sending is on. Job updates are written to HighLevel, and a confirmed send can text or email the customer.'
+        : tokenSet
+          ? 'A HighLevel token is present. Nothing is sent unless HIGHLEVEL_SEND=1, and this build still does not message customers.'
+          : 'Completed jobs, payments, notes, and signed estimates are queued in the app. HighLevel is not called until you add HIGHLEVEL_TOKEN and set HIGHLEVEL_SEND=1.',
     },
     calendar: {
       mode: calendar.mode,

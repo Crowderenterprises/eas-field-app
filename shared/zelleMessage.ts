@@ -26,6 +26,7 @@ function guard(message: string): string {
 export function zelleSteps(input: {
   amount: number
   jobId: string
+  jobNumber?: number | null
   zelleTag?: string
   zelleName?: string
 }): string[] {
@@ -34,7 +35,7 @@ export function zelleSteps(input: {
     `2. Send to: ${zelleTag(input.zelleTag)}`,
     `3. Check the name says ${zellePayee(input.zelleName)}.`,
     `4. Amount: ${payLinkAmount(input.amount)}`,
-    `5. Memo: ${tapReference(input.jobId)}`,
+    `5. Memo: ${tapReference(input.jobId, input.jobNumber)}`,
   ]
 }
 
@@ -42,6 +43,7 @@ export function zelleSendMessage(input: {
   customerName: string
   amount: number
   jobId: string
+  jobNumber?: number | null
   zelleTag?: string
   zelleName?: string
 }): string {

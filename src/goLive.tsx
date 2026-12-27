@@ -8,7 +8,7 @@ import { usePage } from './ui.tsx'
 
 type Readiness = {
   demo: boolean
-  liveCharges: false
+  liveCharges: boolean
   auth: { mode: string; accountsReady: boolean; storesPasswords: boolean; missing: string[]; note: string }
   storage: { active: string; durableReady: boolean; note: string }
   payments: { id: string; name: string; state: string; now: string; needs: string }[]
@@ -42,7 +42,11 @@ export function GoLivePage({ office = false }: { office?: boolean }) {
         <h1>Setup</h1>
         <ThemeSwitch />
       </div>
-      <p className="muted">The sample day stays as it is. Nothing here charges a card, texts a customer, or writes to HighLevel.</p>
+      <p className="muted">{data?.sampleData === false
+        ? (ready?.crm.sends || ready?.liveCharges
+          ? `Live pilot. ${ready?.liveCharges ? 'Real card charges are on.' : 'Card charges stay in test mode.'} ${ready?.crm.sends ? 'Customer texts and HighLevel writes are on.' : 'Customer texts stay off until HIGHLEVEL_SEND=1.'}`
+          : 'Live jobs. Nothing is texted until HIGHLEVEL_SEND=1, and live card charges stay off until LIVE_PAYMENTS=1.')
+        : 'The sample day stays as it is. Nothing here charges a card, texts a customer, or writes to HighLevel.'}</p>
       {error && <p className="error">{error}</p>}
       {ready && (
         <>
@@ -63,7 +67,7 @@ export function GoLivePage({ office = false }: { office?: boolean }) {
           </section>
           <section className="card stack">
             <h2>Payments</h2>
-            <p>Live charges are off.</p>
+            <p>{ready.liveCharges ? 'Live charges are on.' : 'Live charges are off.'}</p>
             {ready.payments.map((item) => (
               <p key={item.id}><strong>{item.name} · {item.state === 'ready' ? 'Ready in test mode' : 'Blocked'}.</strong> {item.now} {item.needs}</p>
             ))}

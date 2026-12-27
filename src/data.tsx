@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SurchargePlan } from '../shared/billing.ts'
 import type { StatementLine } from '../shared/selectors.ts'
 import type { StoreData } from '../shared/types.ts'
@@ -32,13 +32,15 @@ export type TechPaySummary = {
 }
 
 export type DemoIdentity = { id: string; name: string; color: string }
-export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan; sampleData?: boolean; tapApp?: 'stripe_terminal' | 'stripe_dashboard' | 'payment_for_stripe'; stripeTerminalIosUrl?: string; techPay?: TechPaySummary[]; demoIdentities?: DemoIdentity[] }
+export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan; sampleData?: boolean; customerTexts?: boolean; liveCharges?: boolean; tapApp?: 'stripe_terminal' | 'stripe_dashboard' | 'payment_for_stripe'; stripeTerminalIosUrl?: string; techPay?: TechPaySummary[]; demoIdentities?: DemoIdentity[] }
+
+type ReloadOptions = { quiet?: boolean }
 
 type DataValue = {
   data: Bootstrap | null
   loading: boolean
   error: string | null
-  reload: () => Promise<void>
+  reload: (options?: ReloadOptions) => Promise<void>
 }
 
 const Ctx = createContext<DataValue | null>(null)
@@ -50,16 +52,29 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [data, setData] = useState<Bootstrap | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const dataRef = useRef<Bootstrap | null>(null)
+  const inflight = useRef<Promise<void> | null>(null)
+  dataRef.current = data
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (options?: ReloadOptions) => {
+    if (inflight.current) return inflight.current
+    const quiet = options?.quiet === true
+    const task = (async () => {
+      try {
+        const next = await api<Bootstrap>('/api/bootstrap')
+        setData(next)
+        setError(null)
+      } catch (err) {
+        if (!quiet || !dataRef.current) setError(err instanceof Error ? err.message : 'Could not load the demo.')
+      } finally {
+        setLoading(false)
+      }
+    })()
+    inflight.current = task
     try {
-      const next = await api<Bootstrap>('/api/bootstrap')
-      setData(next)
-      setError(null)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load the demo.')
+      await task
     } finally {
-      setLoading(false)
+      if (inflight.current === task) inflight.current = null
     }
   }, [])
 
@@ -68,6 +83,25 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setLoading(true)
     void reload()
   }, [ready, identity, reload])
+
+  useEffect(() => {
+    if (!ready) return
+    const refresh = () => {
+      if (document.visibilityState !== 'visible' || !dataRef.current) return
+      void reload({ quiet: true })
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh()
+    }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', onVisible)
+    const timer = window.setInterval(refresh, 60_000)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', onVisible)
+      window.clearInterval(timer)
+    }
+  }, [ready, reload])
 
   const value = useMemo(() => ({ data, loading, error, reload }), [data, loading, error, reload])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

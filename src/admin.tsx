@@ -56,6 +56,7 @@ export function AdminPage() {
 
 function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: CatalogItem[]; onSaved: () => void; onError: (message: string) => void }) {
   const { session } = useSession()
+  const [displayName, setDisplayName] = useState(tech.name)
   const [homeAddress, setHomeAddress] = useState(tech.homeAddress ?? '')
   const [payMode, setPayMode] = useState<PayMode>(tech.payMode ?? 'percent')
   const [percent, setPercent] = useState(Math.round((tech.commissionRate ?? 0) * 100))
@@ -67,6 +68,9 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
     event.preventDefault()
     onError('')
     try {
+      if (displayName.trim() && displayName.trim() !== tech.name) {
+        await patch(`/api/techs/${tech.id}`, { name: displayName.trim() })
+      }
       await patch(`/api/pay-admin/${tech.id}`, {
         payMode,
         commissionPercent: percent,
@@ -89,6 +93,9 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
   return (
     <form className="card stack" onSubmit={(event) => void save(event)} data-testid={`admin-${tech.id}`}>
       <h2>{tech.name}</h2>
+      <label className="field">Display name
+        <input data-testid={`admin-name-${tech.id}`} value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
+      </label>
       <label className="field">Pay method
         <select value={payMode} onChange={(event) => setPayMode(event.target.value as PayMode)}>
           <option value="percent">Job total %</option>

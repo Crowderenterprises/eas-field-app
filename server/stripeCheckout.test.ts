@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
 import { ELEMENTS_EXCLUDED_PAYMENT_METHOD_TYPES, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
@@ -102,6 +103,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
       secret: testKey,
       token: 'demo-ivy',
       jobId: 'job_ivy',
+      jobCode: 'EAS-1001',
       lines: ivyLines,
       successUrl: 'http://127.0.0.1:9/pay/demo-ivy?checkout=success&session_id={CHECKOUT_SESSION_ID}',
       cancelUrl: 'http://127.0.0.1:9/pay/demo-ivy?checkout=cancel',
@@ -133,6 +135,10 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(fields.get('saved_payment_method_options[payment_method_save]'), 'disabled')
     assert.equal([...fields.keys()].some((key) => key.includes('setup_future_usage') || key === 'customer' || key.startsWith('customer')), false)
     assert.equal(fields.get('metadata[payToken]'), 'demo-ivy')
+    assert.equal(fields.get('metadata[job_id]'), 'job_ivy')
+    assert.equal(fields.get('metadata[eas_ref]'), 'EAS-1001')
+    assert.equal(fields.get('payment_intent_data[description]'), 'EAS-1001')
+    assert.equal(fields.get('payment_intent_data[metadata][eas_ref]'), 'EAS-1001')
     assert.match(fields.get('success_url') ?? '', /\{CHECKOUT_SESSION_ID\}/)
     const badHost = await createStripeTestCheckout({
       secret: testKey,
@@ -658,5 +664,18 @@ describe('stripe test checkout', { concurrency: false }, () => {
       delete process.env.SURCHARGE_START_DATE
       await close()
     }
+  })
+
+  test('the pay page still shows card, Affirm, and Klarna when wallets are unavailable', () => {
+    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'stripePay.tsx'), 'utf8')
+    assert.match(source, /elements\.create\('payment'/)
+    assert.match(source, /payment\.mount\(mountRef\.current\)/)
+    assert.match(source, /setWallets\('unavailable'\)/)
+    assert.match(source, /Pay with a card\. Pay over time with Affirm or Klarna\./)
+    assert.match(source, /data-testid="payment-element"/)
+    assert.equal(source.includes('payment_method_domains'), false)
+    assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('card'), true)
+    assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('affirm'), true)
+    assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('klarna'), true)
   })
 })

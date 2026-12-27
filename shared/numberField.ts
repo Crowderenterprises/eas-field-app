@@ -23,3 +23,10 @@ export function commitPrice(text: string, previous = 0): number {
   if (!Number.isFinite(value) || value < 0) return previous
   return Math.round(value * 100) / 100
 }
+
+/** Job line prices start at $1. */
+export function commitLinePrice(text: string, previous = 1): number {
+  const next = commitPrice(text, previous)
+  if (!Number.isFinite(next) || next < 1) return previous >= 1 ? previous : 1
+  return next
+}

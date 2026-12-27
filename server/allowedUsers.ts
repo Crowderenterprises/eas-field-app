@@ -175,9 +175,12 @@ function ensureTech(data: StoreData, user: AllowedUser) {
   const existing = data.techs.find((tech) => tech.id === id)
   if (existing) {
     existing.active = true
-    if (user.name) existing.name = user.name
+    if (!existing.name && user.name) existing.name = user.name
     if (typeof user.commissionRate === 'number') existing.commissionRate = user.commissionRate
-    if (user.homeAddress) existing.homeAddress = user.homeAddress
+    const homeLat = Number(existing.homeLat)
+    const homeLng = Number(existing.homeLng)
+    const homeSaved = Boolean(existing.homeAddress) && Number.isFinite(homeLat) && Number.isFinite(homeLng) && !(homeLat === 0 && homeLng === 0)
+    if (user.homeAddress && !homeSaved) existing.homeAddress = user.homeAddress
   } else {
     const tech: Tech = {
       id,

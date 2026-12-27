@@ -7,12 +7,14 @@ import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
 import { dashboard, jobMoney, jobPrice, payoutBreakdown, settlementReport, techStatement } from '../shared/selectors.ts'
 import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
+import { techShortName } from '../shared/names.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
 import { CustomerSearch } from './customers.tsx'
-import { DecimalInput } from './numberField.tsx'
+import { DecimalInput, QuantityField } from './numberField.tsx'
+import { commitLinePrice } from '../shared/numberField.ts'
 import { ThemeSwitch } from './theme.tsx'
 import { api } from './api.ts'
 import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
@@ -39,7 +41,8 @@ export function Dashboard() {
   const board = dashboard(data, data.today)
   const max = Math.max(1, ...board.days.map((day) => day.jobs))
   const attention = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).balance > 0)
-  const unassigned = data.jobs.filter((job) => job.date === data.today && !job.techId)
+  const unknownPay = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).state === 'unknown')
+  const unassigned = data.jobs.filter((job) => job.status !== 'cancelled' && job.date === data.today && !job.techId)
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <div>
@@ -69,7 +72,8 @@ export function Dashboard() {
         <h2>Needs a look</h2>
         {unassigned.map((job) => <JobLine key={job.id} job={job} note="Unassigned today" />)}
         {attention.map((job) => <JobLine key={job.id} job={job} note={jobMoney(data, job).state === 'pending' ? 'Zelle waiting' : 'Still unpaid'} />)}
-        {attention.length === 0 && unassigned.length === 0 && <p className="muted">Nothing is waiting.</p>}
+        {unknownPay.map((job) => <JobLine key={job.id} job={job} note="payment unknown (imported)" />)}
+        {attention.length === 0 && unknownPay.length === 0 && unassigned.length === 0 && <p className="muted">Nothing is waiting.</p>}
       </section>
     </div>
   )
@@ -96,7 +100,7 @@ export function Dispatch() {
   const [over, setOver] = useState<string | null>(null)
   const [filter, setFilter] = useState('all')
   const save = useSave()
-  const jobs = data.jobs.filter((job) => job.date === date).sort((a, b) => a.start.localeCompare(b.start))
+  const jobs = data.jobs.filter((job) => job.status !== 'cancelled' && job.date === date).sort((a, b) => a.start.localeCompare(b.start))
   const columns = [{ id: '', name: 'Unassigned', color: '#526879' }, ...data.techs.map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))]
   const week = Array.from({ length: 7 }, (_, index) => addDays(date, index - 3))
 
@@ -119,7 +123,7 @@ export function Dispatch() {
       <div className="chips" data-testid="dispatch-week">
         {week.map((day) => (
           <button key={day} type="button" className={day === date ? 'chip selected' : 'chip'} onClick={() => move(day)}>
-            {formatDay(day, false)} · {data.jobs.filter((job) => job.date === day).length}
+            {formatDay(day, false)} · {data.jobs.filter((job) => job.status !== 'cancelled' && job.date === day).length}
           </button>
         ))}
       </div>
@@ -131,7 +135,7 @@ export function Dispatch() {
       <div className="chips phone-only">
         <button type="button" className="chip" onClick={() => setFilter('all')}>All</button>
         {columns.map((column) => (
-          <button key={column.id || 'none'} type="button" className="chip" onClick={() => setFilter(column.id || 'none')}>{column.name.split(' ')[0]}</button>
+          <button key={column.id || 'none'} type="button" className="chip" onClick={() => setFilter(column.id || 'none')}>{techShortName(column.name, 'Unassigned')}</button>
         ))}
       </div>
       <div className="board" data-testid="dispatch-board">
@@ -228,7 +232,7 @@ function DispatchCard({ job, onAssign, error }: { job: Job; onAssign: (jobId: st
   )
 }
 
-type LineDraft = { id?: string; catalogId: string | null; name: string; price: number; partsMaterials: boolean }
+type LineDraft = { id?: string; catalogId: string | null; name: string; price: number; quantity: number; partsMaterials: boolean }
 
 function DispatchJob() {
   usePage('Job')
@@ -312,7 +316,7 @@ function OfficeJobForm() {
   const [status, setStatus] = useState<JobStatus>(job?.status ?? 'scheduled')
   const [customerNotes, setCustomerNotes] = useState(job?.customerNotes ?? '')
   const [officeNotes, setOfficeNotes] = useState(job?.officeNotes ?? '')
-  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, partsMaterials: line.partsMaterials })) ?? [])
+  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, quantity: line.quantity || 1, partsMaterials: line.partsMaterials })) ?? [])
   const [fresh, setFresh] = useState({ name: '', phone: '(404) 555-0100', line1: '', city: 'Atlanta', zip: '30303', area: 'Midtown' })
 
   useEffect(() => {
@@ -327,7 +331,7 @@ function OfficeJobForm() {
     setStatus(job.status)
     setCustomerNotes(job.customerNotes)
     setOfficeNotes(job.officeNotes)
-    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, partsMaterials: line.partsMaterials })))
+    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, quantity: line.quantity || 1, partsMaterials: line.partsMaterials })))
   }, [job?.id])
 
   const selectedCustomer = data.customers.find((customer) => customer.id === customerId)
@@ -348,7 +352,8 @@ function OfficeJobForm() {
       if (!created) return
       nextCustomer = created.id
     }
-    const payload = { customerId: nextCustomer, date, start, end, techId: techId || null, source, status, customerNotes, officeNotes, lines }
+    const signed = Boolean(job && jobIsSigned(data, job))
+    const payload = { customerId: nextCustomer, date, start, end, techId: techId || null, source, status, customerNotes, officeNotes, ...(signed ? {} : { lines }) }
     const result = await save.run(() => job ? save.patch<{ id: string }>(`/api/jobs/${job.id}`, payload) : save.post<{ id: string }>('/api/jobs', payload))
     if (result) navigate(`/office/jobs/${result.id}`)
   }
@@ -416,15 +421,18 @@ function OfficeJobForm() {
       <div className="card stack" data-testid="office-planned-items">
         <h2>Services</h2>
         <p className="small muted">Planned items stay visible here for the office before the technician starts the job.</p>
+        {job && jobIsSigned(data, job) && <p className="small">This estimate is signed. Change the price or quantity on the items page so the customer can sign a change order.</p>}
+        {job && jobIsSigned(data, job) && <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="office-edit-price">Edit price</Link>}
         {lines.map((line, index) => (
           <div className="between" key={`${line.name}-${index}`}>
             <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
-            <DecimalInput value={line.price} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price } : item))} />
+            <QuantityField value={line.quantity} testId={`office-qty-${index}`} onDraft={() => undefined} onCommit={(quantity) => setLines(lines.map((item, i) => i === index ? { ...item, quantity } : item))} />
+            <DecimalInput value={line.price} disabled={Boolean(job && jobIsSigned(data, job))} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price: commitLinePrice(String(price), line.price) } : item))} />
             <label className="row">
               <input type="checkbox" checked={line.partsMaterials} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, partsMaterials: event.target.checked } : item))} />
               <span>Parts / materials</span>
             </label>
-            <button className="btn ghost" type="button" onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
+            <button className="btn ghost" type="button" disabled={Boolean(job && jobIsSigned(data, job))} onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
           </div>
         ))}
         <select
@@ -432,7 +440,7 @@ function OfficeJobForm() {
           onChange={(event) => {
             const item = data.catalog.find((entry) => entry.id === event.target.value)
             if (!item) return
-            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price, partsMaterials: isMaterialsCategory(item.category) }])
+            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price, quantity: 1, partsMaterials: isMaterialsCategory(item.category) }])
           }}
         >
           <option value="">Add from catalog</option>
@@ -611,6 +619,22 @@ export function TeamPage() {
               <span className="chip">{Math.round(tech.commissionRate * 100)}%</span>
             </div>
             <p className="muted">{todayCount} jobs today · balance {money(statement?.balance ?? 0)}</p>
+            {session?.role !== 'dispatcher' && (
+              <label className="field">Display name
+                <input
+                  key={`${tech.id}-${tech.name}`}
+                  data-testid={`tech-name-${tech.id}`}
+                  defaultValue={tech.name}
+                  onBlur={(event) => {
+                    const name = event.target.value.trim()
+                    if (name && name !== tech.name) {
+                      void save.run(() => save.patch(`/api/techs/${tech.id}`, { name }), `tech-name-${tech.id}`)
+                    }
+                  }}
+                />
+              </label>
+            )}
+            <ActionError message={save.errorFor(`tech-name-${tech.id}`)} />
             <label className="field">Commission percent
               <input
                 inputMode="decimal"
@@ -657,7 +681,7 @@ export function OfficeMoney() {
   const pending = data.payments.filter((payment) => payment.status === 'pending')
   const openJobs = data.jobs.filter((job) => {
     const summary = jobMoney(data, job)
-    return job.status === 'completed' && summary.balance > 0 && summary.state !== 'pending'
+    return job.status === 'completed' && summary.balance > 0 && summary.state !== 'pending' && summary.state !== 'unknown'
   })
   return (
     <div className="stack" style={{ marginTop: 16 }}>
@@ -1010,6 +1034,7 @@ export function SettingsPage() {
         <p><strong>Stripe.</strong> Techs take Tap to Pay in Payment for Stripe, or in the Stripe Dashboard app if that provider is selected. This app marks the job paid only after Stripe confirms the charge. The practice tap is still on the phone.</p>
         <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
         <Link className="btn secondary" to="/office/go-live">Setup checklist</Link>
+        <Link className="btn secondary" to="/office/customers">Import CRM history</Link>
         <Link className="btn secondary" to="/office/crm">CRM dry-run</Link>
         <Link className="btn secondary" to="/office/calendar">Calendar dry-run</Link>
         <Link className="btn secondary" to="/office/users">Logins</Link>

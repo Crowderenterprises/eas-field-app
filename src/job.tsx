@@ -4,6 +4,7 @@ import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, 
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
+import { techShortName } from '../shared/names.ts'
 import { seesOwnTechJobs } from '../shared/signIn.ts'
 import type { Job } from '../shared/types.ts'
 import { api } from './api.ts'
@@ -20,7 +21,7 @@ import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/s
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
   const { session } = useSession()
-  let jobs = data.jobs.slice()
+  let jobs = data.jobs.filter((job) => job.status !== 'cancelled')
   if (seesOwnTechJobs(session)) jobs = jobs.filter((job) => job.techId === session?.techId)
   if (mode === 'week') {
     const window = pilotWeekBounds(data.today)
@@ -44,7 +45,7 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
     groups.set(job.date, list)
   }
   const todayJobs = data.jobs
-    .filter((job) => job.date === data.today && (!seesOwnTechJobs(session) || job.techId === session?.techId))
+    .filter((job) => job.status !== 'cancelled' && job.date === data.today && (!seesOwnTechJobs(session) || job.techId === session?.techId))
     .sort((a, b) => a.start.localeCompare(b.start))
   const showToday = mode === 'today' || mode === 'week'
   const [selectedId, setSelectedId] = useState('')
@@ -116,7 +117,7 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
 
 function weekGroups(data: { jobs: Job[]; today: string }, session: { role: string; techId: string } | null) {
   const window = pilotWeekBounds(data.today)
-  let jobs = data.jobs.filter((job) => job.date >= window.start && job.date <= window.end)
+  let jobs = data.jobs.filter((job) => job.status !== 'cancelled' && job.date >= window.start && job.date <= window.end)
   if (seesOwnTechJobs(session)) jobs = jobs.filter((job) => job.techId === session?.techId)
   jobs.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
   const groups = new Map<string, Job[]>()
@@ -146,7 +147,7 @@ export function JobCard({ job }: { job: Job }) {
         <StatusChip status={job.status} />
         <PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} />
         {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
-        {session?.role !== 'technician' && tech && <span className="chip">{tech.name.split(' ')[0]}</span>}
+        {session?.role !== 'technician' && tech && <span className="chip">{techShortName(tech.name)}</span>}
       </div>
     </Link>
   )
@@ -189,10 +190,10 @@ export function JobDetail() {
   const call = customer?.phone ? phoneLink(customer.phone, 'tel') : ''
   const text = customer?.phone && !dnd ? phoneLink(customer.phone, 'sms') : ''
   const showDirections = job.status === 'scheduled' || job.status === 'on_my_way'
-  const showEstimate = started
-  const showSigning = showEstimate && hasBefore && !signed
-  const showAfter = showEstimate && signed && !hasAfter
-  const showPay = showEstimate && signed && hasAfter && summary.balance > 0 && summary.state !== 'pending'
+  const showEstimate = true
+  const showSigning = started && hasBefore && !signed
+  const showAfter = started && signed && !hasAfter
+  const showPay = started && signed && hasAfter && summary.balance > 0 && summary.state !== 'pending' && !pendingOrder
 
   async function onMyWay(resend = false) {
     const result = await save.run(() => save.post<{ texted: boolean }>(`/api/jobs/${job!.id}/on-my-way`, { resend }))
@@ -268,6 +269,7 @@ export function JobDetail() {
             </div>
           ))}
           <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="add-item">Add item</Link>
+          <Link className="btn secondary" to={`/jobs/${job.id}/items`} data-testid="edit-price">Edit price</Link>
           <Link className="btn secondary" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="view-estimate">View estimate</Link>
           {!signed && <Link className="btn" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="send-estimate">Send estimate</Link>}
         </section>
@@ -289,6 +291,17 @@ export function JobDetail() {
           <strong>Zelle sent, waiting for the office to confirm</strong>
           <p>The job stays unpaid until the office confirms the deposit.</p>
         </section>
+      )}
+      {job.status === 'started' && (
+        <button
+          className="btn tap-launch"
+          type="button"
+          data-testid="mark-job-complete"
+          disabled={save.pending}
+          onClick={() => void save.run(() => save.post(`/api/jobs/${job.id}/status`, { status: 'completed' }))}
+        >
+          Mark job complete
+        </button>
       )}
       {summary.state === 'paid' && !pendingOrder && (
         <section className="card stack" data-testid="paid-send-invoice">

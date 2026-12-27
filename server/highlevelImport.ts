@@ -1,7 +1,12 @@
 import { nyDateISO, nyDateTime, pilotWeekBounds, timestampNY } from '../shared/format.ts'
-import type { CatalogItem, Customer, Job, StoreData } from '../shared/types.ts'
+import { nextJobNumber } from '../shared/jobNumber.ts'
+import { PLACEHOLDER_COORDS } from '../shared/routeMap.ts'
+import type { CatalogItem, Customer, Job, JobStatus, StoreData } from '../shared/types.ts'
 import { techIdForHighLevelUser } from './officeConfig.ts'
 import { OWNER_TECH_ID, sampleDataOn } from './sampleData.ts'
+
+/** First day of CRM history. The business start used for the one-time import. */
+export const HISTORY_START = '2026-01-01'
 
 const API = 'https://services.leadconnectorhq.com'
 export const BLOCKED_CALENDAR_ID = 'mKxDCIQtDOqqIXfodnEn'
@@ -37,6 +42,7 @@ type RemoteEvent = {
   assignedUserId?: string
   notes?: string
   description?: string
+  deleted?: boolean
 }
 
 type RemoteContact = {
@@ -113,6 +119,77 @@ function lineFor(catalog: CatalogItem[], catalogId: string, price: number | null
   }
 }
 
+export function appointmentCancelled(status: string | undefined): boolean {
+  const value = String(status ?? '').trim().toLowerCase().replace(/[\s-]+/g, '')
+  return value === 'cancelled' || value === 'canceled' || value === 'noshow' || value === 'invalid'
+}
+
+export function historyJobStatus(event: { appointmentStatus?: string }, start: Date, now = new Date()): JobStatus {
+  if (appointmentCancelled(event.appointmentStatus)) return 'cancelled'
+  const status = String(event.appointmentStatus ?? '').trim().toLowerCase()
+  if (status === 'showed' || status === 'completed') return 'completed'
+  if (start.getTime() < now.getTime()) return 'completed'
+  return 'scheduled'
+}
+
+function monthChunks(startMs: number, endMs: number): { start: number; end: number }[] {
+  const chunks: { start: number; end: number }[] = []
+  let cursor = startMs
+  while (cursor <= endMs && chunks.length < 240) {
+    const next = Math.min(endMs, cursor + 31 * 24 * 60 * 60 * 1000 - 1)
+    chunks.push({ start: cursor, end: next })
+    cursor = next + 1
+  }
+  return chunks
+}
+
+async function pullCalendarEvents(
+  calendarId: string,
+  location: string,
+  token: string,
+  start: number,
+  end: number,
+  fetchImpl: FetchLike,
+  requested: string[],
+  strict = false,
+): Promise<RemoteEvent[]> {
+  if (calendarId === BLOCKED_CALENDAR_ID) return []
+  const url = `${API}/calendars/events?locationId=${encodeURIComponent(location)}&calendarId=${encodeURIComponent(calendarId)}&startTime=${start}&endTime=${end}`
+  if (url.includes(BLOCKED_CALENDAR_ID)) throw new Error('Blocked calendar must not be requested.')
+  requested.push(url)
+  const response = await fetchImpl(url, { headers: headers(token) })
+  if (!response.ok) {
+    if (strict) throw new Error(`HighLevel calendar events returned ${response.status}.`)
+    return []
+  }
+  const body = await response.json().catch(() => ({})) as { events?: RemoteEvent[]; appointments?: RemoteEvent[] }
+  const events: RemoteEvent[] = []
+  for (const event of body.events ?? body.appointments ?? []) {
+    const id = event.calendarId || calendarId
+    if (id === BLOCKED_CALENDAR_ID) continue
+    if (!IMPORT_CALENDARS.some((entry) => entry.id === id)) continue
+    if (event.deleted) continue
+    events.push({ ...event, calendarId: id })
+  }
+  return events
+}
+
+async function loadContacts(events: RemoteEvent[], token: string, fetchImpl: FetchLike, requested: string[]) {
+  const contacts = new Map<string, RemoteContact>()
+  for (const event of events) {
+    const contactId = event.contactId?.trim()
+    if (!contactId || contacts.has(contactId)) continue
+    const url = `${API}/contacts/${encodeURIComponent(contactId)}`
+    requested.push(url)
+    const response = await fetchImpl(url, { headers: headers(token) })
+    if (!response.ok) continue
+    const body = await response.json().catch(() => ({})) as { contact?: RemoteContact } & RemoteContact
+    const contact = body.contact ?? body
+    if (contact?.id || contactId) contacts.set(contactId, { ...contact, id: contact.id || contactId })
+  }
+  return contacts
+}
+
 export function pilotJobWindow(now = new Date()) {
   const bounds = pilotWeekBounds(nyDateISO(now))
   const startDate = bounds.start
@@ -137,34 +214,120 @@ export async function fetchUpcomingAppointments(
   const requested: string[] = []
   const events: RemoteEvent[] = []
   for (const calendar of IMPORT_CALENDARS) {
-    const calendarId: string = calendar.id
-    if (calendarId === BLOCKED_CALENDAR_ID) continue
-    const url = `${API}/calendars/events?locationId=${encodeURIComponent(location)}&calendarId=${encodeURIComponent(calendarId)}&startTime=${start}&endTime=${end}`
-    if (url.includes(BLOCKED_CALENDAR_ID)) throw new Error('Blocked calendar must not be requested.')
-    requested.push(url)
-    const response = await fetchImpl(url, { headers: headers(token) })
-    if (!response.ok) continue
-    const body = await response.json().catch(() => ({})) as { events?: RemoteEvent[]; appointments?: RemoteEvent[] }
-    for (const event of body.events ?? body.appointments ?? []) {
-      const calendarId = event.calendarId || calendar.id
-      if (calendarId === BLOCKED_CALENDAR_ID) continue
-      if (!IMPORT_CALENDARS.some((entry) => entry.id === calendarId)) continue
-      events.push({ ...event, calendarId })
+    events.push(...await pullCalendarEvents(calendar.id, location, token, start, end, fetchImpl, requested))
+  }
+  const contacts = await loadContacts(events, token, fetchImpl, requested)
+  return { events, contacts, requested }
+}
+
+/** Page the six allowed calendars from the business start through the end of today. */
+export async function fetchHistoryAppointments(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+  now = new Date(),
+): Promise<{ events: RemoteEvent[]; contacts: Map<string, RemoteContact>; requested: string[] }> {
+  const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
+  const start = Date.parse(timestampNY(HISTORY_START, 0, 0))
+  const end = Date.parse(timestampNY(nyDateISO(now), 23, 59)) + 59_999
+  const requested: string[] = []
+  const seen = new Set<string>()
+  const events: RemoteEvent[] = []
+  for (const chunk of monthChunks(start, end)) {
+    for (const calendar of IMPORT_CALENDARS) {
+      const page = await pullCalendarEvents(calendar.id, location, token, chunk.start, chunk.end, fetchImpl, requested, true)
+      for (const event of page) {
+        const id = String(event.id ?? '')
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        events.push(event)
+      }
     }
   }
-  const contacts = new Map<string, RemoteContact>()
-  for (const event of events) {
-    const contactId = event.contactId?.trim()
-    if (!contactId || contacts.has(contactId)) continue
-    const url = `${API}/contacts/${encodeURIComponent(contactId)}`
-    requested.push(url)
-    const response = await fetchImpl(url, { headers: headers(token) })
-    if (!response.ok) continue
-    const body = await response.json().catch(() => ({})) as { contact?: RemoteContact } & RemoteContact
-    const contact = body.contact ?? body
-    if (contact?.id || contactId) contacts.set(contactId, { ...contact, id: contact.id || contactId })
-  }
+  const contacts = await loadContacts(events, token, fetchImpl, requested)
   return { events, contacts, requested }
+}
+
+export type PaidInvoice = {
+  id: string
+  contactId: string
+  amount: number
+  issueDate: string
+}
+
+/** Paid HighLevel invoices, if this token can read them. A denied read returns an empty list. */
+export async function fetchPaidInvoices(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+): Promise<{ invoices: PaidInvoice[]; readable: boolean }> {
+  const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
+  if (!token || !location) return { invoices: [], readable: false }
+  const invoices: PaidInvoice[] = []
+  const invoiceHeaders = [
+    { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: 'v4' },
+    headers(token),
+  ]
+  let headerIndex = 0
+  for (let offset = 0; offset < 2000; offset += 100) {
+    const url = `${API}/invoices/?altId=${encodeURIComponent(location)}&altType=location&status=paid&limit=100&offset=${offset}&startAt=${HISTORY_START}&endAt=${nyDateISO()}`
+    let response = await fetchImpl(url, { headers: invoiceHeaders[headerIndex] })
+    if (!response.ok && headerIndex === 0 && response.status !== 401 && response.status !== 403) {
+      headerIndex = 1
+      response = await fetchImpl(url, { headers: invoiceHeaders[headerIndex] })
+    }
+    if (response.status === 401 || response.status === 403) return { invoices: [], readable: false }
+    if (!response.ok) return { invoices, readable: invoices.length > 0 }
+    const body = await response.json().catch(() => ({})) as {
+      invoices?: {
+        _id?: string
+        id?: string
+        status?: string
+        amountPaid?: number
+        total?: number
+        issueDate?: string
+        contactId?: string
+        contactDetails?: { id?: string }
+      }[]
+    }
+    const page = body.invoices ?? []
+    for (const row of page) {
+      if (String(row.status ?? '').toLowerCase() !== 'paid') continue
+      const contactId = String(row.contactDetails?.id || row.contactId || '')
+      const id = String(row._id || row.id || '')
+      if (!contactId || !id) continue
+      invoices.push({
+        id,
+        contactId,
+        amount: Number(row.amountPaid || row.total || 0),
+        issueDate: String(row.issueDate ?? '').slice(0, 10),
+      })
+    }
+    if (page.length < 100) break
+  }
+  return { invoices, readable: true }
+}
+
+function refreshImportedAddress(customer: Customer, contact: RemoteContact | undefined) {
+  if (!contact) return
+  const line1 = (contact.address1 || '').slice(0, 120)
+  const city = (contact.city || '').slice(0, 60)
+  const state = (contact.state || '').slice(0, 2)
+  const zip = (contact.postalCode || '').slice(0, 10)
+  const before = `${customer.line1}|${customer.city}|${customer.state}|${customer.zip}`
+  if (line1) customer.line1 = line1
+  if (city) {
+    customer.city = city
+    customer.neighborhood = city
+  }
+  if (state) customer.state = state
+  if (zip) customer.zip = zip
+  const after = `${customer.line1}|${customer.city}|${customer.state}|${customer.zip}`
+  if (after !== before) {
+    customer.lat = PLACEHOLDER_COORDS.lat
+    customer.lng = PLACEHOLDER_COORDS.lng
+    customer.geocodedAddress = ''
+  }
 }
 
 export function applyImportedAppointments(
@@ -173,18 +336,25 @@ export function applyImportedAppointments(
   contacts: Map<string, RemoteContact>,
   now = new Date(),
   env: NodeJS.ProcessEnv = process.env,
-): { created: number; updated: number } {
+  options: { history?: boolean } = {},
+): { created: number; updated: number; cancelled: number } {
   if (!Array.isArray(data.crmLinks)) data.crmLinks = []
   let created = 0
   let updated = 0
-  const window = sampleDataOn(env) ? null : pilotJobWindow(now)
+  let cancelled = 0
+  const history = options.history === true
+  const window = history || sampleDataOn(env) ? null : pilotJobWindow(now)
+  const historyStart = Date.parse(timestampNY(HISTORY_START, 0, 0))
+  const historyEnd = Date.parse(timestampNY(nyDateISO(now), 23, 59)) + 59_999
   for (const event of events) {
     const remoteId = safeId(String(event.id ?? ''))
     const calendar = IMPORT_CALENDARS.find((entry) => entry.id === event.calendarId)
     if (!remoteId || !calendar || event.calendarId === BLOCKED_CALENDAR_ID) continue
     const start = when(event.startTime)
     if (!start) continue
-    if (window) {
+    if (history) {
+      if (start.getTime() < historyStart || start.getTime() > historyEnd) continue
+    } else if (window) {
       if (start.getTime() < window.startMs || start.getTime() > window.endMs) continue
     } else if (start.getTime() < now.getTime() - 60 * 60 * 1000) continue
     const mapped = event.assignedUserId?.trim()
@@ -212,14 +382,17 @@ export function applyImportedAppointments(
         state: (contact?.state || 'GA').slice(0, 2),
         zip: (contact?.postalCode || '').slice(0, 10),
         neighborhood: (contact?.city || '').slice(0, 60),
-        lat: 33.755,
-        lng: -84.39,
+        lat: PLACEHOLDER_COORDS.lat,
+        lng: PLACEHOLDER_COORDS.lng,
         notes: brush ? 'Mister Brush - do not text' : 'Imported from HighLevel.',
       }
       data.customers.push(next)
       customer = next
-    } else if (brush && !customer.notes.includes('Mister Brush')) {
-      customer.notes = `${customer.notes} Mister Brush - do not text`.trim()
+    } else {
+      refreshImportedAddress(customer, contact)
+      if (brush && !customer.notes.includes('Mister Brush')) {
+        customer.notes = `${customer.notes} Mister Brush - do not text`.trim()
+      }
     }
     if (contactId && !data.crmLinks.some((link) => link.kind === 'contact' && link.remoteId === contactId)) {
       data.crmLinks.push({ kind: 'contact', localId: customer.id, remoteId: contactId, updatedAt: now.toISOString() })
@@ -229,6 +402,12 @@ export function applyImportedAppointments(
     const date = nyDateTime(start).date
     const startText = hhmm(start)
     const endText = hhmm(end)
+    const nextStatus: JobStatus = history
+      ? historyJobStatus(event, start, now)
+      : appointmentCancelled(event.appointmentStatus)
+        ? 'cancelled'
+        : (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled')
+    if (nextStatus === 'cancelled') cancelled += 1
     const existing = data.jobs.find((job) => job.id === jobId)
     if (existing) {
       existing.date = date
@@ -238,7 +417,13 @@ export function applyImportedAppointments(
       existing.techId = techId
       const importedNotes = visitNote(event, contact)
       if (importedNotes && !existing.customerNotes) existing.customerNotes = importedNotes
-      if (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed') existing.status = 'completed'
+      if (nextStatus === 'cancelled') existing.status = 'cancelled'
+      else if (history && nextStatus === 'completed' && existing.status !== 'started' && existing.status !== 'on_my_way') {
+        existing.status = 'completed'
+        existing.completedAt = existing.completedAt ?? now.toISOString()
+      } else if (!history && (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed')) {
+        existing.status = 'completed'
+      }
       existing.updatedAt = now.toISOString()
       updated += 1
       continue
@@ -250,7 +435,7 @@ export function applyImportedAppointments(
       date,
       start: startText,
       end: endText,
-      status: event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled',
+      status: nextStatus,
       source: brush ? 'mister_brush' : 'direct',
       lines: [lineFor(data.catalog, calendar.catalogId, calendar.price, jobId)],
       customerNotes: visitNote(event, contact),
@@ -269,6 +454,9 @@ export function applyImportedAppointments(
       onMyWaySentAt: null,
       onMyWayTexted: false,
       arrivedAt: null,
+      completedAt: nextStatus === 'completed' ? now.toISOString() : null,
+      paymentUnknown: history && nextStatus === 'completed',
+      jobNumber: nextJobNumber(data.jobs),
       estimateSignToken: '',
       estimateSignUrl: '',
       estimateRemoteId: '',
@@ -279,5 +467,5 @@ export function applyImportedAppointments(
     data.crmLinks.push({ kind: 'appointment', localId: job.id, remoteId, updatedAt: now.toISOString() })
     created += 1
   }
-  return { created, updated }
+  return { created, updated, cancelled }
 }

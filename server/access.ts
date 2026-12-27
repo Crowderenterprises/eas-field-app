@@ -225,7 +225,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
   }
   const window = sampleDataOn() ? null : pilotWeekBounds(nyDateISO())
   const techId = viewer.techId
-  const jobs = techId ? data.jobs.filter((job) => job.techId === techId && (!window || (job.date >= window.start && job.date <= window.end))) : []
+  const jobs = techId ? data.jobs.filter((job) => job.techId === techId && job.status !== 'cancelled' && (!window || (job.date >= window.start && job.date <= window.end))) : []
   const jobIds = new Set(jobs.map((job) => job.id))
   const estimates = techId ? data.estimates.filter((estimate) => estimate.techId === techId) : []
   const customerIds = new Set<string>([

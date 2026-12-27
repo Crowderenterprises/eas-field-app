@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { commitPrice, commitQuantity, priceDraft, quantityDraft } from '../shared/numberField.ts'
+import { commitLinePrice, commitPrice, commitQuantity, priceDraft, quantityDraft } from '../shared/numberField.ts'
 
 export function QuantityField({
   value,
@@ -103,7 +103,7 @@ export function PriceField({
       value={shown}
       onFocus={(event) => event.currentTarget.select()}
       onChange={(event) => onDraft(priceDraft(event.target.value))}
-      onBlur={() => onCommit(commitPrice(shown, value))}
+      onBlur={() => onCommit(commitLinePrice(shown, value))}
     />
   )
 }

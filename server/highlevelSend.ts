@@ -9,6 +9,7 @@ import { createRemoteEstimate, estimateSignMessage, estimatesConfigured } from '
 import { documentName, splitClientName } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
 import { formatAddress } from '../shared/format.ts'
+import { jobPayCode } from '../shared/jobNumber.ts'
 
 const API = 'https://services.leadconnectorhq.com'
 export const DEFAULT_DOCUMENT_MESSAGE = 'Hi <First>, here is your invoice from Express Air Solutions with photos of the work. Questions? Call (470) 470-4078.'
@@ -40,7 +41,7 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
   const money = jobMoney(data, job)
   const order = changeOrderId ? (data.changeOrders ?? []).find((entry) => entry.id === changeOrderId) : undefined
   const number = kind === 'invoice'
-    ? `INV-${job.id.replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase()}`
+    ? jobPayCode(job)
     : (job.estimateRemoteNumber || estimate?.id.replace(/^est_/, '').slice(-8) || '1')
   const paid = money.state === 'paid'
   const paidRow = data.payments.find((payment) => payment.jobId === job.id && payment.status === 'succeeded')
