@@ -129,7 +129,7 @@ export function JobItemsPage() {
         <section className="card stack" key={line.id}>
           <strong>{line.name}</strong>
           <label className="field">Description
-            <input value={line.description} onChange={(event) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
+            <textarea value={line.description} rows={3} onChange={(event) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
           </label>
           <div className="row">
             <label className="field">Qty

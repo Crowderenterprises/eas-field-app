@@ -21,11 +21,13 @@ function contactIdFor(data: StoreData, customerId: string) {
 
 function photoPayload(photos: Photo[]) {
   return photos.slice(0, 8).flatMap((photo) => {
-    const match = /^data:(image\/(?:jpeg|png));base64,(.+)$/.exec(photo.dataUrl)
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(photo.dataUrl)
     if (!match) return []
+    const contentType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase()
+    const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
     return [{
-      filename: `${photo.kind}-${photo.id}.jpg`,
-      content_type: match[1],
+      filename: `${photo.kind}-${photo.id}.${ext}`,
+      content_type: contentType,
       data_base64: match[2],
       caption: `${photo.label} ${photo.kind.toUpperCase()}`.trim(),
     }]
@@ -45,12 +47,18 @@ export function estimateCreatePayload(data: StoreData, job: Job, customer: Custo
     contact_id: contactIdFor(data, customer.id),
     category: job.lines[0]?.name ?? 'Service',
     photos_heading: 'Before and after photos',
-    line_items: job.lines.map((line) => ({
-      description: line.name,
-      explanation: [line.description, line.quantity && line.quantity !== 1 ? `Quantity ${line.quantity}` : ''].filter(Boolean).join(' '),
-      qty: 1,
-      unit_price_cents: Math.round(line.price * 100),
-    })),
+    line_items: job.lines.map((line) => {
+      const qty = line.quantity && line.quantity > 0 ? line.quantity : 1
+      const amountCents = Math.round(line.price * 100)
+      const unit = Math.round(amountCents / qty)
+      const exact = unit * qty === amountCents
+      return {
+        description: line.name,
+        explanation: line.description,
+        qty: exact ? qty : 1,
+        unit_price_cents: exact ? unit : amountCents,
+      }
+    }),
     photos: photoPayload(data.photos.filter((photo) => photo.jobId === job.id)),
   }
 }

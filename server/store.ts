@@ -66,7 +66,7 @@ import {
   type PayKind,
 } from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
-import { createLiveStore, createSeed, storeLooksLikeSample } from './seed.ts'
+import { createLiveStore, createSeed, refreshSampleEstimateContent, storeLooksLikeSample } from './seed.ts'
 import { applyImportedAppointments, fetchUpcomingAppointments, highlevelImportOn } from './highlevelImport.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
 import { loadCrmState, syncPilotCrm } from './pilotCrm.ts'
@@ -464,14 +464,15 @@ function ensureCollections(data: StoreData): boolean {
     changed = true
   }
   for (const item of [
-    { id: 'cat_uv', name: 'UV light', category: 'Add-ons/Materials', description: 'UV light supply and install at the coil. Sample price.', price: 249, checklist: ['Confirm the coil access', 'Install the UV light', 'Show the customer', 'Photos'] },
-    { id: 'cat_coil', name: 'AC coil cleaning', category: 'Air', description: 'Clean the indoor coil. Sample price.', price: 159, checklist: ['Open the coil access', 'Clean the coil', 'Check the drain', 'Photos'] },
+    { id: 'cat_uv', name: 'UV light', category: 'Add-ons/Materials', description: 'Supply and install a UV light at the indoor coil. Coil access is confirmed, the light is mounted and powered, and the customer is shown the install.', price: 249, checklist: ['Confirm the coil access', 'Install the UV light', 'Show the customer', 'Photos'] },
+    { id: 'cat_coil', name: 'AC coil cleaning', category: 'Air', description: 'Clean the indoor evaporator coil. Coil access is opened, the coil is cleaned, the drain is checked, and photos are taken of the coil before and after.', price: 159, checklist: ['Open the coil access', 'Clean the coil', 'Check the drain', 'Photos'] },
   ]) {
     if (!data.catalog.some((entry) => entry.id === item.id)) {
       data.catalog.push({ ...item, active: true, unit: 'job', sortOrder: data.catalog.length + 1, sample: true })
       changed = true
     }
   }
+  if (sampleDataOn() && refreshSampleEstimateContent(data)) changed = true
   if (!data.settings.documentMessage) {
     data.settings.documentMessage = DEFAULT_DOCUMENT_MESSAGE
     changed = true
@@ -974,7 +975,7 @@ export class Store {
         const item = must(data.catalog.find((entry) => entry.id === input.id), 'Service not found.')
         item.name = name
         item.category = text(input.category, 40) || item.category
-        item.description = text(input.description, 180)
+        item.description = text(input.description, 1000)
         const previous = item.price
         item.price = price
         item.checklist = checklist
@@ -988,7 +989,7 @@ export class Store {
         id: uid('cat'),
         name,
         category: text(input.category, 40) || 'General',
-        description: text(input.description, 180) || 'Sample price.',
+        description: text(input.description, 1000),
         price,
         checklist,
         active: true,
@@ -1130,7 +1131,7 @@ export class Store {
           id: previous?.id ?? uid('line'),
           catalogId,
           name: text(line.name, 80) || previous?.name || 'Service',
-          description: text((line as { description?: string }).description, 200) || previous?.description || item?.description || '',
+          description: text((line as { description?: string }).description, 1000) || previous?.description || item?.description || '',
           price,
           quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
           unit: previous?.unit || item?.unit || 'job',
@@ -3587,7 +3588,7 @@ export class Store {
           id: previous?.id ?? uid('line'),
           catalogId,
           name: text(line.name, 80) || previous?.name || 'Custom line',
-          description: text((line as { description?: string }).description, 200) || previous?.description || item?.description || '',
+          description: text((line as { description?: string }).description, 1000) || previous?.description || item?.description || '',
           price,
           quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
           unit: previous?.unit || item?.unit || 'job',
@@ -3746,7 +3747,7 @@ export class Store {
         id: line.id ? String(line.id) : uid('line'),
         catalogId: line.catalogId ? String(line.catalogId) : null,
         name: text(line.name, 80) || 'Custom line',
-        description: text(line.description, 200),
+        description: text(line.description, 1000),
         price: amountOf(line.price, 'Line price'),
         quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
         unit: 'job',
@@ -4141,6 +4142,7 @@ export class Store {
         fileName: built.fileName,
         pdfBase64: built.pdf.toString('base64'),
         labels: built.labels,
+        document: built.document,
         message: kind === 'estimate'
           ? (job.estimateSignUrl
             ? `Hi ${customer?.name.split(/\s+/)[0] || 'there'}, here is your estimate from Express Air Solutions. Review the work, photos, and price, then sign here: ${job.estimateSignUrl} Questions? Call (470) 470-4078.`

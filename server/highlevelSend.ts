@@ -4,9 +4,9 @@ import { isDnd, jobMoney } from '../shared/selectors.ts'
 import type { Customer, DocumentSend, Estimate, Job, StoreData } from '../shared/types.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
-import { renderDocumentPdf, pngFromDataUrl } from './estimatePdf.ts'
+import { renderDocumentPdf, pngFromDataUrl, imageFromDataUrl } from './estimatePdf.ts'
 import { createRemoteEstimate, estimateSignMessage, estimatesConfigured } from './estimatesApi.ts'
-import { documentName, jpegFromDataUrl, splitClientName } from './pilotPdf.ts'
+import { documentName, splitClientName } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
 import { formatAddress } from '../shared/format.ts'
 
@@ -22,8 +22,8 @@ export function fillDocumentMessage(template: string, customerName: string, kind
 
 export function photoPages(data: StoreData, jobId: string) {
   return data.photos.filter((photo) => photo.jobId === jobId).flatMap((photo) => {
-    const jpeg = jpegFromDataUrl(photo.dataUrl)
-    return jpeg ? [{ label: `${photo.label} ${photo.kind.toUpperCase()}`, jpeg }] : []
+    const image = imageFromDataUrl(photo.dataUrl)
+    return image ? [{ label: `${photo.label} ${photo.kind.toUpperCase()}`.trim(), bytes: image.bytes, contentType: image.contentType, dataUrl: photo.dataUrl }] : []
   })
 }
 
@@ -49,8 +49,8 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
     ? order.lines
     : kind === 'estimate'
       ? (estimate?.lines ?? job.lines).map((line) => {
-        const jobLine = job.lines.find((entry) => entry.name === line.name)
-        return { name: line.name, description: jobLine?.description ?? '', quantity: jobLine?.quantity || 1, price: line.price }
+        const jobLine = job.lines.find((entry) => entry.id === line.id) ?? job.lines.find((entry) => entry.name === line.name)
+        return { name: line.name, description: jobLine?.description || '', quantity: jobLine?.quantity || 1, price: line.price }
       })
       : (job.originalLines?.length ? job.originalLines : job.lines).map((line) => ({ name: line.name, description: line.description ?? '', quantity: line.quantity || 1, price: line.price }))
   const extra = kind === 'invoice'
@@ -80,13 +80,47 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
     signatureName: order?.signatureName || estimate?.signatureName || job.paySignName,
     signaturePng: pngFromDataUrl(order?.signatureDataUrl || estimate?.signatureDataUrl || job.paySignDataUrl),
     signedAt: order?.signedAt || estimate?.signedAt || job.paySignedAt,
-    photos: pages.map((page) => ({ bytes: page.jpeg, contentType: 'image/jpeg', caption: page.label })),
+    photos: pages.map((page) => ({ bytes: page.bytes, contentType: page.contentType, caption: page.label })),
     photosHeading: 'Before and after photos',
+    deliveryContact: [customer.email, customer.phone].filter((value) => value && !value.toLowerCase().includes('gmail.com') && !value.toLowerCase().includes('enterprisescrowder')).join(' · '),
   })
   const fileName = kind === 'invoice'
     ? documentName('Invoice', customer.name, number, paid ? '_PAID' : '')
     : documentName('Estimate', customer.name, number, kind === 'change_order' && order ? `_CO${order.number}` : estimate?.status === 'signed' || (job.paySignedAt && job.paySignName) ? '_SIGNED' : '')
-  return { customer, fileName, pdf, labels: pages.map((page) => page.label), number, paid }
+  const documentNumber = kind === 'change_order' && order ? `${number}-CO${order.number}` : number
+  return {
+    customer,
+    fileName,
+    pdf,
+    labels: pages.map((page) => page.label),
+    number,
+    paid,
+    document: {
+      kind,
+      number: documentNumber,
+      customerName: customer.name,
+      customerPhone: customer.phone,
+      serviceAddress: formatAddress(customer),
+      issuedDate: job.date,
+      validUntil: addDays(job.date, 30),
+      lines: lines.map((line) => ({
+        name: line.name,
+        description: line.description,
+        quantity: line.quantity || 1,
+        unitPrice: line.price / (line.quantity || 1),
+        amount: line.price,
+      })),
+      subtotal,
+      surcharge: kind === 'invoice' && disclosureVisible() ? surcharge : 0,
+      total: kind === 'invoice' && paid ? subtotal + surcharge + money.tipAmount : total,
+      paid: kind === 'invoice' && paid,
+      payments,
+      signatureName: order?.signatureName || estimate?.signatureName || job.paySignName,
+      signedAt: order?.signedAt || estimate?.signedAt || job.paySignedAt,
+      photosHeading: 'Before and after photos',
+      photos: pages.map((page) => ({ caption: page.label, dataUrl: page.dataUrl })),
+    },
+  }
 }
 
 function contactRemote(data: StoreData, customer: Customer) {

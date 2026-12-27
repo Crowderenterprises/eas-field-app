@@ -73,7 +73,7 @@ describe('estimate edits and change orders', { concurrency: false }, () => {
       const saved = await post(`${base}/api/jobs/job_helen/items`, {
         lines: [
           ...helen!.lines,
-          { id: 'line_uv', catalogId: 'cat_uv', name: 'UV light', description: 'UV light supply and install at the coil. Sample price.', quantity: 1, price: 249 },
+          { id: 'line_uv', catalogId: 'cat_uv', name: 'UV light', description: 'Supply and install a UV light at the indoor coil. Coil access is confirmed, the light is mounted and powered, and the customer is shown the install.', quantity: 1, price: 249 },
         ],
       })
       assert.equal(saved.status, 200)

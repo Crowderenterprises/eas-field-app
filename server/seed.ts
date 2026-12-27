@@ -14,10 +14,21 @@ import type {
   JobSource,
   JobStatus,
   Payment,
+  Photo,
   StoreData,
 } from '../shared/types.ts'
 
-const IVY_AFTER_PHOTO = `data:image/jpeg;base64,${readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'sample-ivy-after.jpg')).toString('base64')}`
+function samplePhoto(file: string) {
+  return `data:image/jpeg;base64,${readFileSync(join(dirname(fileURLToPath(import.meta.url)), file)).toString('base64')}`
+}
+
+const IVY_AFTER_PHOTO = samplePhoto('sample-ivy-after.jpg')
+const COIL_BEFORE = samplePhoto('sample-coil-before.jpg')
+const COIL_AFTER = samplePhoto('sample-coil-after.jpg')
+const DUCT_BEFORE = samplePhoto('sample-duct-before.jpg')
+const DUCT_AFTER = samplePhoto('sample-duct-after.jpg')
+const DRYER_BEFORE = samplePhoto('sample-dryer-before.jpg')
+const DRYER_AFTER = samplePhoto('sample-dryer-after.jpg')
 
 const SIGNATURE =
   'data:image/svg+xml,' +
@@ -59,7 +70,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_duct',
     name: 'Air duct cleaning',
     category: 'Air',
-    description: 'Whole-home supply and return cleaning. Sample price.',
+    description: 'Clean the supply and return ducts for the whole home. Floors are protected, a negative-air machine runs while each line is brushed and vacuumed, and the vents are wiped and reset. Before and after photos are included.',
     price: 349,
     active: true,
     unit: 'job',
@@ -79,7 +90,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_dryer',
     name: 'Dryer vent cleaning',
     category: 'Dryer',
-    description: 'Lint removal from the dryer run to the exterior hood. Sample price.',
+    description: 'Remove lint from the dryer connection through the vent run to the exterior hood. Airflow at the hood is checked when the cleaning is done, and any crushed or disconnected section is noted.',
     price: 129,
     active: true,
     unit: 'job',
@@ -97,7 +108,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_ac',
     name: 'AC disinfection',
     category: 'Air',
-    description: 'Coil and drain treatment. Sample price.',
+    description: 'Treat the indoor coil and condensate drain. The filter condition is noted, the coil access is opened, the treatment is applied, the drain pan is checked, and the system is restarted.',
     price: 179,
     active: true,
     unit: 'job',
@@ -115,7 +126,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_sweep',
     name: 'Chimney sweep',
     category: 'Chimney',
-    description: 'Sweep and visual check of the flue. Sample price.',
+    description: 'Sweep the chimney flue and look over the firebox, cap, and crown. Soot is hauled away, and the customer is shown what the sweep found.',
     price: 219,
     active: true,
     unit: 'job',
@@ -133,7 +144,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_inspect',
     name: 'Chimney inspection',
     category: 'Chimney',
-    description: 'Look over the firebox, flue, and cap. Sample price.',
+    description: 'Look over the firebox, flue, cap, and crown, then explain the findings. This visit is an inspection. Sweeping or repair is quoted separately if the look-over shows it is needed.',
     price: 149,
     active: true,
     unit: 'job',
@@ -145,7 +156,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_repair',
     name: 'Chimney repair',
     category: 'Chimney',
-    description: 'Minor chimney repair after a look-over. Sample price.',
+    description: 'Complete a minor chimney repair found on the look-over. The issue is diagnosed and explained, the repair is finished, and photos are taken before the customer walkthrough.',
     price: 289,
     active: true,
     unit: 'job',
@@ -157,7 +168,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_filter',
     name: 'Sample replacement filter',
     category: 'Add-ons/Materials',
-    description: 'Parts and materials sample. Not on a paid sample job.',
+    description: 'Supply and install a replacement air filter sized for the system. The old filter is removed, the new filter is seated, and the size is confirmed with the customer.',
     price: 24,
     active: true,
     unit: 'each',
@@ -169,7 +180,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_cap',
     name: 'Chimney cap',
     category: 'Chimney',
-    description: 'Cap supply and fit. Sample price.',
+    description: 'Supply and fit a chimney cap sized to the flue. The old cap is removed, the new cap is secured, and photos are taken of the finished fit.',
     price: 189,
     active: true,
     unit: 'job',
@@ -181,7 +192,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_uv',
     name: 'UV light',
     category: 'Add-ons/Materials',
-    description: 'UV light supply and install at the coil. Sample price.',
+    description: 'Supply and install a UV light at the indoor coil. Coil access is confirmed, the light is mounted and powered, and the customer is shown the install.',
     price: 249,
     active: true,
     unit: 'job',
@@ -193,7 +204,7 @@ const catalog: CatalogItem[] = [
     id: 'cat_coil',
     name: 'AC coil cleaning',
     category: 'Air',
-    description: 'Clean the indoor coil. Sample price.',
+    description: 'Clean the indoor evaporator coil. Coil access is opened, the coil is cleaned, the drain is checked, and photos are taken of the coil before and after.',
     price: 159,
     active: true,
     unit: 'job',
@@ -528,38 +539,7 @@ export function createSeed(today: string): StoreData {
       { id: 'act_blake', jobId: 'job_blake', text: 'Zelle marked pending. The office still needs to check the bank.', createdAt: timestampNY(yesterday, 10, 40) },
       { id: 'act_ivy', jobId: 'job_ivy', text: 'Test pay link recorded as a text. Nothing was actually sent.', createdAt: timestampNY(yesterday, 16, 46) },
     ],
-    photos: [
-      {
-        id: 'photo_ivy_after',
-        jobId: 'job_ivy',
-        kind: 'after',
-        label: 'After',
-        dataUrl: IVY_AFTER_PHOTO,
-        createdAt: timestampNY(yesterday, 16, 20),
-        recordedByName: 'Alicia Nguyen',
-        recordedByUserId: null,
-      },
-      {
-        id: 'photo_ivy_flue_before',
-        jobId: 'job_ivy',
-        kind: 'before',
-        label: 'Flue',
-        dataUrl: IVY_AFTER_PHOTO,
-        createdAt: timestampNY(yesterday, 15, 10),
-        recordedByName: 'Alicia Nguyen',
-        recordedByUserId: null,
-      },
-      {
-        id: 'photo_ivy_flue_after',
-        jobId: 'job_ivy',
-        kind: 'after',
-        label: 'Flue',
-        dataUrl: IVY_AFTER_PHOTO,
-        createdAt: timestampNY(yesterday, 16, 25),
-        recordedByName: 'Alicia Nguyen',
-        recordedByUserId: null,
-      },
-    ],
+    photos: samplePhotos(today, yesterday),
     invoices: [],
     crmOutbox: [],
     auditLog: [],
@@ -597,7 +577,6 @@ export function createSeed(today: string): StoreData {
     item.unit = item.unit || 'job'
     item.sortOrder = item.sortOrder || index + 1
     item.sample = true
-    if (!item.description.includes('Sample')) item.description = `${item.description} Sample item.`
   }
   for (const job of data.jobs) {
     if (job.status !== 'completed' || !job.techId) continue
@@ -657,6 +636,79 @@ export function createLiveStore(today: string): StoreData {
 export function storeLooksLikeSample(data: StoreData): boolean {
   return data.techs.some((tech) => tech.id === 'tech_marcus' || tech.id === 'tech_alicia' || tech.id === 'tech_devin')
     || data.customers.some((customer) => customer.notes.includes('Sample customer'))
+}
+
+const OLD_SAMPLE_DESCRIPTIONS = new Set([
+  'Whole-home supply and return cleaning. Sample price.',
+  'Lint removal from the dryer run to the exterior hood. Sample price.',
+  'Coil and drain treatment. Sample price.',
+  'Sweep and visual check of the flue. Sample price.',
+  'Look over the firebox, flue, and cap. Sample price.',
+  'Minor chimney repair after a look-over. Sample price.',
+  'Parts and materials sample. Not on a paid sample job.',
+  'Cap supply and fit. Sample price.',
+  'UV light supply and install at the coil. Sample price.',
+  'Clean the indoor coil. Sample price.',
+])
+
+function samplePhotos(today: string, yesterday: string): Photo[] {
+  const photo = (id: string, jobId: string, kind: 'before' | 'after', label: string, dataUrl: string, date: string, hour: number, minute: number, recordedByName: string): Photo => ({
+    id,
+    jobId,
+    kind,
+    label,
+    dataUrl,
+    createdAt: timestampNY(date, hour, minute),
+    recordedByName,
+    recordedByUserId: null,
+  })
+  return [
+    photo('photo_andre_coil_before', 'job_andre', 'before', 'Coil', COIL_BEFORE, today, 8, 40, 'Alicia Nguyen'),
+    photo('photo_andre_coil_after', 'job_andre', 'after', 'Coil', COIL_AFTER, today, 9, 15, 'Alicia Nguyen'),
+    photo('photo_helen_duct_before', 'job_helen', 'before', 'Vents', DUCT_BEFORE, today, 9, 10, 'Devin Brooks'),
+    photo('photo_helen_duct_after', 'job_helen', 'after', 'Vents', DUCT_AFTER, today, 10, 40, 'Devin Brooks'),
+    photo('photo_helen_dryer_before', 'job_helen', 'before', 'Dryer vent', DRYER_BEFORE, today, 9, 20, 'Devin Brooks'),
+    photo('photo_helen_dryer_after', 'job_helen', 'after', 'Dryer vent', DRYER_AFTER, today, 10, 50, 'Devin Brooks'),
+    photo('photo_jordan_duct_before', 'job_jordan', 'before', 'Vents', DUCT_BEFORE, today, 8, 5, 'Marcus Hale'),
+    photo('photo_ivy_after', 'job_ivy', 'after', 'After', IVY_AFTER_PHOTO, yesterday, 16, 20, 'Alicia Nguyen'),
+    photo('photo_ivy_flue_before', 'job_ivy', 'before', 'Flue', COIL_BEFORE, yesterday, 15, 10, 'Alicia Nguyen'),
+    photo('photo_ivy_flue_after', 'job_ivy', 'after', 'Flue', IVY_AFTER_PHOTO, yesterday, 16, 25, 'Alicia Nguyen'),
+  ]
+}
+
+/** Fill sample descriptions and demo photos on a store that was seeded before those were added. */
+export function refreshSampleEstimateContent(data: StoreData): boolean {
+  let changed = false
+  const descriptions = new Map(catalog.map((item) => [item.id, item.description]))
+  for (const item of data.catalog) {
+    const next = descriptions.get(item.id)
+    if (!next || item.description === next) continue
+    if (OLD_SAMPLE_DESCRIPTIONS.has(item.description) || item.description.endsWith(' Sample price.') || item.description.endsWith(' Sample item.')) {
+      item.description = next
+      changed = true
+    }
+  }
+  for (const job of data.jobs) {
+    for (const line of job.lines) {
+      const next = line.catalogId ? descriptions.get(line.catalogId) : undefined
+      if (!next || line.description === next) continue
+      if (!line.description || OLD_SAMPLE_DESCRIPTIONS.has(line.description) || line.description.endsWith(' Sample price.') || line.description.endsWith(' Sample item.')) {
+        line.description = next
+        changed = true
+      }
+    }
+  }
+  const today = data.jobs.find((job) => job.id === 'job_andre')?.date || data.jobs.find((job) => job.id === 'job_jordan')?.date
+  const yesterday = data.jobs.find((job) => job.id === 'job_ivy')?.date
+  if (today && yesterday) {
+    for (const photo of samplePhotos(today, yesterday)) {
+      if (!data.jobs.some((job) => job.id === photo.jobId)) continue
+      if (data.photos.some((entry) => entry.id === photo.id)) continue
+      data.photos.push(photo)
+      changed = true
+    }
+  }
+  return changed
 }
 
 function sampleTech(id: string, name: string, phone: string, commissionRate: number, color: string, areas: string[]): StoreData['techs'][number] {

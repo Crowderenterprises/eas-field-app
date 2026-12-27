@@ -1,4 +1,4 @@
-/** Estimate, change-order, and invoice PDFs in the EAS-Estimates layout. */
+/** Estimate, change-order, and invoice PDFs ported from the EAS-Estimates layout. */
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,20 +27,22 @@ const BRAND = {
   issuedBy: 'Estimate issued by Crowder Air Solutions LLC',
 }
 
-const TERMS = [
-  ['Work and price', 'By signing, you authorize the work and price on this Estimate/Invoice. Extra work or charges require your separate written approval (signature, text, or email).'],
-  ['Payment', 'Due in full on completion, by card in person (Tap to Pay) or Zelle. Zelle: no fee. Credit cards: 3% surcharge, not more than our cost and never over 3%; none on debit or prepaid cards. The surcharge is shown before you pay and on your receipt.'],
-  ['Timing', 'We usually do the work the same day, or on a later day if you prefer.'],
-  ['Photos', 'Before/after photos and camera images are kept with your job record as evidence of the work performed.'],
-  ['Conditions and liability', 'We are not responsible for pre-existing damage or worn equipment. Our liability is limited to the job price, except for gross negligence, willful misconduct, or anything the law does not allow us to limit. We make no health, allergy, or mold-elimination claims or guarantees.'],
-  ['Contact us first', 'Please contact us within 7 days at (470) 470-4078 or support@expressairsolutions.com. This does not waive any of your legal or card-issuer rights.'],
-  ['E-signature and e-delivery', 'By checking the e-delivery box, you agree to sign and receive these documents by email or text as a PDF you confirm you can open. You may withdraw this consent or ask for a paper copy by contacting us.'],
-] as const
+const TERMS: { title: string; body: string; strong?: boolean }[] = [
+  { title: 'Work and price', body: 'By signing, you authorize the work and price on this Estimate/Invoice. Extra work or charges require your separate written approval (signature, text, or email).' },
+  { title: 'Payment', body: 'Due in full on completion, by card in person (Tap to Pay) or Zelle. Zelle: no fee. Credit cards: 3% surcharge, not more than our cost and never over 3%; none on debit or prepaid cards. The surcharge is shown before you pay and on your receipt.' },
+  { title: 'Timing', body: 'We usually do the work the same day, or on a later day if you prefer.' },
+  { title: 'Photos', body: 'Before/after photos and camera images are kept with your job record as evidence of the work performed.' },
+  { title: 'Conditions and liability', body: 'We are not responsible for pre-existing damage or worn equipment. Our liability is limited to the job price, except for gross negligence, willful misconduct, or anything the law does not allow us to limit. We make no health, allergy, or mold-elimination claims or guarantees.', strong: true },
+  { title: 'Contact us first', body: 'Please contact us within 7 days at (470) 470-4078 or support@expressairsolutions.com. This does not waive any of your legal or card-issuer rights.' },
+  { title: 'E-signature and e-delivery', body: 'By checking the e-delivery box, you agree to sign and receive these documents by email or text as a PDF you confirm you can open. You may withdraw this consent or ask for a paper copy by contacting us.' },
+]
 
-const PAYMENT_OPTIONS = 'Payment options: Zelle - no fee. Debit and prepaid cards - no surcharge (card rules ban surcharging those). Credit card or Tap to Pay credit - a 3% surcharge (never more than our cost); shown before you pay and listed on your receipt.'
+const PAYMENT_OPTIONS = 'Payment options: Zelle – no fee. Debit and prepaid cards – no surcharge (card rules ban surcharging those). Credit card or Tap to Pay credit – a 3% surcharge (never more than our cost); shown before you pay and listed on your receipt.'
 const SCOPE_NOTE = 'Final scope and pricing are subject to site conditions and customer approval.'
 const THANKS = 'Thank you for choosing Express Air Solutions.'
 const ACCEPTANCE = 'By signing, I accept this Estimate/Invoice and these terms.'
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 export type DocumentKind = 'estimate' | 'invoice' | 'change_order'
 
@@ -52,6 +54,7 @@ export type DocumentPdfInput = {
   serviceAddress: string
   issuedDate: string
   validUntil: string
+  deliveryContact?: string
   lines: { name: string; description: string; quantity: number; price: number }[]
   subtotal: number
   surcharge: number
@@ -65,25 +68,33 @@ export type DocumentPdfInput = {
   photosHeading?: string
 }
 
-function clean(text: string) {
+function win(text: string) {
   return text
     .replace(/[A-Z0-9._%+-]+@(?:gmail|googlemail)\.com/gi, '')
     .replace(/enterprisescrowder/gi, '')
     .replaceAll('—', '-')
     .replaceAll('–', '-')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replaceAll('☐', '')
 }
 
 function money(amount: number) {
-  const sign = amount < 0 ? '-' : ''
-  return `${sign}$${Math.abs(amount).toFixed(2)}`
+  const cents = Math.round(amount * 100)
+  const sign = cents < 0 ? '-' : ''
+  const abs = Math.abs(cents)
+  const dollars = Math.floor(abs / 100)
+  const rem = abs % 100
+  return `${sign}$${dollars.toLocaleString('en-US')}.${String(rem).padStart(2, '0')}`
+}
+
+function formatQty(qty: number) {
+  if (Number.isInteger(qty)) return String(qty)
+  return String(Math.round(qty * 1000) / 1000)
 }
 
 function longDate(iso: string) {
   const [year, month, day] = iso.slice(0, 10).split('-').map(Number)
   if (!year || !month || !day) return iso
-  return new Date(Date.UTC(year, month - 1, day)).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+  return `${MONTHS[month - 1]} ${day}, ${year}`
 }
 
 function signedWhen(iso: string) {
@@ -93,7 +104,7 @@ function signedWhen(iso: string) {
 }
 
 function wrap(text: string, font: PDFFont, size: number, maxWidth: number) {
-  const words = clean(text).split(/\s+/).filter(Boolean)
+  const words = win(text).split(/\s+/).filter(Boolean)
   const lines: string[] = []
   let current = ''
   for (const word of words) {
@@ -175,21 +186,22 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
     }
     const mid = top + rowH / 2 - 3
     const qty = item.quantity || 1
-    drawCentered(page, String(qty), 438, mid, 9.5, font, ink)
+    drawCentered(page, formatQty(qty), 438, mid, 9.5, font, ink)
     drawRight(page, money(item.price / qty), 508, mid, 9.5, font, ink)
     drawRight(page, money(item.price), RIGHT - 8, mid, 9.5, font, ink)
     top += rowH
   }
 
   top += 14
-  if (top + 150 > PAGE_H - BOTTOM) {
+  if (top + 130 > PAGE_H - BOTTOM) {
     page = addPage()
     top = drawMiniHeader(page, heading, input.number, logo, font, bold)
   }
   top = drawTotals(page, input, top, font, bold)
   top += 12
   for (const paragraph of [PAYMENT_OPTIONS, SCOPE_NOTE]) {
-    for (const lineText of wrap(paragraph, font, 8.5, RIGHT - LEFT)) {
+    const lines = wrap(paragraph, font, 8.5, RIGHT - LEFT)
+    for (const lineText of lines) {
       page.drawText(lineText, { x: LEFT, y: baseline(top, 8.5), size: 8.5, font, color: ink })
       top += 11
     }
@@ -200,22 +212,24 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
   top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
   page.drawText('Estimate/Invoice Terms', { x: LEFT, y: baseline(top, 12), size: 12, font: bold, color: navy })
   top += 16
-  page.drawText(`Seller: ${BRAND.name} | ${BRAND.phone} | ${BRAND.email}`, { x: LEFT, y: baseline(top, 8.5), size: 8.5, font, color: muted })
+  page.drawText(win(`Seller: ${BRAND.name} | ${BRAND.phone} | ${BRAND.email}`), { x: LEFT, y: baseline(top, 8.5), size: 8.5, font, color: muted })
   top += 12
   page.drawText(`Date of transaction: ${longDate(input.issuedDate)}`, { x: LEFT, y: baseline(top, 8.5), size: 8.5, font, color: muted })
   top += 16
 
   TERMS.forEach((term, index) => {
-    const titleLines = wrap(`${index + 1}. ${term[0]}`, bold, 9, 128)
-    const bodyFont = index === 4 ? bold : font
-    const bodyLines = wrap(term[1], bodyFont, 9, 370)
+    const titleLines = wrap(`${index + 1}. ${term.title}`, bold, 9, 128)
+    const bodyFont = term.strong ? bold : font
+    const bodyLines = wrap(term.body, bodyFont, 9, 370)
     const count = Math.max(titleLines.length, bodyLines.length)
     const rowH = count * 12 + 8
     if (top + rowH > PAGE_H - BOTTOM - 150) {
       page = addPage()
       top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
     }
-    if (index % 2 === 0) page.drawRectangle({ x: LEFT, y: PAGE_H - top - rowH, width: RIGHT - LEFT, height: rowH, color: band })
+    if (index % 2 === 0) {
+      page.drawRectangle({ x: LEFT, y: PAGE_H - top - rowH, width: RIGHT - LEFT, height: rowH, color: band })
+    }
     titleLines.forEach((lineText, lineIndex) => {
       page.drawText(lineText, { x: LEFT + 6, y: baseline(top + 5 + lineIndex * 12, 9), size: 9, font: bold, color: navy })
     })
@@ -226,11 +240,15 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
   })
 
   top += 12
-  const agree = 'I agree to the e-delivery consent in term 7.'
+  const delivery = input.deliveryContact?.trim() || 'on file'
+  const agree = `I agree to the e-delivery consent in term 7. Email/phone for delivery: ${delivery}`
   page.drawRectangle({ x: LEFT, y: PAGE_H - top - 11, width: 10, height: 10, borderColor: navy, borderWidth: 1 })
   if (input.signatureName) drawCheck(page, LEFT, PAGE_H - top - 11)
-  page.drawText(agree, { x: LEFT + 16, y: baseline(top, 9), size: 9, font, color: ink })
-  top += 22
+  const agreeLines = wrap(agree, font, 9, RIGHT - LEFT - 18)
+  agreeLines.forEach((lineText, lineIndex) => {
+    page.drawText(lineText, { x: LEFT + 16, y: baseline(top + lineIndex * 12, 9), size: 9, font, color: ink })
+  })
+  top += agreeLines.length * 12 + 10
   page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
   top += 22
 
@@ -246,36 +264,43 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
   })
   drawSignatureColumn(page, LEFT + colW * 2, top, colW - 8, input.signedAt ? signedWhen(input.signedAt) : '', 'Date', font, bold)
 
-  if (input.photos.length > 0) {
-    page = addPage()
-    top = drawMiniHeader(page, 'PHOTOS', input.number, logo, font, bold)
-    page.drawText(clean(input.photosHeading || 'Job Photos'), { x: LEFT, y: baseline(top, 13), size: 13, font: bold, color: navy })
-    top += 20
-    const embedded = []
-    for (const photo of input.photos) embedded.push({ image: await embedAny(doc, photo.bytes, photo.contentType), caption: photo.caption })
-    const maxH = embedded.length >= 3 ? 175 : embedded.length === 2 ? 240 : 360
-    embedded.forEach((photo, index) => {
-      let width = 480
-      let height = width * (photo.image.height / photo.image.width)
-      if (height > maxH) {
-        height = maxH
-        width = height * (photo.image.width / photo.image.height)
-      }
-      const captionLines = wrap(`Photo ${index + 1}: ${photo.caption || 'Job photo'}`, font, 9, 460)
-      const block = height + 8 + captionLines.length * 12 + 12
-      if (top + block > PAGE_H - BOTTOM) {
-        page = addPage()
-        top = drawMiniHeader(page, 'PHOTOS', input.number, logo, font, bold)
-      }
-      page.drawImage(photo.image, { x: (PAGE_W - width) / 2, y: PAGE_H - top - height, width, height })
-      top += height + 8
-      for (const lineText of captionLines) {
-        drawCentered(page, lineText, PAGE_W / 2, top, 9, font, muted)
-        top += 12
-      }
-      top += 12
-    })
+  page = addPage()
+  top = drawMiniHeader(page, 'PHOTOS', input.number, logo, font, bold)
+  page.drawText(win(input.photosHeading || 'Job Photos'), { x: LEFT, y: baseline(top, 13), size: 13, font: bold, color: navy })
+  top += 20
+  const embedded: { image: PDFImage; caption: string }[] = []
+  for (const photo of input.photos) {
+    try {
+      embedded.push({ image: await embedAny(doc, photo.bytes, photo.contentType), caption: photo.caption })
+    } catch {
+      // A photo pdf-lib cannot read stays off the page instead of failing the estimate.
+    }
   }
+  if (embedded.length === 0) {
+    page.drawText('No photos were attached to this estimate.', { x: LEFT, y: baseline(top, 9), size: 9, font, color: muted })
+  }
+  const maxH = embedded.length >= 3 ? 175 : embedded.length === 2 ? 240 : 360
+  embedded.forEach((photo, index) => {
+    let width = 480
+    let height = width * (photo.image.height / photo.image.width)
+    if (height > maxH) {
+      height = maxH
+      width = height * (photo.image.width / photo.image.height)
+    }
+    const captionLines = wrap(`Photo ${index + 1}: ${photo.caption || 'Job photo'}`, font, 9, 460)
+    const block = height + 8 + captionLines.length * 12 + 12
+    if (top + block > PAGE_H - BOTTOM) {
+      page = addPage()
+      top = drawMiniHeader(page, 'PHOTOS', input.number, logo, font, bold)
+    }
+    page.drawImage(photo.image, { x: (PAGE_W - width) / 2, y: PAGE_H - top - height, width, height })
+    top += height + 8
+    for (const lineText of captionLines) {
+      drawCentered(page, lineText, PAGE_W / 2, top, 9, font, muted)
+      top += 12
+    }
+    top += 12
+  })
 
   pages.forEach((printed, index) => {
     printed.drawLine({ start: { x: LEFT, y: 40 }, end: { x: RIGHT, y: 40 }, thickness: 0.7, color: line })
@@ -325,10 +350,10 @@ function drawMeta(page: PDFPage, input: DocumentPdfInput, top: number, font: PDF
   page.drawText('PREPARED FOR', { x: LEFT, y: baseline(top, 8), size: 8, font: bold, color: muted })
   drawRight(page, input.kind === 'invoice' ? 'INVOICE DATE' : 'ESTIMATE DATE', RIGHT, top, 8, bold, muted)
   let y = top + 14
-  page.drawText(clean(input.customerName), { x: LEFT, y: baseline(y, 12), size: 12, font: bold, color: ink })
+  page.drawText(win(input.customerName), { x: LEFT, y: baseline(y, 12), size: 12, font: bold, color: ink })
   drawRight(page, longDate(input.issuedDate), RIGHT, y, 11, font, ink)
   y += 16
-  if (input.customerPhone) page.drawText(clean(input.customerPhone), { x: LEFT, y: baseline(y, 9), size: 9, font, color: ink })
+  if (input.customerPhone) page.drawText(win(input.customerPhone), { x: LEFT, y: baseline(y, 9), size: 9, font, color: ink })
   drawRight(page, input.paid ? 'STATUS' : 'VALID UNTIL', RIGHT, y, 8, bold, muted)
   y += 12
   const addressLines = wrap(input.serviceAddress, font, 9, 320)
@@ -386,12 +411,12 @@ function drawSignatureColumn(page: PDFPage, x: number, top: number, width: numbe
 }
 
 function drawRight(page: PDFPage, text: string, right: number, top: number, size: number, font: PDFFont, color: ReturnType<typeof rgb>) {
-  const safe = clean(text)
+  const safe = win(text)
   page.drawText(safe, { x: right - font.widthOfTextAtSize(safe, size), y: baseline(top, size), size, font, color })
 }
 
 function drawCentered(page: PDFPage, text: string, center: number, top: number, size: number, font: PDFFont, color: ReturnType<typeof rgb>) {
-  const safe = clean(text)
+  const safe = win(text)
   page.drawText(safe, { x: center - font.widthOfTextAtSize(safe, size) / 2, y: baseline(top, size), size, font, color })
 }
 
@@ -430,4 +455,11 @@ export function pngFromDataUrl(dataUrl: string): Buffer | null {
   const match = /^data:image\/png;base64,(.+)$/.exec(dataUrl)
   if (!match) return null
   return Buffer.from(match[1], 'base64')
+}
+
+export function imageFromDataUrl(dataUrl: string): { bytes: Buffer; contentType: string } | null {
+  const match = /^data:(image\/(?:jpeg|jpg|png));base64,(.+)$/i.exec(dataUrl)
+  if (!match) return null
+  const contentType = match[1].toLowerCase() === 'image/png' ? 'image/png' : 'image/jpeg'
+  return { bytes: Buffer.from(match[2], 'base64'), contentType }
 }

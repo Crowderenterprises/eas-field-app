@@ -11,6 +11,7 @@ import { SignaturePad } from './signPad.tsx'
 import { PayChip, StatusChip, usePage } from './ui.tsx'
 import { jobIsSigned, ShowUpCard } from './showUp.tsx'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
+import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
 import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
@@ -234,12 +235,16 @@ export function JobDetail() {
         <section className="card stack" data-testid="job-estimate">
           <strong>Estimate</strong>
           {job.lines.map((line) => (
-            <div className="between" key={line.id} data-testid={`job-line-${line.id}`}>
-              <span>{line.name} · qty {line.quantity || 1}</span>
-              <span className="money">{money(line.price)}</span>
+            <div key={line.id} data-testid={`job-line-${line.id}`}>
+              <div className="between">
+                <span>{line.name} · qty {line.quantity || 1}</span>
+                <span className="money">{money(line.price)}</span>
+              </div>
+              {line.description ? <p className="small muted" data-testid={`job-line-description-${line.id}`}>{line.description}</p> : null}
             </div>
           ))}
           <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="add-item">Add item</Link>
+          <Link className="btn secondary" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="view-estimate">View estimate</Link>
           {!signed && <Link className="btn" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="send-estimate">Send estimate</Link>}
         </section>
       )}
@@ -386,6 +391,7 @@ type DocumentPreview = {
   prior: { channel: string; status: string; messageId: string }[]
   sendArmed: boolean
   signUrl?: string
+  document?: EstimateSheetDocument
 }
 
 export function SignJobPage() {
@@ -456,11 +462,12 @@ export function SendDocumentPage() {
   return (
     <div className="pad stack" data-testid="send-document">
       <h2>{title}</h2>
-      <p className="muted">{kind === 'estimate' ? 'The customer signs on estimates.expressairsolutions.com. This preview uses the same estimate PDF.' : 'The first page is the invoice. Photo pages follow, with labels such as Flue BEFORE and Flue AFTER.'}</p>
+      <p className="muted">{kind === 'estimate' ? 'The customer signs on estimates.expressairsolutions.com. This preview is the same estimate the PDF uses, with each item description and the job photos.' : 'The invoice uses the same layout, with each item description and the before and after photos.'}</p>
       {preview.signUrl && <p data-testid="estimate-sign-url">{preview.signUrl}</p>}
       <p data-testid="document-file">{preview.fileName}</p>
       {preview.labels.map((label) => <p key={label} data-testid="photo-page-label">{label}</p>)}
-      <iframe title="PDF preview" data-testid="document-preview" src={`data:application/pdf;base64,${preview.pdfBase64}`} style={{ width: '100%', height: 360, border: '1px solid #d7e0e8', background: '#fff' }} />
+      {preview.document ? <EstimateSheet document={preview.document} /> : null}
+      <a className="btn secondary" data-testid="document-preview" download={preview.fileName} href={`data:application/pdf;base64,${preview.pdfBase64}`}>Download PDF</a>
       <label className="field">Message
         <textarea data-testid="document-message" value={message} onChange={(event) => setMessage(event.target.value)} />
       </label>
