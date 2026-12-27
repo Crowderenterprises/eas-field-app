@@ -8,7 +8,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CardFunding } from '../shared/billing.ts'
-import { checkoutPaymentMethodTypes, EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, ONE_TIME_CHECKOUT_FIELDS } from '../shared/payMethods.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, ONE_TIME_CHECKOUT_FIELDS } from '../shared/payMethods.ts'
 import type { PayMethod } from '../shared/types.ts'
 
 const CHECKOUT_URL = 'https://api.stripe.com/v1/checkout/sessions'
@@ -21,7 +21,7 @@ const STRIPE_VERSION = '2026-03-25.preview'
 export type KeyKind = 'missing' | 'test' | 'live' | 'invalid'
 
 export type CheckoutStart =
-  | { ok: false; reason: 'not_configured' | 'live_key' | 'invalid_key' | 'live_session' | 'stripe_error' | 'amount' }
+  | { ok: false; reason: 'not_configured' | 'live_key' | 'invalid_key' | 'live_session' | 'stripe_error' | 'amount'; detail?: string }
   | { ok: true; url: string; id: string }
 
 export type PayKind = Exclude<PayMethod, 'tap_to_pay' | 'zelle' | 'cash'>
@@ -191,12 +191,56 @@ export function methodFromStripe(preview: {
   return { method, funding: method === 'link' && funding !== 'credit' ? 'non_card' : funding, last4, brand, country }
 }
 
+type StripeApiError = {
+  type?: string
+  code?: string
+  param?: string
+  message?: string
+}
+
+function logStripeCheckoutError(meta: {
+  step: string
+  jobId: string
+  jobCode?: string
+  amountCents?: number
+  status?: number
+  error?: StripeApiError | null
+  fallback?: boolean
+}) {
+  const safeMessage = meta.error?.message?.replace(/(?:sk|rk|pk|whsec)_(?:live|test)_[A-Za-z0-9_]+/g, '[redacted]') ?? ''
+  console.error(JSON.stringify({
+    event: 'stripe_checkout_error',
+    step: meta.step,
+    jobId: meta.jobId,
+    jobCode: meta.jobCode || '',
+    amountCents: meta.amountCents ?? 0,
+    status: meta.status ?? 0,
+    stripeType: meta.error?.type ?? '',
+    stripeCode: meta.error?.code ?? '',
+    stripeParam: meta.error?.param ?? '',
+    stripeMessage: safeMessage,
+    ...(meta.fallback ? { fallback: true } : {}),
+  }))
+}
+
+function isPaymentMethodConfigError(status: number, error: StripeApiError | null | undefined): boolean {
+  if (status !== 400 || !error) return false
+  const param = error.param ?? ''
+  const message = error.message ?? ''
+  return param.includes('payment_method') || /payment method type/i.test(message)
+}
+
 export async function createStripeTestCheckout(
   input: { secret: string; token: string; jobId: string; jobCode?: string; tipCents?: number; lines: { name: string; amountCents: number; description?: string }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<CheckoutStart> {
   const problem = keyProblem(input.secret)
   if (problem) return { ok: false, reason: problem }
+  const lines = input.lines.filter((line) => Number.isInteger(line.amountCents) && line.amountCents > 0)
+  const amountCents = lines.reduce((sum, line) => sum + line.amountCents, 0)
+  if (lines.length === 0 || amountCents < 50 || amountCents > 99999999) {
+    return { ok: false, reason: 'amount', detail: amountCents > 99999999 ? 'over_max' : 'under_min' }
+  }
   let customerId = ''
   try {
     const created = await fetchImpl('https://api.stripe.com/v1/customers', {
@@ -204,20 +248,25 @@ export async function createStripeTestCheckout(
       headers: authHeaders(input.secret, true),
       body: new URLSearchParams({ description: `EAS one-time ${input.jobCode || input.jobId}` }).toString(),
     })
-    const customer = await created.json().catch(() => null) as { id?: string; livemode?: boolean } | null
+    const customer = await created.json().catch(() => null) as { id?: string; livemode?: boolean; error?: StripeApiError } | null
     if (!created.ok || !customer?.id?.startsWith('cus_') || liveRejected(customer.livemode, input.secret)) {
+      if (!created.ok) {
+        logStripeCheckoutError({ step: 'create_customer', jobId: input.jobId, jobCode: input.jobCode, amountCents, status: created.status, error: customer?.error })
+      }
       return { ok: false, reason: customer && liveRejected(customer.livemode, input.secret) ? 'live_session' : 'stripe_error' }
     }
     customerId = customer.id
-  } catch {
+  } catch (err) {
+    logStripeCheckoutError({
+      step: 'create_customer',
+      jobId: input.jobId,
+      jobCode: input.jobCode,
+      amountCents,
+      error: { message: err instanceof Error ? err.message : 'Network error' },
+    })
     return { ok: false, reason: 'stripe_error' }
   }
-  const lines = input.lines.filter((line) => Number.isInteger(line.amountCents) && line.amountCents > 0)
-  const amountCents = lines.reduce((sum, line) => sum + line.amountCents, 0)
-  if (lines.length === 0 || amountCents < 50 || amountCents > 99999999) {
-    return { ok: false, reason: 'amount' }
-  }
-  const fields: Record<string, string> = {
+  const baseFields: Record<string, string> = {
     mode: 'payment',
     success_url: input.successUrl,
     cancel_url: input.cancelUrl,
@@ -238,31 +287,63 @@ export async function createStripeTestCheckout(
     ...ONE_TIME_CHECKOUT_FIELDS,
   }
   if (input.surchargeMayApply) {
-    fields['payment_intent_data[amount_details][surcharge][enforce_validation]'] = 'enabled'
+    baseFields['payment_intent_data[amount_details][surcharge][enforce_validation]'] = 'enabled'
   }
-  checkoutPaymentMethodTypes(amountCents).forEach((type, index) => {
-    fields[`payment_method_types[${index}]`] = type
-  })
   lines.forEach((line, index) => {
-    fields[`line_items[${index}][quantity]`] = '1'
-    fields[`line_items[${index}][price_data][currency]`] = 'usd'
-    fields[`line_items[${index}][price_data][unit_amount]`] = String(line.amountCents)
-    fields[`line_items[${index}][price_data][product_data][name]`] = line.name
-    if (line.description) fields[`line_items[${index}][price_data][product_data][description]`] = line.description
+    baseFields[`line_items[${index}][quantity]`] = '1'
+    baseFields[`line_items[${index}][price_data][currency]`] = 'usd'
+    baseFields[`line_items[${index}][price_data][unit_amount]`] = String(line.amountCents)
+    baseFields[`line_items[${index}][price_data][product_data][name]`] = line.name
+    if (line.description) baseFields[`line_items[${index}][price_data][product_data][description]`] = line.description
   })
-  const body = new URLSearchParams(fields)
-  let response: Response
-  try {
-    response = await fetchImpl(CHECKOUT_URL, {
-      method: 'POST',
-      headers: authHeaders(input.secret, true),
-      body: body.toString(),
-    })
-  } catch {
-    return { ok: false, reason: 'stripe_error' }
+
+  const postSession = async (extra: Record<string, string>, fallback = false) => {
+    const body = new URLSearchParams({ ...baseFields, ...extra })
+    let response: Response
+    try {
+      response = await fetchImpl(CHECKOUT_URL, {
+        method: 'POST',
+        headers: authHeaders(input.secret, true),
+        body: body.toString(),
+      })
+    } catch (err) {
+      logStripeCheckoutError({
+        step: 'create_session',
+        jobId: input.jobId,
+        jobCode: input.jobCode,
+        amountCents,
+        fallback,
+        error: { message: err instanceof Error ? err.message : 'Network error' },
+      })
+      return { ok: false as const, status: 0, error: null as StripeApiError | null, payload: null as { id?: string; url?: string; livemode?: boolean } | null }
+    }
+    const payload = await response.json().catch(() => null) as { id?: string; url?: string; livemode?: boolean; error?: StripeApiError } | null
+    if (!response.ok) {
+      logStripeCheckoutError({
+        step: 'create_session',
+        jobId: input.jobId,
+        jobCode: input.jobCode,
+        amountCents,
+        status: response.status,
+        fallback,
+        error: payload?.error ?? null,
+      })
+      return { ok: false as const, status: response.status, error: payload?.error ?? null, payload: null }
+    }
+    return { ok: true as const, status: response.status, error: null, payload }
   }
-  if (!response.ok) return { ok: false, reason: 'stripe_error' }
-  const payload = await response.json().catch(() => null) as { id?: string; url?: string; livemode?: boolean } | null
+
+  // Use Stripe dynamic payment methods with our exclusion list so unactivated or out-of-range BNPL methods never block Checkout.
+  const dynamicExtra: Record<string, string> = {}
+  EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
+    dynamicExtra[`excluded_payment_method_types[${index}]`] = type
+  })
+  let attempt = await postSession(dynamicExtra)
+  if (!attempt.ok && isPaymentMethodConfigError(attempt.status, attempt.error)) {
+    attempt = await postSession({ 'payment_method_types[0]': 'card' }, true)
+  }
+  if (!attempt.ok) return { ok: false, reason: 'stripe_error' }
+  const payload = attempt.payload
   if (!payload || liveRejected(payload.livemode, input.secret)) return { ok: false, reason: 'live_session' }
   if (!checkoutSessionId(payload.id, input.secret) || !payload.url || !stripeCheckoutUrl(payload.url) || !payload.id) {
     return { ok: false, reason: 'stripe_error' }

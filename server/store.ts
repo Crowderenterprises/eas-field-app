@@ -3077,10 +3077,15 @@ export class Store {
     })
     if (!started.ok) {
       const message = started.reason === 'amount'
-        ? stripePayCopy('Stripe test checkout needs at least $0.50. Nothing was charged.', 'Checkout needs at least $0.50. Nothing was charged.')
+        ? started.detail === 'over_max'
+          ? 'This amount is over the online card checkout limit. Pay with Zelle on this page or split the invoice. Nothing was charged.'
+          : stripePayCopy('Stripe test checkout needs at least $0.50. Nothing was charged.', 'Checkout needs at least $0.50. Nothing was charged.')
         : started.reason === 'live_key' || started.reason === 'live_session'
           ? 'This build only accepts a Stripe test key. No charge was made.'
-          : stripePayCopy('Stripe test checkout did not start. Nothing was charged.', 'Checkout did not start. Nothing was charged.')
+          : stripePayCopy(
+            'Stripe test checkout could not start right now. Please try again. Nothing was charged.',
+            'Checkout could not start right now. Please try again or pay with Zelle on this page. Nothing was charged.',
+          )
       throw new HttpError(started.reason === 'amount' ? 400 : 502, message)
     }
     return { url: started.url }

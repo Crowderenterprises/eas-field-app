@@ -105,11 +105,14 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(called, false)
   })
 
-  test('checkout payment methods drop Klarna and Affirm below their minimums and never include Link', () => {
+  test('checkout payment methods drop Klarna and Affirm outside their US limits and never include Link', () => {
     assert.deepEqual(checkoutPaymentMethodTypes(3499), ['card', 'amazon_pay'])
     assert.deepEqual(checkoutPaymentMethodTypes(3500), ['card', 'klarna', 'amazon_pay'])
     assert.deepEqual(checkoutPaymentMethodTypes(4999), ['card', 'klarna', 'amazon_pay'])
     assert.deepEqual(checkoutPaymentMethodTypes(5000), ['card', 'klarna', 'affirm', 'amazon_pay'])
+    assert.deepEqual(checkoutPaymentMethodTypes(400000), ['card', 'klarna', 'affirm', 'amazon_pay'])
+    assert.deepEqual(checkoutPaymentMethodTypes(992800), ['card', 'affirm', 'amazon_pay'])
+    assert.deepEqual(checkoutPaymentMethodTypes(3000001), ['card', 'amazon_pay'])
   })
 
   test('a test key asks Stripe for checkout and keeps the card number off the request', async () => {
@@ -145,12 +148,11 @@ describe('stripe test checkout', { concurrency: false }, () => {
     const fields = new URLSearchParams(raw)
     assert.equal(fields.get('line_items[0][price_data][unit_amount]'), '17900')
     assert.equal(fields.get('line_items[1][price_data][product_data][name]'), null)
-    assert.equal(fields.get('payment_method_types[0]'), 'card')
-    assert.equal(fields.get('payment_method_types[1]'), 'klarna')
-    assert.equal(fields.get('payment_method_types[2]'), 'affirm')
-    assert.equal(fields.get('payment_method_types[3]'), 'amazon_pay')
-    assert.equal(fields.get('payment_method_types[4]'), null)
-    assert.equal([...fields.keys()].some((key) => key.startsWith('excluded_payment_method_types')), false)
+    assert.equal([...fields.keys()].some((key) => key.startsWith('payment_method_types')), false)
+    const excluded = [...fields.entries()]
+      .filter(([key]) => key.startsWith('excluded_payment_method_types['))
+      .map(([, value]) => value)
+    assert.deepEqual(excluded, [...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES])
     assert.equal([...fields.values()].includes('link'), false)
     assert.equal(fields.get('saved_payment_method_options[payment_method_save]'), 'disabled')
     assert.equal(fields.get('wallet_options[link][display]'), 'never')
@@ -175,6 +177,57 @@ describe('stripe test checkout', { concurrency: false }, () => {
       livemode: false,
     }), { status: 200 }))
     assert.equal(badHost.ok, false)
+  })
+
+  test('checkout falls back to card if Stripe rejects dynamic payment method config and logs the error without secrets', async () => {
+    const calls: URLSearchParams[] = []
+    const logged: string[] = []
+    const origError = console.error
+    console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')) }
+    try {
+      const started = await createStripeTestCheckout({
+        secret: testKey,
+        token: 'demo-ivy',
+        jobId: 'job_demo_customer',
+        jobCode: 'EAS-1102',
+        lines: [{ name: 'Nibble dibble', amountCents: 992800, description: 'Test line' }],
+        successUrl: 'http://127.0.0.1:9/pay/demo-ivy?checkout=success&session_id={CHECKOUT_SESSION_ID}',
+        cancelUrl: 'http://127.0.0.1:9/pay/demo-ivy?checkout=cancel',
+      }, async (input, init) => {
+        const url = String(input)
+        if (url === 'https://api.stripe.com/v1/customers') {
+          return new Response(JSON.stringify({ id: 'cus_test_fb', livemode: false }), { status: 200 })
+        }
+        const params = new URLSearchParams(String(init?.body ?? ''))
+        calls.push(params)
+        if (calls.length === 1) {
+          return new Response(JSON.stringify({
+            error: {
+              type: 'invalid_request_error',
+              param: 'excluded_payment_method_types',
+              message: 'The payment method type provided: affirm is invalid.',
+            },
+          }), { status: 400 })
+        }
+        return new Response(JSON.stringify({
+          id: 'cs_test_fallback',
+          url: 'https://checkout.stripe.com/c/pay/cs_test_fallback',
+          livemode: false,
+        }), { status: 200 })
+      })
+      assert.equal(started.ok, true)
+      assert.equal(calls.length, 2)
+      assert.equal([...calls[0].keys()].some((k) => k.startsWith('excluded_payment_method_types')), true)
+      assert.equal(calls[1].get('payment_method_types[0]'), 'card')
+      assert.equal([...calls[1].keys()].some((k) => k.startsWith('excluded_payment_method_types')), false)
+      assert.equal(logged.length, 1)
+      assert.match(logged[0], /stripe_checkout_error/)
+      assert.match(logged[0], /EAS-1102/)
+      assert.match(logged[0], /affirm is invalid/)
+      assert.equal(logged[0].includes(testKey), false)
+    } finally {
+      console.error = origError
+    }
   })
 
   test('a paid test session can be read and a live session cannot', async () => {

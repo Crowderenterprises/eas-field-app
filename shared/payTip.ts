@@ -2,11 +2,13 @@ import { round2 } from './format.ts'
 
 export const TIP_PERCENTS = [0, 10, 15, 20] as const
 
-/** Klarna pay-later is hidden by Checkout below about $35. */
+/** Klarna US pay-later range on Stripe Checkout ($35 minimum for pay-later copy; $4,000 US maximum). */
 export const KLARNA_MINIMUM = 35
+export const KLARNA_MAXIMUM = 4000
 
-/** Affirm is hidden by Checkout below $50. */
+/** Affirm US range on Stripe Checkout ($50 minimum; $30,000 US maximum). */
 export const AFFIRM_MINIMUM = 50
+export const AFFIRM_MAXIMUM = 30000
 
 export function tipPercentOf(value: unknown): number {
   if (value == null || value === '') return 0
@@ -23,7 +25,10 @@ export function tipFromPercent(servicesBalance: number, percent: number): number
 }
 
 export function payOverTimeCopy(total: number): string {
-  if (total + 0.001 >= AFFIRM_MINIMUM) return 'Pay over time with Affirm or Klarna.'
-  if (total + 0.001 >= KLARNA_MINIMUM) return 'Pay over time with Klarna.'
+  const affirm = total + 0.001 >= AFFIRM_MINIMUM && total - 0.001 <= AFFIRM_MAXIMUM
+  const klarna = total + 0.001 >= KLARNA_MINIMUM && total - 0.001 <= KLARNA_MAXIMUM
+  if (affirm && klarna) return 'Pay over time with Affirm or Klarna.'
+  if (affirm) return 'Pay over time with Affirm.'
+  if (klarna) return 'Pay over time with Klarna.'
   return ''
 }
