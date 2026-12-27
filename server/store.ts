@@ -3277,7 +3277,7 @@ export class Store {
           .map((id) => data.jobs.find((job) => job.id === id))
           .filter((job): job is Job => Boolean(job && job.techId && jobMoney(data, job).balance > 0))
         const candidates = attemptJobs.length > 0 ? attemptJobs : data.jobs.filter((job) => {
-          if (!job.techId || jobMoney(data, job).balance <= 0) return false
+          if (!job.techId || job.paymentUnknown || jobMoney(data, job).balance <= 0) return false
           const touched = Date.parse(job.updatedAt)
           if (!Number.isFinite(touched) || !Number.isFinite(paidAt) || Math.abs(paidAt - touched) > windowMs) return false
           return tapAmountMatches(jobMoney(data, job).balance, input.amount, surchargePlan())

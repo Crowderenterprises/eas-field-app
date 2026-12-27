@@ -43,7 +43,7 @@ export function Dashboard() {
   const { data } = useData()
   const board = dashboard(data, data.today)
   const max = Math.max(1, ...board.days.map((day) => day.jobs))
-  const attention = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).balance > 0)
+  const attention = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).balance > 0 && jobMoney(data, job).state !== 'unknown')
   const unknownPay = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).state === 'unknown')
   const unassigned = data.jobs.filter((job) => job.status !== 'cancelled' && job.date === data.today && !job.techId)
   return (
