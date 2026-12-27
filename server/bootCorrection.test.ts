@@ -8,6 +8,7 @@ import { techStatement } from '../shared/selectors.ts'
 import { runAs } from './access.ts'
 import { jobsCsv, payoutsCsv } from './exportCsv.ts'
 import { highLevelFetch } from './highlevelFetch.ts'
+import { withGoliveDbLock } from './goliveDbLock.ts'
 import { openDatabase, readAppRecord, writeAppDocument } from './postgres.ts'
 import { Store } from './store.ts'
 
@@ -212,68 +213,70 @@ describe('boot correction and settled history', { concurrency: false }, () => {
       t.skip('Set GOLIVE_TEST_DATABASE_URL to exercise the Postgres boot path.')
       return
     }
-    const previous = {
-      DATABASE_URL: process.env.DATABASE_URL,
-      HIGHLEVEL_TOKEN: process.env.HIGHLEVEL_TOKEN,
-      HIGHLEVEL_LOCATION_ID: process.env.HIGHLEVEL_LOCATION_ID,
-      SAMPLE_DATA: process.env.SAMPLE_DATA,
-      HIGHLEVEL_RETRY_BASE_MS: process.env.HIGHLEVEL_RETRY_BASE_MS,
-    }
-    const db = await openDatabase(url)
-    await db.query('DROP TABLE IF EXISTS app_document')
-    await db.query('DROP TABLE IF EXISTS schema_migrations')
-    await db.end()
-    process.env.DATABASE_URL = url
-    process.env.HIGHLEVEL_TOKEN = 'hl-token-test'
-    process.env.HIGHLEVEL_LOCATION_ID = 'Dbs7UaJZQxQa9Id1tniu'
-    process.env.SAMPLE_DATA = 'off'
-    process.env.HIGHLEVEL_RETRY_BASE_MS = '0'
-    const dir = mkdtempSync(path.join(tmpdir(), 'eas-pg-correct-'))
-    const file = path.join(dir, 'store.json')
-    const office = { role: 'office' as const, techId: null, name: 'Office' }
-    const ok = historyFetch('2026-08-29T09:00:00-04:00')
-    const originalFetch = globalThis.fetch
-    let first: Store | undefined
-    let second: Store | undefined
-    globalThis.fetch = ok.fetchImpl
-    try {
-      first = await Store.open(file)
-      await runAs(office, () => first!.importHighLevelHistory(ok.fetchImpl))
-      const job = (await first.bootstrap()).jobs.find((entry) => entry.id === 'job_hl_R9vgnSfPAnjOvUZk3fnF')!
-      await runAs(office, () => first!.updateJob(job.id, { date: '2026-08-30', techId: 'tech_crowder' }))
-      const recordDb = await openDatabase(url)
-      const record = await readAppRecord(recordDb)
-      assert.ok(record)
-      const stored = record!.document.jobs.find((entry) => entry.id === job.id)!
-      stored.payTerms = {
-        mode: 'percent',
-        commissionRate: 0.3,
-        flatByItem: {},
-        tipsEnabled: true,
-        tipSplit: 'tech',
-        tipTechShare: 1,
-        effectiveDate: stored.date,
+    await withGoliveDbLock(async () => {
+      const previous = {
+        DATABASE_URL: process.env.DATABASE_URL,
+        HIGHLEVEL_TOKEN: process.env.HIGHLEVEL_TOKEN,
+        HIGHLEVEL_LOCATION_ID: process.env.HIGHLEVEL_LOCATION_ID,
+        SAMPLE_DATA: process.env.SAMPLE_DATA,
+        HIGHLEVEL_RETRY_BASE_MS: process.env.HIGHLEVEL_RETRY_BASE_MS,
       }
-      await writeAppDocument(recordDb, record!.document)
-      await recordDb.end()
-      await first.close()
-      first = undefined
+      const db = await openDatabase(url)
+      await db.query('DROP TABLE IF EXISTS app_document')
+      await db.query('DROP TABLE IF EXISTS schema_migrations')
+      await db.end()
+      process.env.DATABASE_URL = url
+      process.env.HIGHLEVEL_TOKEN = 'hl-token-test'
+      process.env.HIGHLEVEL_LOCATION_ID = 'Dbs7UaJZQxQa9Id1tniu'
+      process.env.SAMPLE_DATA = 'off'
+      process.env.HIGHLEVEL_RETRY_BASE_MS = '0'
+      const dir = mkdtempSync(path.join(tmpdir(), 'eas-pg-correct-'))
+      const file = path.join(dir, 'store.json')
+      const office = { role: 'office' as const, techId: null, name: 'Office' }
+      const ok = historyFetch('2026-08-29T09:00:00-04:00')
+      const originalFetch = globalThis.fetch
+      let first: Store | undefined
+      let second: Store | undefined
       globalThis.fetch = ok.fetchImpl
-      second = await Store.open(file)
-      const boot = await second.bootstrap()
-      const fixed = boot.jobs.find((entry) => entry.id === job.id)
-      assert.equal(fixed?.date, '2026-08-29')
-      assert.equal(fixed?.techId, 'tech_crowder')
-      assert.equal(fixed?.payTerms, null)
-      const migrations = await openDatabase(url)
-      const applied = await migrations.query('SELECT id FROM schema_migrations ORDER BY id')
-      await migrations.end()
-      assert.deepEqual(applied.rows.map((row) => row.id), ['001_app_document', '002_document_version'])
-    } finally {
-      globalThis.fetch = originalFetch
-      await first?.close()
-      await second?.close()
-      restore(previous)
-    }
+      try {
+        first = await Store.open(file)
+        await runAs(office, () => first!.importHighLevelHistory(ok.fetchImpl))
+        const job = (await first.bootstrap()).jobs.find((entry) => entry.id === 'job_hl_R9vgnSfPAnjOvUZk3fnF')!
+        await runAs(office, () => first!.updateJob(job.id, { date: '2026-08-30', techId: 'tech_crowder' }))
+        const recordDb = await openDatabase(url)
+        const record = await readAppRecord(recordDb)
+        assert.ok(record)
+        const stored = record!.document.jobs.find((entry) => entry.id === job.id)!
+        stored.payTerms = {
+          mode: 'percent',
+          commissionRate: 0.3,
+          flatByItem: {},
+          tipsEnabled: true,
+          tipSplit: 'tech',
+          tipTechShare: 1,
+          effectiveDate: stored.date,
+        }
+        await writeAppDocument(recordDb, record!.document)
+        await recordDb.end()
+        await first.close()
+        first = undefined
+        globalThis.fetch = ok.fetchImpl
+        second = await Store.open(file)
+        const boot = await second.bootstrap()
+        const fixed = boot.jobs.find((entry) => entry.id === job.id)
+        assert.equal(fixed?.date, '2026-08-29')
+        assert.equal(fixed?.techId, 'tech_crowder')
+        assert.equal(fixed?.payTerms, null)
+        const migrations = await openDatabase(url)
+        const applied = await migrations.query('SELECT id FROM schema_migrations ORDER BY id')
+        await migrations.end()
+        assert.deepEqual(applied.rows.map((row) => row.id), ['001_app_document', '002_document_version'])
+      } finally {
+        globalThis.fetch = originalFetch
+        await first?.close()
+        await second?.close()
+        restore(previous)
+      }
+    })
   })
 })

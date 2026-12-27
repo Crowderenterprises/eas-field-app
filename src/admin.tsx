@@ -240,9 +240,10 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
 
   async function removeUser(row: AllowRow) {
     if (busyEmail) return
+    if (!window.confirm(`Remove ${row.email} from allowed users? They will be signed out.`)) return
     setBusyEmail(row.email)
     setError('')
-    setRows((current) => current.map((item) => item.email === row.email ? { ...item, active: false } : item))
+    setRows((current) => current.filter((item) => item.email !== row.email))
     try {
       const saved = await post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist/remove', { email: row.email })
       setNote(saved.note ?? '')
@@ -250,7 +251,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
       showToast(`${row.email} removed.`)
       await reload().then(() => load())
     } catch (err) {
-      setRows((current) => current.map((item) => item.email === row.email ? { ...item, active: true } : item))
+      setRows((current) => current.some((item) => item.email === row.email) ? current : [...current, row])
       setError(err instanceof Error ? err.message : 'Could not remove that Google account.')
     } finally {
       setBusyEmail('')
@@ -287,11 +288,11 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
       void addUser()
     }}>
       <h2>Allowed users</h2>
-      <p className="muted">Add a Google email and a role. A technician needs a name. Commission starts at 30% and the home address is optional. The owner email comes from the server and cannot be removed. Naomi’s dispatcher email stays blank until it is known.</p>
-      {rows.map((row) => (
-        <div key={row.id} className={row.active ? 'stack allow-row' : 'stack allow-row disabled'} data-testid={`allow-${row.email}`}>
+      <p className="muted">Add a Google email and a role. A technician needs a name. Commission starts at 30% and the home address is optional. Remove asks first, then takes that email off this list and signs them out. The owner email comes from the server and cannot be removed. Naomi’s dispatcher email stays blank until it is known.</p>
+      {rows.filter((row) => row.active || row.locked).map((row) => (
+        <div key={row.id} className="stack allow-row" data-testid={`allow-${row.email}`}>
           <div className="between">
-            <span>{row.email} · {row.role}{row.name ? ` · ${row.name}` : ''}{row.locked ? ' · owner' : ''}{row.active ? '' : ' · disabled'}</span>
+            <span>{row.email} · {row.role}{row.name ? ` · ${row.name}` : ''}{row.locked ? ' · owner' : ''}</span>
             {!row.locked && row.active && (
               <button className="btn secondary" type="button" data-testid={`remove-${row.email}`} disabled={busyEmail === row.email} onClick={() => void removeUser(row)}>
                 {busyEmail === row.email ? 'Removing…' : 'Remove'}
@@ -352,12 +353,20 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
       {json && <label className="field">ALLOWED_USERS<textarea readOnly value={json} rows={4} /></label>}
       <button className="btn secondary" type="submit" disabled={adding}>{adding ? 'Saving…' : 'Add user'}</button>
       <h3>Technician records</h3>
-      <p className="muted">Archive an unused duplicate, or merge it into the record to keep. Merging moves its jobs.</p>
+      <p className="muted">Archive an unused duplicate, or merge it into the record to keep. Merging moves its jobs. A technician with no jobs and no payouts can be deleted.</p>
       {roster.map((tech) => {
         const jobs = (data?.jobs ?? []).filter((job) => job.techId === tech.id).length
+        const payouts = (data?.payouts ?? []).filter((row) => row.techId === tech.id).length
+          + (data?.payoutWeeks ?? []).filter((row) => row.techId === tech.id).length
+          + (data?.cashHandoffs ?? []).filter((row) => row.techId === tech.id).length
+        const estimates = (data?.estimates ?? []).filter((row) => row.techId === tech.id).length
+        const timeEntries = (data?.timeEntries ?? []).filter((row) => row.techId === tech.id).length
+        const linked = rows.some((row) => row.active && row.techId === tech.id)
+        const canDelete = tech.id !== 'tech_crowder' && jobs === 0 && payouts === 0 && estimates === 0 && timeEntries === 0 && !linked
         return (
           <div key={tech.id} className="between">
             <span>{tech.name} · {jobs} jobs{tech.active ? '' : ' · archived'}</span>
+            <span className="chips">
             {tech.active && jobs === 0 && (
               <button className="btn secondary" type="button" disabled={techBusy === tech.id} onClick={() => {
                 if (techBusy) return
@@ -368,6 +377,18 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
                 }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not archive that technician.')).finally(() => setTechBusy(''))
               }}>{techBusy === tech.id ? 'Archiving…' : 'Archive'}</button>
             )}
+            {canDelete && (
+              <button className="btn secondary" type="button" data-testid={`delete-tech-${tech.id}`} disabled={techBusy === tech.id} onClick={() => {
+                if (techBusy) return
+                if (!window.confirm(`Delete ${tech.name}? This technician has no jobs and no payouts.`)) return
+                setTechBusy(tech.id)
+                void post(`/api/techs/${tech.id}/delete`).then(async () => {
+                  showToast(`${tech.name} deleted.`)
+                  await reload().then(() => load())
+                }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not delete that technician.')).finally(() => setTechBusy(''))
+              }}>{techBusy === tech.id ? 'Deleting…' : 'Delete'}</button>
+            )}
+            </span>
           </div>
         )
       })}

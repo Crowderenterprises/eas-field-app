@@ -5080,10 +5080,11 @@ export class Store {
         rows.push({ id: `owner_${email}`, email, role: 'owner', techId: null, name: 'Mr. Crowder', active: true })
       }
     }
+    const visible = rows.filter((row) => row.active || owners.includes(row.email))
     return {
-      users: rows.map((row) => ({ ...row, locked: owners.includes(row.email) })),
+      users: visible.map((row) => ({ ...row, locked: owners.includes(row.email) })),
       note: this.allowedUsersNote,
-      allowedUsersJson: allowedUsersJson(rows),
+      allowedUsersJson: allowedUsersJson(visible),
     }
   }
 
@@ -5201,11 +5202,11 @@ export class Store {
       const entry = data.googleAllowlist.find((row) => row.email === email)
       if (!entry) throw new HttpError(404, 'That Google account is not on the list.')
       entry.active = false
-      const user = data.users.find((row) => row.username === email)
-      if (user) {
-        user.active = false
-        data.sessions = data.sessions.filter((session) => session.userId !== user.id)
+      const userIds = new Set(data.users.filter((row) => row.username === email).map((row) => row.id))
+      for (const user of data.users) {
+        if (user.username === email) user.active = false
       }
+      data.sessions = data.sessions.filter((session) => !userIds.has(session.userId))
       audit(data, 'user_change', `Google account ${email} removed.`)
     })
     const durable = await this.persistAllowedUsers()
@@ -5247,6 +5248,31 @@ export class Store {
       tech.active = false
       audit(data, 'user_change', `Technician ${tech.name} archived.`)
       return { techId, archived: true }
+    })
+  }
+
+  async deleteTech(techIdInput: string) {
+    ownerOnly()
+    const techId = text(techIdInput, 40)
+    if (techId === OWNER_TECH_ID) throw new HttpError(400, 'The owner technician stays on the list.')
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const jobs = data.jobs.filter((job) => job.techId === techId).length
+      const payouts = data.payouts.filter((row) => row.techId === techId).length
+        + (data.payoutWeeks ?? []).filter((row) => row.techId === techId).length
+        + data.cashHandoffs.filter((row) => row.techId === techId).length
+      if (jobs > 0 || payouts > 0) throw new HttpError(400, 'Only a technician with no jobs and no payouts can be deleted.')
+      if (data.estimates.some((estimate) => estimate.techId === techId) || data.timeEntries.some((entry) => entry.techId === techId)) {
+        throw new HttpError(400, 'This technician still has estimates or time entries.')
+      }
+      if (data.googleAllowlist.some((entry) => entry.active && entry.techId === techId)) {
+        throw new HttpError(400, 'Remove the allowed user before deleting this technician.')
+      }
+      data.techs = data.techs.filter((entry) => entry.id !== techId)
+      for (const entry of data.googleAllowlist) if (entry.techId === techId) entry.techId = null
+      for (const user of data.users) if (user.techId === techId) user.techId = null
+      audit(data, 'user_change', `Technician ${tech.name} deleted.`)
+      return { techId, deleted: true }
     })
   }
 

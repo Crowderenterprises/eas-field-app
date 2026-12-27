@@ -8,6 +8,7 @@ import { describe, test } from 'node:test'
 import type { StoreData } from '../shared/types.ts'
 import { googleCalendar } from './adapters.ts'
 import { createApp } from './app.ts'
+import { withGoliveDbLock } from './goliveDbLock.ts'
 import { openDatabase } from './postgres.ts'
 import { resetLoginLimits } from './rateLimit.ts'
 import { Store } from './store.ts'
@@ -402,38 +403,40 @@ describe('multi-user go-live prep', { concurrency: false }, () => {
       t.skip('Set GOLIVE_TEST_DATABASE_URL to exercise local Postgres.')
       return
     }
-    const db = await openDatabase(url)
-    await db.query('DROP TABLE IF EXISTS app_document')
-    await db.query('DROP TABLE IF EXISTS schema_migrations')
-    await db.end()
-    const previous = process.env.DATABASE_URL
-    process.env.DATABASE_URL = url
-    const dir = mkdtempSync(path.join(tmpdir(), 'eas-pg-multi-'))
-    const file = path.join(dir, 'store.json')
-    let first: Store | undefined
-    let second: Store | undefined
-    let reader: Store | undefined
-    try {
-      first = await Store.open(file)
-      const migrated = await openDatabase(url)
-      const applied = await migrated.query('SELECT id FROM schema_migrations ORDER BY id')
-      assert.deepEqual(applied.rows.map((row) => row.id), ['001_app_document', '002_document_version'])
-      await migrated.end()
-      second = await Store.open(file)
-      await Promise.all([
-        first.updateJob('job_jordan', { officeNotes: 'Marcus desk note' }),
-        second.updateJob('job_camila', { officeNotes: 'Alicia desk note' }),
-      ])
-      reader = await Store.open(file)
-      const boot = await reader.bootstrap()
-      assert.equal(boot.jobs.find((job) => job.id === 'job_jordan')?.officeNotes, 'Marcus desk note')
-      assert.equal(boot.jobs.find((job) => job.id === 'job_camila')?.officeNotes, 'Alicia desk note')
-    } finally {
-      await first?.close()
-      await second?.close()
-      await reader?.close()
-      if (previous == null) delete process.env.DATABASE_URL
-      else process.env.DATABASE_URL = previous
-    }
+    await withGoliveDbLock(async () => {
+      const db = await openDatabase(url)
+      await db.query('DROP TABLE IF EXISTS app_document')
+      await db.query('DROP TABLE IF EXISTS schema_migrations')
+      await db.end()
+      const previous = process.env.DATABASE_URL
+      process.env.DATABASE_URL = url
+      const dir = mkdtempSync(path.join(tmpdir(), 'eas-pg-multi-'))
+      const file = path.join(dir, 'store.json')
+      let first: Store | undefined
+      let second: Store | undefined
+      let reader: Store | undefined
+      try {
+        first = await Store.open(file)
+        const migrated = await openDatabase(url)
+        const applied = await migrated.query('SELECT id FROM schema_migrations ORDER BY id')
+        assert.deepEqual(applied.rows.map((row) => row.id), ['001_app_document', '002_document_version'])
+        await migrated.end()
+        second = await Store.open(file)
+        await Promise.all([
+          first.updateJob('job_jordan', { officeNotes: 'Marcus desk note' }),
+          second.updateJob('job_camila', { officeNotes: 'Alicia desk note' }),
+        ])
+        reader = await Store.open(file)
+        const boot = await reader.bootstrap()
+        assert.equal(boot.jobs.find((job) => job.id === 'job_jordan')?.officeNotes, 'Marcus desk note')
+        assert.equal(boot.jobs.find((job) => job.id === 'job_camila')?.officeNotes, 'Alicia desk note')
+      } finally {
+        await first?.close()
+        await second?.close()
+        await reader?.close()
+        if (previous == null) delete process.env.DATABASE_URL
+        else process.env.DATABASE_URL = previous
+      }
+    })
   })
 })

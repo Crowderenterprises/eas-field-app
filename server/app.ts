@@ -375,6 +375,10 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.archiveTech(String(req.params.id ?? '')))
   }))
 
+  app.post('/api/techs/:id/delete', asyncRoute(async (req, res) => {
+    res.json(await store.deleteTech(String(req.params.id ?? '')))
+  }))
+
   app.post('/api/techs/merge', asyncRoute(async (req, res) => {
     res.json(await store.mergeTechs(String(req.body?.fromTechId ?? ''), String(req.body?.toTechId ?? '')))
   }))

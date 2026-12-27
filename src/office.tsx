@@ -23,6 +23,7 @@ import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from '.
 import { GoogleAllow } from './admin.tsx'
 import { GrowTextarea } from './growText.tsx'
 import { jobIsSigned } from './showUp.tsx'
+import { techAssignable, techShowsOnDispatch } from '../shared/dispatchBoard.ts'
 
 const AREAS = [
   { name: 'Buckhead', lat: 33.84, lng: -84.38 },
@@ -104,7 +105,7 @@ export function Dispatch() {
   const [filter, setFilter] = useState('all')
   const save = useSave()
   const jobs = data.jobs.filter((job) => job.status !== 'cancelled' && job.date === date).sort((a, b) => a.start.localeCompare(b.start))
-  const columns = [{ id: '', name: 'Unassigned', color: '#526879' }, ...data.techs.map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))]
+  const columns = [{ id: '', name: 'Unassigned', color: '#526879' }, ...data.techs.filter((tech) => techShowsOnDispatch(tech, jobs)).map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))]
   const week = Array.from({ length: 7 }, (_, index) => addDays(date, index - 3))
 
   function assign(jobId: string, techId: string) {
@@ -211,7 +212,7 @@ function DispatchCard({ job, onAssign, error }: { job: Job; onAssign: (jobId: st
         <Sheet title="Assign technician" onClose={() => setPicking(false)}>
           <div className="stack" data-testid={`assign-picker-${job.id}`}>
             <button className="choice" type="button" onClick={() => { onAssign(job.id, ''); setPicking(false) }}>Unassigned</button>
-            {data.techs.map((tech) => {
+            {data.techs.filter((tech) => techAssignable(tech, job.techId)).map((tech) => {
               const drive = drives.find((entry) => entry.techId === tech.id)
               return (
                 <button
