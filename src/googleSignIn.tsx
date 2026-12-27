@@ -21,13 +21,27 @@ export function GoogleSignInPage() {
       <div className="welcome-inner">
         <Logo />
         <h1>Google sign-in</h1>
-        <p className="muted">Sign in with a Google account on the allowed list.</p>
+        <p className="muted">Sign in with the Google account the office set up for you.</p>
         <button className="btn" type="button" disabled={!ready} onClick={() => { window.location.href = '/api/auth/google/start' }}>
           Continue with Google
         </button>
-        {!ready && <p>Google sign-in is off. The office still uses the sample switch.</p>}
-        {ready && <p>Only a Google email on GOOGLE_ALLOWED_EMAILS can sign in.</p>}
-        <a className="btn secondary" href="/welcome">Back to the sample demo</a>
+        {!ready && <p>Google sign-in is off. The sample demo still uses the identity switch.</p>}
+        {ready && missing.length > 0 && <p>Google sign-in still needs {missing.join(', ')}.</p>}
+        {mode !== 'google' && <a className="btn secondary" href="/welcome">Back to the sample demo</a>}
+      </div>
+    </div>
+  )
+}
+
+export function AccountNotSetupPage() {
+  usePage('Account not set up')
+  return (
+    <div className="welcome">
+      <div className="welcome-inner stack">
+        <Logo />
+        <h1>Your account isn't set up yet — ask the office</h1>
+        <p className="muted">That Google account is not on the allowed list. Ask the office to add it, then sign in again.</p>
+        <a className="btn" href="/google-sign-in">Try another Google account</a>
       </div>
     </div>
   )

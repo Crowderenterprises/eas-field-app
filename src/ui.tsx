@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
@@ -55,11 +56,11 @@ export function StatusChip({ status }: { status: JobStatus }) {
   return <span className={`chip st-${status}`}>{STATUS_LABEL[status]}</span>
 }
 
-export function PayChip({ state }: { state: JobPayState }) {
-  return <span className={`chip pay-${state}`}>{PAY_LABEL[state]}</span>
+export function PayChip({ state, label }: { state: JobPayState; label?: string | null }) {
+  return <span className={`chip pay-${state}`}>{label || PAY_LABEL[state]}</span>
 }
 
-export function Icon({ name }: { name: 'jobs' | 'route' | 'more' | 'home' | 'board' | 'money' | 'team' }) {
+export function Icon({ name }: { name: 'jobs' | 'route' | 'more' | 'home' | 'board' | 'money' | 'team' | 'search' }) {
   const paths: Record<typeof name, ReactNode> = {
     jobs: <><rect x="6" y="4" width="12" height="16" rx="2" /><path d="M9 4.5h6v2H9zM8 10h8M8 14h6" /></>,
     route: <><path d="M12 21s6-5.2 6-10a6 6 0 1 0-12 0c0 4.8 6 10 6 10z" /><circle cx="12" cy="11" r="2" /></>,
@@ -68,6 +69,7 @@ export function Icon({ name }: { name: 'jobs' | 'route' | 'more' | 'home' | 'boa
     board: <><rect x="3" y="4" width="5" height="16" rx="1" /><rect x="10" y="4" width="5" height="10" rx="1" /><rect x="17" y="4" width="4" height="13" rx="1" /></>,
     money: <><rect x="3" y="6" width="18" height="12" rx="2" /><path d="M3 10h18M7 15h4" /></>,
     team: <><circle cx="9" cy="9" r="3" /><circle cx="16" cy="10" r="2.2" /><path d="M4 19c1-3 2.8-4.5 5-4.5S13 16 14 19M14 19c.4-2 1.5-3.2 3.2-3.2 1.6 0 2.8 1 3.3 3.2" /></>,
+    search: <><circle cx="11" cy="11" r="6" /><path d="M16 16l4 4" /></>,
   }
   return (
     <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -76,7 +78,7 @@ export function Icon({ name }: { name: 'jobs' | 'route' | 'more' | 'home' | 'boa
   )
 }
 
-function Tab({ to, label, icon }: { to: string; label: string; icon: 'jobs' | 'route' | 'more' | 'home' | 'board' | 'money' | 'team' }) {
+function Tab({ to, label, icon }: { to: string; label: string; icon: 'jobs' | 'route' | 'more' | 'home' | 'board' | 'money' | 'team' | 'search' }) {
   return (
     <NavLink to={to} className={({ isActive }) => (isActive ? 'active' : '')}>
       <Icon name={icon} />
@@ -120,12 +122,23 @@ export function TechChrome({ children }: { children: ReactNode }) {
 }
 
 export function OfficeChrome({ children }: { children: ReactNode }) {
+  const { session } = useSession()
+  const dispatcher = session?.role === 'dispatcher'
   return (
     <div className="office">
       <aside className="sidebar">
         <Logo />
+        {dispatcher ? (
+          <>
+            <NavLink to="/office/dispatch" className={({ isActive }) => (isActive ? 'active' : '')}>Board</NavLink>
+            <NavLink to="/office/route" className={({ isActive }) => (isActive ? 'active' : '')}>Routes</NavLink>
+            <NavLink to="/office/customers" className={({ isActive }) => (isActive ? 'active' : '')}>Customers</NavLink>
+          </>
+        ) : (
+          <>
         <NavLink to="/office" end className={({ isActive }) => (isActive ? 'active' : '')}>Dashboard</NavLink>
         <NavLink to="/office/dispatch" className={({ isActive }) => (isActive ? 'active' : '')}>Dispatch</NavLink>
+        <NavLink to="/office/customers" className={({ isActive }) => (isActive ? 'active' : '')}>Customers</NavLink>
         <NavLink to="/office/jobs/new" className={({ isActive }) => (isActive ? 'active' : '')}>New job</NavLink>
         <NavLink to="/office/team" className={({ isActive }) => (isActive ? 'active' : '')}>Team</NavLink>
         <NavLink to="/office/money" className={({ isActive }) => (isActive ? 'active' : '')}>Money</NavLink>
@@ -133,6 +146,8 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         <NavLink to="/office/catalog" className={({ isActive }) => (isActive ? 'active' : '')}>Service catalog</NavLink>
         <NavLink to="/office/admin" className={({ isActive }) => (isActive ? 'active' : '')}>Admin</NavLink>
         <NavLink to="/office/settings" className={({ isActive }) => (isActive ? 'active' : '')}>Settings</NavLink>
+          </>
+        )}
         <p className="side-contact">
           {BRAND.legalName}
           <br />
@@ -149,11 +164,22 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         <Ribbon />
         {children}
       </div>
-      <nav className="office-bottom" aria-label="Office">
-        <Tab to="/office" label="Home" icon="home" />
-        <Tab to="/office/dispatch" label="Board" icon="board" />
-        <Tab to="/office/money" label="Money" icon="money" />
-        <Tab to="/office/settings" label="More" icon="more" />
+      <nav className="office-bottom" aria-label={dispatcher ? 'Dispatcher' : 'Office'}>
+        {dispatcher ? (
+          <>
+            <Tab to="/office/dispatch" label="Board" icon="board" />
+            <Tab to="/office/route" label="Routes" icon="route" />
+            <Tab to="/office/customers" label="Customers" icon="search" />
+          </>
+        ) : (
+          <>
+            <Tab to="/office" label="Home" icon="home" />
+            <Tab to="/office/dispatch" label="Board" icon="board" />
+            <Tab to="/office/customers" label="Customers" icon="search" />
+            <Tab to="/office/money" label="Money" icon="money" />
+            <Tab to="/office/settings" label="More" icon="more" />
+          </>
+        )}
       </nav>
     </div>
   )
@@ -177,8 +203,16 @@ function BackButton({ large = false }: { large?: boolean }) {
 function useSheetLock(open: boolean) {
   useEffect(() => {
     if (!open) return
+    const y = window.scrollY
+    document.documentElement.classList.add('sheet-open')
     document.body.classList.add('sheet-open')
-    return () => document.body.classList.remove('sheet-open')
+    document.body.style.top = `-${y}px`
+    return () => {
+      document.documentElement.classList.remove('sheet-open')
+      document.body.classList.remove('sheet-open')
+      document.body.style.top = ''
+      window.scrollTo(0, y)
+    }
   }, [open])
 }
 
@@ -187,7 +221,9 @@ export function WhoButton() {
   const { data } = useData()
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
-  const label = session?.role === 'technician' ? (session.name.split(' ')[0] ?? 'Switch') : 'Office'
+  const label = session?.role === 'technician' ? (session.name.split(' ')[0] ?? 'Switch') : session?.role === 'dispatcher' ? 'Naomi' : 'Office'
+  const demoSwitch = !session?.token && data.sampleData !== false
+  const roster = data.demoIdentities ?? data.techs.filter((tech) => tech.active).map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))
   useSheetLock(open)
 
   function pick(next: Session, to: string) {
@@ -198,44 +234,61 @@ export function WhoButton() {
 
   return (
     <>
-      <button className="who" type="button" onClick={() => { if (!session?.token) setOpen(true) }} data-testid="role-switch">
+      <button className="who" type="button" onClick={() => { if (demoSwitch) setOpen(true) }} data-testid="role-switch">
         {label}
       </button>
-      {open && (
+      {open && createPortal(
         <div className="sheet-back" onClick={() => setOpen(false)}>
-          <div className="sheet stack" role="dialog" aria-label="Switch role" onClick={(event) => event.stopPropagation()}>
+          <div className="sheet" role="dialog" aria-modal="true" aria-label="Switch role" data-testid="role-switch-sheet" onClick={(event) => event.stopPropagation()}>
             <div className="sheet-head between">
               <h2>Who’s looking?</h2>
               <button className="btn ghost" type="button" data-testid="role-switch-close" onClick={() => setOpen(false)}>Close</button>
             </div>
-            <p className="muted">This is a sample switch, not a password.</p>
-            <button
-              className="choice"
-              type="button"
-              onClick={() => pick({ role: 'owner', techId: '', name: BRAND.owner }, '/office')}
-            >
-              <span className="dot" style={{ background: 'var(--navy)' }} />
-              <span>
-                <strong>{BRAND.owner}</strong>
-                <span className="muted"> Office · dispatch, team, and money</span>
-              </span>
-            </button>
-            {data.techs.filter((tech) => tech.active && (session?.role !== 'technician' || tech.id === session.techId)).map((tech) => (
+            <div className="sheet-body" data-testid="role-switch-list">
+              <p className="muted">This is a sample switch, not a password.</p>
               <button
-                key={tech.id}
                 className="choice"
                 type="button"
-                onClick={() => pick({ role: 'technician', techId: tech.id, name: tech.name }, '/today')}
+                data-testid="switch-owner"
+                onClick={() => pick({ role: 'owner', techId: '', name: BRAND.owner }, '/office')}
               >
-                <span className="dot" style={{ background: tech.color }} />
+                <span className="dot" style={{ background: 'var(--navy)' }} />
                 <span>
-                  <strong>{tech.name}</strong>
-                  <span className="muted"> Technician · {Math.round(tech.commissionRate * 100)}% commission</span>
+                  <strong>Office (Owner)</strong>
+                  <span className="muted"> Dispatch, team, and money</span>
                 </span>
               </button>
-            ))}
+              <button
+                className="choice"
+                type="button"
+                data-testid="switch-dispatcher"
+                onClick={() => pick({ role: 'dispatcher', techId: '', name: 'Naomi' }, '/office/dispatch')}
+              >
+                <span className="dot" style={{ background: '#8A5A2B' }} />
+                <span>
+                  <strong>Naomi (Dispatcher)</strong>
+                  <span className="muted"> Board, routes, and customers</span>
+                </span>
+              </button>
+              {roster.map((tech) => (
+                <button
+                  key={tech.id}
+                  className="choice"
+                  type="button"
+                  data-testid={`switch-${tech.id}`}
+                  onClick={() => pick({ role: 'technician', techId: tech.id, name: tech.name }, '/today')}
+                >
+                  <span className="dot" style={{ background: tech.color }} />
+                  <span>
+                    <strong>{tech.name}</strong>
+                    <span className="muted"> Technician</span>
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   )
@@ -243,16 +296,17 @@ export function WhoButton() {
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   useSheetLock(true)
-  return (
+  return createPortal(
     <div className="sheet-back" onClick={onClose}>
-      <div className="sheet stack" role="dialog" aria-label={title} onClick={(event) => event.stopPropagation()}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label={title} onClick={(event) => event.stopPropagation()}>
         <div className="sheet-head between">
           <h2>{title}</h2>
           <button className="btn ghost" type="button" onClick={onClose}>Close</button>
         </div>
-        {children}
+        <div className="sheet-body">{children}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -319,6 +373,17 @@ export function Loading() {
       </div>
     </div>
   )
+}
+
+export function ActionError({ message, testId }: { message: string | null | undefined; testId?: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (!message || !ref.current) return
+    ref.current.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    ref.current.focus()
+  }, [message])
+  if (!message) return null
+  return <p className="error" role="alert" tabIndex={-1} ref={ref} data-testid={testId ?? 'action-error'}>{message}</p>
 }
 
 export function LoadError({ message, onRetry }: { message: string; onRetry: () => void }) {

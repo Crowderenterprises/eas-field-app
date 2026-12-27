@@ -1,10 +1,10 @@
-export type Role = 'owner' | 'office' | 'technician'
+export type Role = 'owner' | 'office' | 'dispatcher' | 'technician'
 
 export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
 
 export type JobSource = 'direct' | 'mister_brush'
 
-export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
+export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'cash' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
 
 export type PayStatus = 'pending' | 'succeeded' | 'failed'
 
@@ -43,6 +43,9 @@ export type Tech = {
   tipSplit: TipSplit
   tipTechShare: number
   areas: ServiceArea[]
+  homeAddress?: string
+  homeLat?: number | null
+  homeLng?: number | null
 }
 
 export type Customer = {
@@ -106,6 +109,7 @@ export type Job = {
   paySignName: string
   paySignDataUrl: string
   paySignedAt: string | null
+  paySignIp: string
   signedTotal: number | null
   originalLines: { name: string; description: string; quantity: number; price: number }[]
   recordedByName: string
@@ -120,6 +124,8 @@ export type Job = {
   estimateRemoteId: string
   estimateRemoteNumber: string
   estimateRemoteStatus: string
+  routeOrder?: number
+  payLabel?: 'Paid' | 'Awaiting payment'
 }
 
 export type ChangeOrderLine = {
@@ -185,6 +191,16 @@ export type Payment = {
   recordedByUserId: string | null
   surchargeRefunded?: number
   refundedAmount?: number
+}
+
+export type CashHandoff = {
+  id: string
+  techId: string
+  amount: number
+  note: string
+  createdAt: string
+  recordedByName: string
+  recordedByUserId: string | null
 }
 
 export type SurchargeRefund = {
@@ -384,7 +400,7 @@ export type AuditEntry = {
   at: string
   actor: string
   role: string
-  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test'
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test' | 'assign' | 'tech_home'
   detail: string
   userId: string | null
 }
@@ -408,6 +424,8 @@ export type GoogleAllowEntry = {
   techId: string | null
   name: string
   active: boolean
+  commissionRate?: number
+  homeAddress?: string
 }
 
 export type UnmatchedPayment = {
@@ -482,6 +500,7 @@ export type StoreData = {
   timeEntries: TimeEntry[]
   reviews: ReviewRequest[]
   payouts: Payout[]
+  cashHandoffs: CashHandoff[]
   settlements: Settlement[]
   activity: Activity[]
   photos: Photo[]

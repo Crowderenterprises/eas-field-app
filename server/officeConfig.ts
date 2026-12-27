@@ -51,7 +51,7 @@ export function applyOfficeConfig(data: StoreData, env: NodeJS.ProcessEnv = proc
       id,
       name,
       phone: row.phone || existing?.phone || '',
-      commissionRate: typeof row.commissionRate === 'number' ? row.commissionRate : (existing?.commissionRate ?? 0),
+      commissionRate: typeof row.commissionRate === 'number' ? row.commissionRate : (existing?.commissionRate ?? 0.3),
       color: existing?.color || '#1B354B',
       active: true,
       payMode: row.payMode || existing?.payMode || 'percent',
@@ -60,6 +60,9 @@ export function applyOfficeConfig(data: StoreData, env: NodeJS.ProcessEnv = proc
       tipSplit: 'tech',
       tipTechShare: 1,
       areas: (row.areas ?? []).map((value, index) => ({ id: `${id}_area_${index}`, kind: 'zip' as const, value })),
+      homeAddress: existing?.homeAddress,
+      homeLat: existing?.homeLat,
+      homeLng: existing?.homeLng,
     })
   }
   if (next.length) data.techs = next
@@ -68,7 +71,7 @@ export function applyOfficeConfig(data: StoreData, env: NodeJS.ProcessEnv = proc
       id: OWNER_TECH_ID,
       name: 'Mr. Crowder',
       phone: '',
-      commissionRate: 0,
+      commissionRate: 0.3,
       color: '#1B354B',
       active: true,
       payMode: 'percent',
@@ -87,4 +90,10 @@ export function techIdForHighLevelUser(userId: string | undefined, env: NodeJS.P
   const config = readOfficeConfig(env)
   const match = config?.techs.find((tech) => tech.highlevelUserId?.trim() === id)
   return match?.id ?? null
+}
+
+export function highLevelUserIdForTech(techId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): string {
+  const id = techId?.trim()
+  if (!id) return ''
+  return readOfficeConfig(env)?.techs.find((tech) => tech.id === id)?.highlevelUserId?.trim() ?? ''
 }

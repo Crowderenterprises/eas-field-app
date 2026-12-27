@@ -9,7 +9,7 @@ import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
-import { Logo, usePage } from './ui.tsx'
+import { ActionError, Logo, usePage } from './ui.tsx'
 
 type DraftLine = {
   id: string
@@ -186,7 +186,7 @@ export function JobItemsPage() {
         <button className="btn secondary" type="submit">Add custom line</button>
       </form>
       <p className="money">New total {money(total)}</p>
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button className="btn" type="button" data-testid="save-job-items" disabled={save.pending || lines.length === 0} onClick={() => void persist(lines)}>
         {signed ? 'Save change order' : 'Save estimate items'}
       </button>
@@ -272,7 +272,7 @@ export function ChangeOrderSignPage() {
           <p key={`${entry.at}-${entry.detail}`} className="small">{new Date(entry.at).toLocaleString()} · {entry.actor} · {entry.detail}</p>
         ))}
       </section>
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <Link className="btn secondary" to={`/jobs/${job.id}/items`}>Estimate</Link>
     </div>
   )

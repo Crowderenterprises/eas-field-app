@@ -1,15 +1,16 @@
-import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
+import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { useDataState } from './data.tsx'
 import { CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
-import { LinkFlow, PayHub, PayPage, TapFlow, TapReturnPage, TapStripeFlow, ZelleFlow, ZelleQrPage } from './flows.tsx'
+import { CashFlow, LinkFlow, PayHub, PayPage, TapFlow, TapReturnPage, TapStripeFlow, ZelleFlow, ZelleQrPage } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage, SendDocumentPage, SignJobPage } from './job.tsx'
 import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
 import { AdminPage } from './admin.tsx'
-import { GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
+import { AccountNotSetupPage, GoogleNamePage, GoogleSignInPage } from './googleSignIn.tsx'
 import { ChangeOrderSignPage, JobItemsPage, PublicChangeOrderPage } from './changeOrder.tsx'
 import { StaffInvoicePage } from './invoice.tsx'
 import { rememberTapTestReturn, TapTestPage } from './tapTest.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
+import { CustomersPage } from './customers.tsx'
 import { useSession } from './session.tsx'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
 
@@ -17,7 +18,7 @@ function Home() {
   const { ready, session } = useSession()
   if (!ready) return <Loading />
   if (!session) return <Navigate to="/welcome" replace />
-  return <Navigate to={session.role === 'technician' ? '/today' : '/office'} replace />
+  return <Navigate to={session.role === 'technician' ? '/today' : session.role === 'dispatcher' ? '/office/dispatch' : '/office'} replace />
 }
 
 function RequireSession() {
@@ -45,6 +46,8 @@ function DataGate() {
 }
 
 function TechLayout() {
+  const { session } = useSession()
+  if (session?.role === 'dispatcher') return <Navigate to="/office/dispatch" replace />
   return (
     <PageState>
       <TechChrome>
@@ -56,7 +59,13 @@ function TechLayout() {
 
 function OfficeLayout() {
   const { session } = useSession()
+  const location = useLocation()
   if (session?.role === 'technician') return <Navigate to="/today" replace />
+  if (session?.role === 'dispatcher') {
+    const path = location.pathname
+    const allowed = path === '/office/dispatch' || path === '/office/route' || path === '/office/customers' || path.startsWith('/office/jobs/')
+    if (!allowed) return <Navigate to="/office/dispatch" replace />
+  }
   return (
     <PageState>
       <OfficeChrome>
@@ -77,6 +86,7 @@ export function App() {
       <Route path="/tap-test" element={<TapTestGate />} />
       <Route path="/google-sign-in" element={<GoogleSignInPage />} />
       <Route path="/google-name" element={<GoogleNamePage />} />
+      <Route path="/account-not-setup" element={<AccountNotSetupPage />} />
       <Route path="/" element={<Home />} />
       <Route element={<RequireSession />}>
         <Route element={<DataGate />}>
@@ -95,6 +105,7 @@ export function App() {
             <Route path="/jobs/:id/tap-stripe" element={<TapStripeFlow />} />
             <Route path="/jobs/:id/link" element={<LinkFlow />} />
             <Route path="/jobs/:id/zelle" element={<ZelleFlow />} />
+            <Route path="/jobs/:id/cash" element={<CashFlow />} />
             <Route path="/jobs/:id/zelle-qr" element={<ZelleQrPage />} />
             <Route path="/jobs/:id/photos" element={<PhotosPage />} />
             <Route path="/jobs/:id/send" element={<SendDocumentPage />} />
@@ -113,6 +124,8 @@ export function App() {
           <Route element={<OfficeLayout />}>
             <Route path="/office" element={<Dashboard />} />
             <Route path="/office/dispatch" element={<Dispatch />} />
+            <Route path="/office/customers" element={<CustomersPage />} />
+            <Route path="/office/route" element={<RoutePage />} />
             <Route path="/office/jobs/new" element={<JobForm />} />
             <Route path="/office/jobs/:id" element={<JobForm />} />
             <Route path="/office/team" element={<TeamPage />} />

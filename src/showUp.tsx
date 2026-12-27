@@ -5,6 +5,7 @@ import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { navigateLinks, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import type { Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
+import { ActionError, Sheet } from './ui.tsx'
 import { useSession } from './session.tsx'
 
 export function jobIsSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: Job) {
@@ -18,6 +19,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   const { session } = useSession()
   const save = useSave()
   const [note, setNote] = useState('')
+  const [directionsOpen, setDirectionsOpen] = useState(false)
   const customer = data.customers.find((item) => item.id === job.customerId)
   const address = customer ? formatAddress(customer) : ''
   const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer)
@@ -80,12 +82,21 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
 
       {(job.status === 'scheduled' || job.status === 'on_my_way') && (
         <>
-          <a className="btn tap-launch secondary" href={maps.primary} data-testid={`directions-${job.id}`}>Directions</a>
+          <button className="btn tap-launch secondary" type="button" data-testid={`directions-${job.id}`} onClick={() => setDirectionsOpen(true)}>Directions</button>
           <div className="dir-grid" data-testid={`directions-apps-${job.id}`}>
             <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
             <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
             <a href={maps.waze} target="_blank" rel="noreferrer" data-testid={`waze-${job.id}`}>Waze</a>
           </div>
+          {directionsOpen && (
+            <Sheet title="Directions" onClose={() => setDirectionsOpen(false)}>
+              <div className="dir-grid" data-testid={`directions-sheet-${job.id}`}>
+                <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
+                <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
+                <a href={maps.waze} target="_blank" rel="noreferrer">Waze</a>
+              </div>
+            </Sheet>
+          )}
         </>
       )}
 
@@ -103,7 +114,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
         {call ? <a href={call} data-testid={`call-${job.id}`}>Call</a> : <span>Call</span>}
         {text ? <a href={text} data-testid={`text-${job.id}`}>Text</a> : <span>Text</span>}
       </div>
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
     </article>
   )
 }

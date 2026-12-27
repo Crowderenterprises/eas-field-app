@@ -17,6 +17,12 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, { ...init, headers })
   const text = await res.text()
   const body = text ? (JSON.parse(text) as { error?: string }) : {}
+  if (res.status === 401 && session?.token && !path.startsWith('/api/auth/login')) {
+    localStorage.removeItem('eas-demo-session-v1')
+    if (!window.location.pathname.startsWith('/welcome') && !window.location.pathname.startsWith('/google') && window.location.pathname !== '/account-not-setup') {
+      window.location.assign('/welcome')
+    }
+  }
   if (!res.ok) throw new Error(body.error || 'Something went wrong.')
   return body as T
 }

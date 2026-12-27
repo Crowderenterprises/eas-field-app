@@ -77,10 +77,14 @@ describe('crowder decisions', { concurrency: false }, () => {
       GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
       GOOGLE_ALLOWED_EMAILS: process.env.GOOGLE_ALLOWED_EMAILS,
+      SESSION_SECRET: process.env.SESSION_SECRET,
+      OWNER_GOOGLE_EMAILS: process.env.OWNER_GOOGLE_EMAILS,
     }
     process.env.AUTH_MODE = 'google'
     process.env.GOOGLE_CLIENT_ID = 'google-client-test'
     process.env.GOOGLE_CLIENT_SECRET = 'google-secret-test'
+    process.env.SESSION_SECRET = 'session-secret-test'
+    process.env.OWNER_GOOGLE_EMAILS = 'owner.sample@example.com'
     process.env.GOOGLE_ALLOWED_EMAILS = 'marcus.sample@example.com'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-google-'))
     const file = path.join(dir, 'store.json')
@@ -106,7 +110,7 @@ describe('crowder decisions', { concurrency: false }, () => {
       return new Response('no', { status: 500 })
     }
     try {
-      await assert.rejects(() => store.finishGoogle('code', 'http://127.0.0.1/callback', fetchImpl), /has not added/)
+      await assert.rejects(() => store.finishGoogle('code', 'http://127.0.0.1/callback', fetchImpl), /isn't set up yet/)
       await runAs({ role: 'owner', techId: null, name: 'Mr. Crowder', userId: 'user_owner' }, () => store.saveGoogleAllow({
         email: 'marcus.sample@example.com',
         role: 'technician',
@@ -126,7 +130,7 @@ describe('crowder decisions', { concurrency: false }, () => {
           if (String(input) === 'https://oauth2.googleapis.com/token') return new Response(JSON.stringify({ id_token: stranger }), { status: 200 })
           return fetchImpl(input)
         }),
-        /has not added|not on the allowed list/,
+        /isn't set up yet/,
       )
       const signedIn = await store.finishGoogle('code', 'http://127.0.0.1/callback', fetchImpl)
       assert.equal(signedIn.viewer.role, 'technician')
@@ -198,7 +202,7 @@ describe('crowder decisions', { concurrency: false }, () => {
     assert.equal(seed.techs.some((tech) => tech.areas.some((area) => area.value === 'Buckhead')), false)
     const sample = techStatement(seed, 'tech_marcus')
     assert.equal(sample?.earned, 210.75)
-    assert.match(sample?.lines[0]?.calculation ?? '', /before tips and the card fee/)
+    assert.match(sample?.lines[0]?.calculation ?? '', /excluding tips, card surcharge, and sales tax/)
     const materialsJob = seed.jobs.find((job) => job.id === 'job_helen')!
     materialsJob.lines = [
       ...materialsJob.lines,
@@ -206,8 +210,8 @@ describe('crowder decisions', { concurrency: false }, () => {
     ]
     const helenTech = seed.techs.find((tech) => tech.id === 'tech_devin')!
     helenTech.payMode = 'percent_after_materials'
-    helenTech.commissionRate = 0.25
-    materialsJob.payTerms = { ...materialsJob.payTerms!, mode: 'percent_after_materials', commissionRate: 0.25 }
+    helenTech.commissionRate = 0.3
+    materialsJob.payTerms = { ...materialsJob.payTerms!, mode: 'percent_after_materials', commissionRate: 0.3 }
     seed.payments.push({
       ...seed.payments[0],
       id: 'pay_helen_test',
@@ -222,7 +226,7 @@ describe('crowder decisions', { concurrency: false }, () => {
     const helen = techStatement(seed, 'tech_devin')
     const helenLine = helen?.lines.find((line) => line.paymentId === 'pay_helen_test')
     const jobTotal = materialsJob.lines.reduce((sum, line) => sum + line.price, 0)
-    assert.equal(helenLine?.commission, moneyMul(jobTotal - 24, 0.25))
+    assert.equal(helenLine?.commission, moneyMul(jobTotal - 24, 0.3))
     assert.match(helenLine?.calculation ?? '', /after parts and materials/)
     assert.equal(helenLine?.tip, 10)
 
@@ -235,6 +239,8 @@ describe('crowder decisions', { concurrency: false }, () => {
       GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
       APP_BASE_URL: process.env.APP_BASE_URL,
+      SESSION_SECRET: process.env.SESSION_SECRET,
+      OWNER_GOOGLE_EMAILS: process.env.OWNER_GOOGLE_EMAILS,
     }
     try {
       await runAs({ role: 'office', techId: null, name: 'Office', userId: 'user_office' }, async () => {
@@ -272,6 +278,8 @@ describe('crowder decisions', { concurrency: false }, () => {
       process.env.AUTH_MODE = 'google'
       process.env.GOOGLE_CLIENT_ID = 'google-client-test'
       process.env.GOOGLE_CLIENT_SECRET = 'google-secret-test'
+      process.env.SESSION_SECRET = 'session-secret-test'
+      process.env.OWNER_GOOGLE_EMAILS = 'owner.sample@example.com'
       delete process.env.APP_BASE_URL
       const live = await fetch(`${base}/api/auth/google/start`, {
         redirect: 'manual',

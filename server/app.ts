@@ -9,6 +9,8 @@ import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
 import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
+import { stripHomeKeys } from '../shared/homePrivacy.ts'
+import { dispatcherMayCall, stripMoney } from './dispatchScope.ts'
 import { HttpError, Store } from './store.ts'
 import { lookupGeocode, lookupRoute } from './routeLookup.ts'
 
@@ -61,6 +63,7 @@ function cookieValue(req: Request, name: string) {
 function demoViewer(req: Request): Viewer | null {
   const role = req.get('x-demo-role')
   if (role === 'owner' || role === 'office') return { role, techId: null, name: role === 'owner' ? 'Owner' : 'Office' }
+  if (role === 'dispatcher') return { role: 'dispatcher', techId: null, name: 'Naomi' }
   if (role !== 'technician') return null
   const techId = (req.get('x-demo-tech') ?? '').trim()
   if (!/^tech_[a-z0-9_]{1,40}$/.test(techId)) return { role: 'technician', techId: null, name: 'Technician' }
@@ -133,6 +136,10 @@ export function createApp(dataFile: string, existing?: Store) {
     }
     const token = bearerToken(req)
     if (plan.mode === 'local' || plan.mode === 'google') {
+      if (plan.mode === 'google' && !plan.ready) {
+        next(new AccessError(503, `Sign-in is not ready. Still needed: ${plan.missing.join(', ')}.`))
+        return
+      }
       store.viewerForToken(token).then((viewer) => {
         if (!viewer) {
           next(new AccessError(401, 'Sign in is required.'))
@@ -145,14 +152,33 @@ export function createApp(dataFile: string, existing?: Store) {
     verifyAccessToken(token).then((viewer) => runAs(viewer, () => next())).catch(next)
   })
 
+  app.use('/api', (req, _res, next) => {
+    const viewer = currentViewer()
+    const dispatcher = viewer?.role === 'dispatcher' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'dispatcher')
+    if (!dispatcher) {
+      next()
+      return
+    }
+    const pathName = req.originalUrl.split('?')[0] ?? ''
+    if (dispatcherMayCall(req.method, pathName)) {
+      next()
+      return
+    }
+    next(new AccessError(403, 'The dispatcher cannot open money.'))
+  })
+
   app.use('/api', (req, res, next) => {
     const send = res.json.bind(res)
     res.json = ((body: unknown) => {
       const viewer = currentViewer()
       const technician = viewer?.role === 'technician' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'technician')
+      const dispatcher = viewer?.role === 'dispatcher' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'dispatcher')
       const pathName = req.originalUrl.split('?')[0] ?? ''
       const customerFacing = pathName.startsWith('/api/pay/') || pathName.startsWith('/api/change-orders/')
+      const office = viewer?.role === 'office' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'office')
+      if (customerFacing || office) body = stripHomeKeys(body)
       if (technician && !customerFacing) return send(hidePartnerFromTech(body))
+      if (dispatcher) return send(stripMoney(body))
       return send(body)
     }) as typeof res.json
     next()
@@ -266,9 +292,17 @@ export function createApp(dataFile: string, existing?: Store) {
     if (!state || state !== cookieValue(req, 'eas_google_state')) {
       throw new AccessError(401, 'Google sign-in state did not match.')
     }
-    const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
-    const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' || result.viewer.techId ? '/today' : '/office'
-    res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
+    try {
+      const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
+      const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' || result.viewer.techId ? '/today' : result.viewer.role === 'dispatcher' ? '/office/dispatch' : '/office'
+      res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
+    } catch (error) {
+      if (error instanceof AccessError && error.status === 403) {
+        res.redirect('/account-not-setup')
+        return
+      }
+      throw error
+    }
   }))
 
   app.post('/api/auth/name', asyncRoute(async (req, res) => {
@@ -283,7 +317,12 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.saveGoogleAllow(req.body ?? {}))
   }))
 
+  app.post('/api/auth/google/allowlist/remove', asyncRoute(async (req, res) => {
+    res.json(await store.removeGoogleAllow(String(req.body?.email ?? '')))
+  }))
+
   app.get('/api/pay-admin', asyncRoute(async (_req, res) => {
+    await store.ensureAllowedUsers()
     res.json(await store.payAdmin())
   }))
 
@@ -364,6 +403,26 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.saveSettings(req.body ?? {}))
   }))
 
+  app.get('/api/office/customers', asyncRoute(async (req, res) => {
+    res.json(await store.searchCustomers(String(req.query.q ?? '')))
+  }))
+
+  app.get('/api/office/assign-hints', asyncRoute(async (req, res) => {
+    res.json(await store.assignHints(String(req.query.jobId ?? '')))
+  }))
+
+  app.post('/api/dispatch/reorder', asyncRoute(async (req, res) => {
+    res.json(await store.reorderRoute(req.body ?? {}))
+  }))
+
+  app.get('/api/dispatch/optimize', asyncRoute(async (req, res) => {
+    res.json(await store.suggestRoute(String(req.query.techId ?? ''), String(req.query.date ?? '')))
+  }))
+
+  app.post('/api/dispatch/optimize/accept', asyncRoute(async (req, res) => {
+    res.json(await store.acceptOptimizedRoute(req.body ?? {}))
+  }))
+
   app.post('/api/customers', asyncRoute(async (req, res) => {
     res.json(await store.createCustomer(req.body ?? {}))
   }))
@@ -378,6 +437,10 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.patch('/api/techs/:id', asyncRoute(async (req, res) => {
     res.json(await store.saveTech(req.params.id, req.body ?? {}))
+  }))
+
+  app.patch('/api/techs/:id/home', asyncRoute(async (req, res) => {
+    res.json(await store.saveTechHome(req.params.id, req.body ?? {}))
   }))
 
   app.post('/api/jobs', asyncRoute(async (req, res) => {
@@ -439,12 +502,15 @@ export function createApp(dataFile: string, existing?: Store) {
     }
     const signPage = String(req.body?.signPageUrl ?? '')
     const signToken = signPage.split('/e/')[1] ?? ''
+    const signatureRaw = String(req.body?.signaturePng ?? req.body?.signature_png ?? req.body?.signatureDataUrl ?? '')
     res.json(await store.applySignedEstimate({
       contactId: String(req.body?.contactId ?? ''),
       estimateNumber: String(req.body?.estimateNumber ?? ''),
       signerName: String(req.body?.signerName ?? ''),
       signedAt: String(req.body?.signedAt ?? ''),
       token: signToken,
+      signerIp: String(req.body?.signerIp ?? req.body?.signer_ip ?? ''),
+      signatureDataUrl: signatureRaw.startsWith('data:image/') ? signatureRaw : signatureRaw ? `data:image/png;base64,${signatureRaw}` : '',
     }))
   }))
 
@@ -482,6 +548,14 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/payments/zelle', asyncRoute(async (req, res) => {
     res.json(await store.recordZelle(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/jobs/:id/payments/cash', asyncRoute(async (req, res) => {
+    res.json(await store.recordCash(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/cash-handoffs', asyncRoute(async (req, res) => {
+    res.json(await store.recordCashHandoff(req.body ?? {}))
   }))
 
   app.post('/api/jobs/:id/payments/zelle-received', asyncRoute(async (req, res) => {

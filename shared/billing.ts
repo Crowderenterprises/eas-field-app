@@ -173,7 +173,7 @@ export function surchargeForFunding(
 }
 
 export function surchargeAppliesToMethod(method: string, plan: SurchargePlan): boolean {
-  if (method === 'affirm' || method === 'klarna' || method === 'zelle' || method === 'tap_to_pay') return false
+  if (method === 'affirm' || method === 'klarna' || method === 'zelle' || method === 'cash' || method === 'tap_to_pay') return false
   if ((WALLET_SURCHARGE_METHODS as readonly string[]).includes(method)) return plan.wallets
   return method === 'card' || method === 'link'
 }

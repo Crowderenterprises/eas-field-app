@@ -12,10 +12,17 @@ export type TechPaySummary = {
   tipPay: number
   paidOut: number
   balance: number
+  cashHeld: number
+  cashTips: number
+  cardTips: number
+  handedIn: number
+  cashCollected: number
+  net: number
   lines: Array<StatementLine & { techId: string }>
 }
 
-export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan; sampleData?: boolean; tapApp?: 'stripe_terminal' | 'stripe_dashboard' | 'payment_for_stripe'; stripeTerminalIosUrl?: string; techPay?: TechPaySummary[] }
+export type DemoIdentity = { id: string; name: string; color: string }
+export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan; sampleData?: boolean; tapApp?: 'stripe_terminal' | 'stripe_dashboard' | 'payment_for_stripe'; stripeTerminalIosUrl?: string; techPay?: TechPaySummary[]; demoIdentities?: DemoIdentity[] }
 
 type DataValue = {
   data: Bootstrap | null
@@ -73,21 +80,32 @@ export function useSave() {
   const { reload } = useData()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errors, setErrors] = useState<Record<string, string>>({})
 
-  async function run<T>(fn: () => Promise<T>): Promise<T | null> {
+  async function run<T>(fn: () => Promise<T>, key?: string): Promise<T | null> {
     setPending(true)
-    setError(null)
+    if (key) {
+      setErrors((current) => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
+    } else {
+      setError(null)
+    }
     try {
       const result = await fn()
       await reload()
       return result
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save.')
+      const message = err instanceof Error ? err.message : 'Could not save.'
+      if (key) setErrors((current) => ({ ...current, [key]: message }))
+      else setError(message)
       return null
     } finally {
       setPending(false)
     }
   }
 
-  return { pending, error, run, post, patch }
+  return { pending, error, errors, errorFor: (key: string) => errors[key] ?? null, run, post, patch }
 }

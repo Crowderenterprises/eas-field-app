@@ -3,10 +3,12 @@ import { createPublicKey, createVerify } from 'node:crypto'
 import type { Request } from 'express'
 import { nyDateISO, pilotWeekBounds } from '../shared/format.ts'
 import type { StoreData } from '../shared/types.ts'
+import { stripHome } from '../shared/homePrivacy.ts'
+import { scopeDispatcher } from './dispatchScope.ts'
 import { sampleDataOn } from './sampleData.ts'
 
 export type Viewer = {
-  role: 'owner' | 'office' | 'technician'
+  role: 'owner' | 'office' | 'dispatcher' | 'technician'
   techId: string | null
   name: string
   userId?: string
@@ -14,6 +16,20 @@ export type Viewer = {
 
 export function isOfficeRole(role: string | null | undefined) {
   return role === 'owner' || role === 'office'
+}
+
+export function isDispatchRole(role: string | null | undefined) {
+  return role === 'owner' || role === 'office' || role === 'dispatcher'
+}
+
+export function dispatchOnly() {
+  const viewer = currentViewer()
+  if (viewer && !isDispatchRole(viewer.role)) throw new AccessError(403, 'The office handles that.')
+}
+
+export function financeOnly() {
+  const viewer = currentViewer()
+  if (viewer?.role === 'dispatcher') throw new AccessError(403, 'The dispatcher cannot open money.')
 }
 
 export class AccessError extends Error {
@@ -46,12 +62,15 @@ export type AuthPlan = {
 
 export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
   const googleReady = Boolean(env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim())
-  const sampleOff = (env.SAMPLE_DATA ?? 'on').trim().toLowerCase() === 'off'
-  const mode = sampleOff && !googleReady
-    ? 'unconfigured'
-    : googleReady
-      ? 'google'
-      : env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : env.AUTH_MODE === 'google' ? 'google' : 'demo'
+  const sampleOn = (env.SAMPLE_DATA ?? 'on').trim().toLowerCase() !== 'off'
+  const googleSwitch = env.AUTH_MODE === 'google'
+  const mode = sampleOn && !googleSwitch
+    ? (env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : 'demo')
+    : !sampleOn && !googleReady
+      ? 'unconfigured'
+      : googleSwitch || googleReady
+        ? 'google'
+        : 'demo'
   const issuer = env.AUTH_ISSUER?.trim() ?? ''
   const audience = env.AUTH_AUDIENCE?.trim() ?? ''
   const jwksUrl = env.AUTH_JWKS_URL?.trim() ?? ''
@@ -68,6 +87,8 @@ export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
   if (mode === 'google') {
     if (!env.GOOGLE_CLIENT_ID?.trim()) missing.push('GOOGLE_CLIENT_ID')
     if (!env.GOOGLE_CLIENT_SECRET?.trim()) missing.push('GOOGLE_CLIENT_SECRET')
+    if ((env.SESSION_SECRET?.trim() ?? '').length < 16) missing.push('SESSION_SECRET')
+    if (!(env.OWNER_GOOGLE_EMAILS ?? '').split(',').some((email) => email.trim().includes('@'))) missing.push('OWNER_GOOGLE_EMAILS')
   }
   return {
     mode,
@@ -133,11 +154,11 @@ export async function verifyAccessToken(
   if (!audiences.includes(plan.audience)) throw new AccessError(401, 'Sign-in token is for a different app.')
   const expires = Number(claims.exp)
   if (!Number.isFinite(expires) || expires * 1000 <= Date.now()) throw new AccessError(401, 'Sign-in token has expired.')
-  const role = claims.role === 'owner' ? 'owner' : claims.role === 'office' ? 'office' : claims.role === 'technician' ? 'technician' : null
-  if (!role) throw new AccessError(401, 'Sign-in token needs a role of owner, office, or technician.')
+  const role = claims.role === 'owner' ? 'owner' : claims.role === 'office' ? 'office' : claims.role === 'dispatcher' ? 'dispatcher' : claims.role === 'technician' ? 'technician' : null
+  if (!role) throw new AccessError(401, 'Sign-in token needs a role of owner, office, dispatcher, or technician.')
   const techId = typeof claims.techId === 'string' && claims.techId ? claims.techId : null
   if (role === 'technician' && !techId) throw new AccessError(401, 'A technician sign-in needs a techId.')
-  const name = typeof claims.name === 'string' && claims.name ? claims.name : role === 'technician' ? 'Technician' : 'Office'
+  const name = typeof claims.name === 'string' && claims.name ? claims.name : role === 'technician' ? 'Technician' : role === 'dispatcher' ? 'Naomi' : 'Office'
   return { role, techId, name }
 }
 
@@ -161,6 +182,13 @@ export function ownerOnly() {
   if (viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can open that.')
 }
 
+export function optimizeOnly() {
+  const viewer = currentViewer()
+  if (viewer && viewer.role !== 'owner' && viewer.role !== 'dispatcher') {
+    throw new AccessError(403, 'Only the owner or dispatcher can optimize a route.')
+  }
+}
+
 export function ownJob(data: StoreData, jobId: string) {
   const viewer = currentViewer()
   if (!viewer || isOfficeRole(viewer.role)) return
@@ -182,9 +210,11 @@ export function ownEstimate(techId: string | null) {
 }
 
 export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
+  if (viewer.role === 'dispatcher') return scopeDispatcher(data)
   if (isOfficeRole(viewer.role)) {
     return {
       ...data,
+      techs: viewer.role === 'owner' ? data.techs : data.techs.map(stripHome),
       users: [],
       sessions: [],
       auditLog: viewer.role === 'owner' ? (data.auditLog ?? []) : [],
@@ -214,6 +244,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     timeEntries: [],
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
     payouts: techId ? data.payouts.filter((payout) => payout.techId === techId) : [],
+    cashHandoffs: techId ? (data.cashHandoffs ?? []).filter((row) => row.techId === techId) : [],
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
     changeOrders: (data.changeOrders ?? []).filter((order) => jobIds.has(order.jobId)),

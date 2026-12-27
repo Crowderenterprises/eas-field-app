@@ -64,9 +64,18 @@ export function osrmPath(points: LatLng[]): string {
   return `/route/v1/driving/${routeCacheKey(points)}?overview=full&geometries=geojson&steps=false`
 }
 
+export function osrmTablePath(points: LatLng[]): string {
+  return `/table/v1/driving/${routeCacheKey(points)}?annotations=duration,distance`
+}
+
+export function osrmTripPath(points: LatLng[], homeRoundTrip: boolean): string {
+  const ends = homeRoundTrip ? '&source=first&destination=last&roundtrip=false' : '&source=first&roundtrip=false'
+  return `/trip/v1/driving/${routeCacheKey(points)}?overview=false${ends}`
+}
+
 export function parseCoordList(raw: string): LatLng[] | null {
   const parts = raw.split(';').map((part) => part.trim()).filter(Boolean)
-  if (parts.length < 2 || parts.length > 13) return null
+  if (parts.length < 2 || parts.length > 25) return null
   const points: LatLng[] = []
   for (const part of parts) {
     const [lngText, latText] = part.split(',')

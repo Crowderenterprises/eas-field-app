@@ -276,6 +276,7 @@ function makeJob(input: JobInput): Job {
     paySignName: '',
     paySignDataUrl: '',
     paySignedAt: null,
+    paySignIp: '',
     signedTotal: null,
     originalLines: [],
     recordedByName: 'Sample office',
@@ -467,8 +468,8 @@ export function createSeed(today: string): StoreData {
     },
     techs: [
       sampleTech('tech_marcus', 'Marcus Hale', '(404) 555-0191', 0.3, '#2F6DB5', ['30327', '30309', '30305', '30080']),
-      sampleTech('tech_alicia', 'Alicia Nguyen', '(404) 555-0192', 0.28, '#247C7B', ['30308', '30306', '30310', '30312', '30317']),
-      sampleTech('tech_devin', 'Devin Brooks', '(404) 555-0193', 0.25, '#1B354B', ['30316', '30328', '30337', '30345', '30030', '30319']),
+      sampleTech('tech_alicia', 'Alicia Nguyen', '(404) 555-0192', 0.3, '#247C7B', ['30308', '30306', '30310', '30312', '30317']),
+      sampleTech('tech_devin', 'Devin Brooks', '(404) 555-0193', 0.3, '#1B354B', ['30316', '30328', '30337', '30345', '30030', '30319']),
     ],
     customers,
     catalog,
@@ -525,6 +526,7 @@ export function createSeed(today: string): StoreData {
       { id: 'payout_marcus', techId: 'tech_marcus', amount: 80, note: 'Sample payout recorded by the office. Not a real transfer.', createdAt: timestampNY(addDays(prev.end, -1), 16, 0) },
       { id: 'payout_alicia', techId: 'tech_alicia', amount: 40, note: 'Sample payout recorded by the office. Not a real transfer.', createdAt: timestampNY(addDays(prev.end, -1), 16, 5) },
     ],
+    cashHandoffs: [],
     settlements: [
       {
         id: 'settle_prev',
@@ -599,7 +601,7 @@ export function createLiveStore(today: string): StoreData {
   const seeded = createSeed(today)
   return {
     ...seeded,
-    techs: [sampleTech('tech_crowder', BRAND.owner, BRAND.phone, 0, '#1B354B', [])],
+    techs: [sampleTech('tech_crowder', BRAND.owner, BRAND.phone, 0.3, '#1B354B', [])],
     customers: [],
     jobs: [],
     payments: [],
@@ -609,6 +611,7 @@ export function createLiveStore(today: string): StoreData {
     timeEntries: [],
     reviews: [],
     payouts: [],
+    cashHandoffs: [],
     settlements: [],
     activity: [],
     photos: [],
@@ -711,7 +714,14 @@ export function refreshSampleEstimateContent(data: StoreData): boolean {
   return changed
 }
 
+export const SAMPLE_HOMES: Record<string, { homeAddress: string; homeLat: number; homeLng: number }> = {
+  tech_marcus: { homeAddress: 'Sample home · Vinings', homeLat: 33.8648, homeLng: -84.4644 },
+  tech_alicia: { homeAddress: 'Sample home · East Atlanta', homeLat: 33.7396, homeLng: -84.3434 },
+  tech_devin: { homeAddress: 'Sample home · Chamblee', homeLat: 33.892, homeLng: -84.2988 },
+}
+
 function sampleTech(id: string, name: string, phone: string, commissionRate: number, color: string, areas: string[]): StoreData['techs'][number] {
+  const home = SAMPLE_HOMES[id]
   return {
     id,
     name,
@@ -729,5 +739,6 @@ function sampleTech(id: string, name: string, phone: string, commissionRate: num
       kind: 'zip',
       value,
     })),
+    ...(home ?? {}),
   }
 }

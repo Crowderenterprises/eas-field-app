@@ -24,7 +24,7 @@ export type CheckoutStart =
   | { ok: false; reason: 'not_configured' | 'live_key' | 'invalid_key' | 'live_session' | 'stripe_error' | 'amount' }
   | { ok: true; url: string; id: string }
 
-export type PayKind = Exclude<PayMethod, 'tap_to_pay' | 'zelle'>
+export type PayKind = Exclude<PayMethod, 'tap_to_pay' | 'zelle' | 'cash'>
 
 export type MethodRead = {
   method: PayKind

@@ -23,6 +23,8 @@ export type InvoiceView = {
   signatureName: string
   signatureDataUrl: string
   signedAt: string | null
+  estimateNumber?: string
+  changeOrderSignatures?: { number: number; name: string; signedAt: string | null; signatureDataUrl: string }[]
   delivery: 'would_send' | 'suppressed'
   preview: string
   createdAt: string
@@ -81,13 +83,20 @@ export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: Invoi
       )}
       <p>{invoice.methodLabel}{invoice.last4 ? ` · ending ${invoice.last4}` : ''}</p>
       <p className="muted">{new Date(invoice.createdAt).toLocaleString()}</p>
-      {invoice.signatureDataUrl ? (
-        <div className="stack">
-          <p>Signed by {invoice.signatureName}{invoice.signedAt ? ` · ${new Date(invoice.signedAt).toLocaleString()}` : ''}</p>
-          <img className="sign-image" src={invoice.signatureDataUrl} alt={`Signature of ${invoice.signatureName}`} />
+      {invoice.signatureName ? (
+        <div className="stack" data-testid="invoice-signature">
+          <p>Approved and signed by {invoice.signatureName}{invoice.signedAt ? ` on ${new Date(invoice.signedAt).toLocaleString()}` : ''}</p>
+          <p className="small">Customer signature (from approved estimate {invoice.estimateNumber || invoice.number}). Signing the estimate also signs this invoice.</p>
+          {invoice.signatureDataUrl.startsWith('data:image/') && <img className="sign-image" src={invoice.signatureDataUrl} alt={`Signature of ${invoice.signatureName}`} />}
+          {(invoice.changeOrderSignatures ?? []).map((order) => (
+            <div key={order.number} className="stack">
+              <p>Change order CO{order.number} signed by {order.name}{order.signedAt ? ` on ${new Date(order.signedAt).toLocaleString()}` : ''}</p>
+              {order.signatureDataUrl.startsWith('data:image/') && <img className="sign-image" src={order.signatureDataUrl} alt={`Signature of ${order.name}`} />}
+            </div>
+          ))}
         </div>
       ) : (
-        <p className="muted">No pay-page signature on file.</p>
+        <p className="muted">No estimate signature on file.</p>
       )}
       {invoice.photos.length > 0 && (
         <div className="invoice-photos">

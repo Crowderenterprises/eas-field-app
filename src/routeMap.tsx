@@ -16,6 +16,7 @@ import {
   OPENFREEMAP_LIGHT_STYLE,
   ROUTE_ATTRIBUTION,
   formatDriveSummary,
+  formatLeg,
   geocodeQuery,
   legLabels,
   needsGeocode,
@@ -26,6 +27,7 @@ import {
   type RoutePlan,
   type RouteStop,
 } from '../shared/routeMap.ts'
+import type { HomePoint } from '../shared/homePrivacy.ts'
 import type { Customer, Job } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useTheme } from './theme.tsx'
@@ -65,13 +67,13 @@ function writeCache<T>(bucket: string, key: string, value: T) {
   }
 }
 
-function pinIcon(label: string, kind: 'stop' | 'start', selected: boolean) {
-  const safe = label.replace(/[^0-9A-Za-z]/g, '').slice(0, 3) || '•'
+function pinIcon(label: string, kind: 'stop' | 'start' | 'home', selected: boolean) {
+  const safe = label === 'Home' || label === 'You' ? label : (label.replace(/[^0-9A-Za-z]/g, '').slice(0, 3) || '•')
   return L.divIcon({
     className: `route-pin ${kind}${selected ? ' selected' : ''}`,
     html: `<span>${safe}</span>`,
-    iconSize: [30, 30],
-    iconAnchor: [15, 15],
+    iconSize: label === 'Home' ? [42, 30] : [30, 30],
+    iconAnchor: label === 'Home' ? [21, 15] : [15, 15],
   })
 }
 
@@ -133,12 +135,16 @@ export function RouteMap({
   selectedId,
   onSelect,
   onLegs,
+  home = null,
+  onHomeDrive,
 }: {
   jobs: Job[]
   customers: Customer[]
   selectedId: string
   onSelect: (jobId: string) => void
   onLegs?: (labels: Record<string, string>) => void
+  home?: HomePoint | null
+  onHomeDrive?: (label: string) => void
 }) {
   const { theme } = useTheme()
   const host = useRef<HTMLDivElement | null>(null)
@@ -155,15 +161,20 @@ export function RouteMap({
   const customerKey = customers.map((customer) => `${customer.id}:${customer.lat}:${customer.lng}:${customer.line1}`).join('|')
   const onSelectRef = useRef(onSelect)
   const onLegsRef = useRef(onLegs)
+  const onHomeDriveRef = useRef(onHomeDrive)
   const jobsRef = useRef(jobs)
   const customersRef = useRef(customers)
+  const homeRef = useRef(home)
   onSelectRef.current = onSelect
   onLegsRef.current = onLegs
+  onHomeDriveRef.current = onHomeDrive
   jobsRef.current = jobs
   customersRef.current = customers
+  homeRef.current = home
+  const homeKey = home ? `${home.lat}:${home.lng}:${home.address}` : ''
 
   useEffect(() => {
-    if (!navigator.geolocation) return
+    if (homeRef.current || !navigator.geolocation) return
     let cancelled = false
     navigator.geolocation.getCurrentPosition(
       (position) => {
@@ -185,7 +196,12 @@ export function RouteMap({
     let cancelled = false
     async function build() {
       const next: RouteStop[] = []
-      if (here) next.push({ id: 'here', label: 'You', lat: here.lat, lng: here.lng })
+      const homePoint = homeRef.current
+      if (homePoint && validCoords(homePoint.lat, homePoint.lng)) {
+        next.push({ id: 'home-start', label: 'Home', lat: homePoint.lat, lng: homePoint.lng })
+      } else if (here) {
+        next.push({ id: 'here', label: 'You', lat: here.lat, lng: here.lng })
+      }
       let number = 0
       for (const job of jobsRef.current) {
         const customer = customersRef.current.find((item) => item.id === job.customerId)
@@ -195,12 +211,16 @@ export function RouteMap({
         number += 1
         next.push({ id: job.id, label: String(number), lat: point.lat, lng: point.lng })
       }
+      if (homePoint && validCoords(homePoint.lat, homePoint.lng) && number > 0) {
+        next.push({ id: 'home-end', label: 'Home', lat: homePoint.lat, lng: homePoint.lng })
+      }
       if (cancelled) return
       setStops(next)
       if (next.length === 0) {
         setPlan(null)
         setStatus('No mapped stops for this route.')
         onLegsRef.current?.({})
+        onHomeDriveRef.current?.('')
         return
       }
       setStatus('Finding the driving route.')
@@ -209,12 +229,14 @@ export function RouteMap({
       setPlan(drawn)
       setStatus(formatDriveSummary(drawn))
       onLegsRef.current?.(legLabels(drawn, next))
+      const homeLeg = drawn.legs.find((leg) => leg.toId === 'home-end')
+      onHomeDriveRef.current?.(homeLeg ? `Drive home: ${formatLeg(homeLeg, 'the last job')}` : '')
     }
     void build()
     return () => {
       cancelled = true
     }
-  }, [jobKey, customerKey, here])
+  }, [jobKey, customerKey, here, homeKey])
 
   const basemap = useMemo(() => basemapFor(theme, fallbackTiles), [theme, fallbackTiles])
 
@@ -296,12 +318,12 @@ export function RouteMap({
     }
     for (const stop of stops) {
       const marker = L.marker([stop.lat, stop.lng], {
-        icon: pinIcon(stop.label, stop.id === 'here' ? 'start' : 'stop', stop.id === selectedId),
-        keyboard: stop.id !== 'here',
-        title: stop.id === 'here' ? 'Your location' : `Stop ${stop.label}`,
+        icon: pinIcon(stop.label, stop.id === 'here' || stop.id.startsWith('home-') ? (stop.id.startsWith('home-') ? 'home' : 'start') : 'stop', stop.id === selectedId),
+        keyboard: stop.id !== 'here' && !stop.id.startsWith('home-'),
+        title: stop.id === 'here' ? 'Your location' : stop.id.startsWith('home-') ? 'Home' : `Stop ${stop.label}`,
         zIndexOffset: stop.id === selectedId ? 600 : 0,
       }).addTo(map)
-      if (stop.id !== 'here') {
+      if (stop.id !== 'here' && !stop.id.startsWith('home-')) {
         marker.on('click', () => onSelectRef.current(stop.id))
       }
       markersRef.current.push(marker)

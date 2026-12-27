@@ -7,6 +7,7 @@ import { formatWhen, METHOD_LABEL, money, round2 } from '../shared/format.ts'
 import { buildPreviews } from '../shared/preview.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { cashHeldBy } from '../shared/cashPay.ts'
 import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, stripeAppLinks, terminalIosUrl } from '../shared/stripeApps.ts'
 import { tapDescription, tapReference } from '../shared/tapPay.ts'
@@ -21,7 +22,7 @@ import { SignaturePad } from './signPad.tsx'
 import { StripePay } from './stripePay.tsx'
 import { CreditSurchargeConfirm, InvoiceNote, SurchargeNotice } from './surchargeNotice.tsx'
 import { DecimalInput } from './numberField.tsx'
-import { Logo, PayChip, Receipt, usePage } from './ui.tsx'
+import { ActionError, Logo, PayChip, Receipt, usePage } from './ui.tsx'
 
 function useJob() {
   const { id = '' } = useParams()
@@ -32,14 +33,16 @@ function useJob() {
   return { id, data, job, customer, summary }
 }
 
-function jobSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: { id: string; customerId: string; paySignedAt: string | null; paySignName: string }) {
+function jobSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: { id: string; customerId: string; paySignedAt: string | null; paySignName: string; estimateRemoteStatus?: string }) {
   if (job.paySignedAt && job.paySignName) return true
+  if (job.estimateRemoteStatus === 'approved') return true
   return data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId))
 }
 
 function SignatureLock({ jobId }: { jobId: string }) {
   return (
     <div className="pad stack" data-testid="payment-locked">
+      <span className="chip badge" data-testid="estimate-not-signed">Estimate not signed yet</span>
       <strong>Payment is locked</strong>
       <p>The customer needs to sign the estimate first.</p>
       <Link className="btn" to={`/jobs/${jobId}/sign`} data-testid="get-signature-first">Get signature first</Link>
@@ -66,7 +69,7 @@ export function PayHub() {
     <div className="pad stack">
       <div className="between">
         <h2>{customer.name}</h2>
-        <PayChip state={summary.state} />
+        <PayChip state={summary.state} label={cashHeldBy(data, job)} />
       </div>
       <p className="money" style={{ fontSize: '2rem', fontWeight: 750 }}>{money(due)}</p>
       <p className="muted">Balance due. Tips are extra.</p>
@@ -108,6 +111,7 @@ export function PayHub() {
       )}
       {summary.balance > 0 && !pending && !jobSigned(data, job) && (
         <section className="card stack" data-testid="payment-locked">
+          <span className="chip badge" data-testid="estimate-not-signed">Estimate not signed yet</span>
           <strong>Payment is locked</strong>
           <p>The customer needs to sign the estimate first.</p>
           <Link className="btn" to={`/jobs/${job.id}/sign`} data-testid="get-signature-first">Get signature first</Link>
@@ -154,6 +158,7 @@ export function PayHub() {
             </button>
           </section>
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/zelle`} data-testid="zelle-pending-link">Customer sent Zelle</Link>
+          <Link className="btn secondary pay-small" to={`/jobs/${job.id}/cash`} data-testid="take-payment-cash">Cash</Link>
           {office && (
             <Link className="btn secondary pay-small" to={`/jobs/${job.id}/tap-stripe`} data-testid="office-paid-hub">It’s paid</Link>
           )}
@@ -176,7 +181,7 @@ function PendingCard({ payment }: { payment: Payment }) {
       <strong>Zelle sent, waiting for the office to confirm</strong>
       <p>{money(payment.amount + payment.tip)} · {payment.reference}</p>
       <p className="muted">The job stays unpaid until the office confirms the deposit.</p>
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(() => save.post(`/api/payments/${payment.id}/resolve`, { action: 'clear' }))}>
         Zelle was not sent — clear hold
       </button>
@@ -273,7 +278,7 @@ function PaymentForStripeTap() {
             {data.surchargePlan.disclosureVisible && <p className="muted">No card surcharge on Tap to Pay.</p>}
             <p className="small muted">{reference}</p>
           </section>
-          {save.error && <p className="error">{save.error}</p>}
+          <ActionError message={save.error} />
           <button className="btn tap-launch" type="button" data-testid="tap-open-app" disabled={save.pending} onClick={() => void openApp()}>
             {save.pending ? 'Opening…' : 'Tap to Pay'}
           </button>
@@ -396,7 +401,7 @@ function StripeAppTapFlow() {
       <button className="btn tap-launch" type="button" data-testid="tap-copy-description" onClick={() => void copy('description', description)}>Copy description</button>
       {copied === 'description' && <p className="small">Copied the description.</p>}
       {data.surchargePlan.disclosureVisible && <p className="muted">No card surcharge on Tap to Pay.</p>}
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button className="btn tap-launch" type="button" data-testid="tap-open-stripe-app" disabled={save.pending} onClick={() => void openApp()}>
         {openLabel}
       </button>
@@ -574,7 +579,7 @@ export function TapFlow() {
           <h2>Ask the customer to tap</h2>
           <p>Hold a contactless card or phone to the back of this phone. This practice button does not use NFC.</p>
           <p className="money" style={{ fontSize: '1.6rem', fontWeight: 750 }}>{money(total)}</p>
-          {save.error && <p className="error">{save.error}</p>}
+          <ActionError message={save.error} />
           <button className="btn" type="button" disabled={save.pending} data-testid="tap-success" onClick={() => collect('succeeded')}>
             {save.pending ? 'Reading…' : 'Simulate successful tap'}
           </button>
@@ -675,7 +680,7 @@ export function LinkFlow() {
             <button type="button" className={channel === 'email' ? 'active' : ''} onClick={() => setChannel('email')}>Email</button>
           </div>
           {preview && <pre className="preview">{channel === 'sms' ? preview.sms : `From: ${preview.emailFrom}\nSubject: ${preview.emailSubject}\n\n${preview.emailBody}`}</pre>}
-          {save.error && <p className="error">{save.error}</p>}
+          <ActionError message={save.error} />
           <button
             className="btn"
             type="button"
@@ -690,6 +695,60 @@ export function LinkFlow() {
       )}
       {link && <Link className="btn secondary" to={`/pay/${link.token}`} data-testid="link-open">Open the pay page</Link>}
       <p className="small muted">{BRAND.phone} · {BRAND.email}</p>
+    </div>
+  )
+}
+
+export function CashFlow() {
+  usePage('Cash', true)
+  const { job, customer, summary, data } = useJob()
+  const { reload } = useData()
+  const save = useSave()
+  const navigate = useNavigate()
+  const [amount, setAmount] = useState(summary?.balance ?? 0)
+  const [tip, setTip] = useState(0)
+  if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
+  if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
+  const tech = data.techs.find((entry) => entry.id === job.techId)
+  const techName = tech?.name.split(' ')[0] || 'the technician'
+  if (summary.state === 'paid') {
+    return (
+      <div className="pad stack">
+        <p className="chip pay-paid" data-testid="cash-paid-label">{cashHeldBy(data, job) ?? 'Paid'}</p>
+        <section className="card stack" data-testid="paid-send-invoice">
+          <strong>Payment received</strong>
+          <p>Preview the paid invoice with photos, then press Send. Nothing is sent until you do.</p>
+          <Link className="btn" to={`/jobs/${job.id}/send?kind=invoice`}>Send invoice and photos</Link>
+        </section>
+      </div>
+    )
+  }
+  return (
+    <div className="pad stack" data-testid="cash-confirm">
+      <h2>{customer.name}</h2>
+      <p className="muted">Confirm the cash received. The amount starts at the job total. A cash tip is optional and stays with {techName}.</p>
+      <label className="field">Amount received
+        <DecimalInput value={amount} onCommit={setAmount} testId="cash-amount" />
+      </label>
+      <label className="field">Cash tip
+        <DecimalInput value={tip} onCommit={setTip} testId="cash-tip" />
+      </label>
+      <p className="small muted">No card surcharge on cash. The cash stays with {techName} until it is handed in.</p>
+      <ActionError message={save.error} />
+      <button
+        className="btn tap-launch"
+        type="button"
+        data-testid="confirm-cash"
+        disabled={save.pending}
+        onClick={() => {
+          void save.run(() => save.post(`/api/jobs/${job.id}/payments/cash`, { amount, tip })).then((result) => {
+            if (result) void reload().then(() => navigate(`/jobs/${job.id}/pay`))
+          })
+        }}
+      >
+        Confirm cash received
+      </button>
+      <Link className="btn secondary" to={`/jobs/${job.id}/pay`}>Back to payment</Link>
     </div>
   )
 }
@@ -726,7 +785,7 @@ export function ZelleFlow() {
       <label className="field">Amount
         <input inputMode="decimal" data-testid="zelle-pending-amount" value={amount} onChange={(event) => setAmount(event.target.value)} />
       </label>
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button className="btn" type="submit" disabled={save.pending} data-testid="zelle-pending">Mark Zelle pending</button>
     </form>
   )

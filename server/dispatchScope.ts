@@ -1,0 +1,118 @@
+import { jobMoney } from '../shared/selectors.ts'
+import type { Job, StoreData } from '../shared/types.ts'
+
+const MONEY_KEYS = new Set([
+  'price',
+  'amount',
+  'tip',
+  'tips',
+  'tipPay',
+  'tipAmount',
+  'surcharge',
+  'surchargePercent',
+  'surchargeRefunded',
+  'commission',
+  'commissionRate',
+  'balance',
+  'total',
+  'subtotal',
+  'earned',
+  'paidOut',
+  'paidAmount',
+  'signedTotal',
+  'standardPrice',
+  'flatByItem',
+  'misterBrushSplit',
+  'payOverTimeMinimum',
+  'revenue',
+  'unpaid',
+  'booked',
+  'owed',
+  'collected',
+  'cashHeld',
+  'cashTips',
+  'cardTips',
+  'handedIn',
+  'cashCollected',
+  'net',
+  'previousTotal',
+  'newTotal',
+  'unitPrice',
+  'monetaryValue',
+])
+
+export function payLabelFor(data: StoreData, job: Job): 'Paid' | 'Awaiting payment' {
+  return jobMoney(data, job).balance <= 0 ? 'Paid' : 'Awaiting payment'
+}
+
+export function stripMoney<T>(value: T): T {
+  return strip(value) as T
+}
+
+function strip(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(strip)
+  if (!value || typeof value !== 'object') return value
+  const next: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (MONEY_KEYS.has(key)) continue
+    next[key] = strip(entry)
+  }
+  return next
+}
+
+export function scopeDispatcher(data: StoreData): StoreData {
+  const jobs = data.jobs.map((job) => ({
+    ...job,
+    payLabel: payLabelFor(data, job),
+    lines: job.lines.map((line) => ({ ...line, price: 0, standardPrice: null })),
+    originalLines: (job.originalLines ?? []).map((line) => ({ ...line, price: 0 })),
+    signedTotal: null,
+    payTerms: null,
+  }))
+  return stripMoney({
+    ...data,
+    jobs,
+    payments: [],
+    invoices: [],
+    estimates: data.estimates.map((estimate) => ({
+      ...estimate,
+      lines: estimate.lines.map((line) => ({ ...line, price: 0 })),
+    })),
+    changeOrders: [],
+    payouts: [],
+    cashHandoffs: [],
+    crmOutbox: [],
+    unmatchedPayments: [],
+    surchargeRefunds: [],
+    catalog: data.catalog.map((item) => ({ ...item, price: 0 })),
+    techs: data.techs.map((tech) => ({
+      ...tech,
+      commissionRate: 0,
+      flatByItem: {},
+      tipsEnabled: false,
+      tipTechShare: 0,
+    })),
+    settings: {
+      ...data.settings,
+      misterBrushSplit: 0,
+      payOverTimeMinimum: 0,
+    },
+    payRuleLog: [],
+    auditLog: [],
+    users: [],
+    sessions: [],
+    googleAllowlist: [],
+    activity: data.activity.filter((entry) => !/\$\d/.test(entry.text) && !/commission|payout|zelle|invoice|surcharge|tip|cash/i.test(entry.text)),
+  })
+}
+
+export function dispatcherMayCall(method: string, pathName: string) {
+  if (pathName === '/api/bootstrap' || pathName === '/api/office/customers' || pathName === '/api/route' || pathName === '/api/geocode') return method === 'GET'
+  if (pathName === '/api/health' || pathName === '/api/auth' || pathName === '/api/readiness') return method === 'GET'
+  if (pathName === '/api/dispatch/reorder' && method === 'POST') return true
+  if (pathName === '/api/dispatch/optimize' && method === 'GET') return true
+  if (pathName === '/api/dispatch/optimize/accept' && method === 'POST') return true
+  if (pathName === '/api/office/assign-hints' && method === 'GET') return true
+  if (/^\/api\/jobs\/[^/]+$/.test(pathName) && method === 'PATCH') return true
+  return false
+}

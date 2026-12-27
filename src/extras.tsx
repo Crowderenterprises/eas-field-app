@@ -5,6 +5,7 @@ import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, money
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
+import { cashHeldBy } from '../shared/cashPay.ts'
 import type { CatalogItem } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -13,7 +14,8 @@ import { takeTapTestReturn } from './tapTest.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { DecimalInput } from './numberField.tsx'
-import { ContactLine, Logo, PayChip, usePage } from './ui.tsx'
+import { ActionError, ContactLine, Logo, PayChip, Sheet, usePage } from './ui.tsx'
+import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 
 function recordId(value: unknown): string {
@@ -24,18 +26,68 @@ function recordId(value: unknown): string {
   return ''
 }
 
+type RouteSuggestion = {
+  jobIds: string[]
+  timesConflict: boolean
+  newDay: boolean
+  note: string
+  endsNearHome: boolean
+}
+
 export function RoutePage() {
   usePage('Route')
-  const { data } = useData()
+  const { data, reload } = useData()
   const { session } = useSession()
+  const save = useSave()
   const technician = session?.role === 'technician'
+  const canReorder = session?.role !== 'technician'
+  const canOptimize = session?.role === 'owner' || session?.role === 'dispatcher'
+  const canSeeHome = session?.role === 'owner' || session?.role === 'dispatcher' || session?.role === 'technician'
   const [techId, setTechId] = useState(technician ? session.techId : 'all')
   const [selectedId, setSelectedId] = useState('')
   const [legs, setLegs] = useState<Record<string, string>>({})
+  const [homeDrive, setHomeDrive] = useState('')
+  const [suggestion, setSuggestion] = useState<RouteSuggestion | null>(null)
+  const [directionsFor, setDirectionsFor] = useState('')
   const routeTech = technician ? session.techId : techId
+  const selectedTech = data.techs.find((tech) => tech.id === routeTech)
+  const home = canSeeHome && routeTech !== 'all' ? techHome(selectedTech) : null
   const stops = data.jobs
     .filter((job) => job.date === data.today && (routeTech === 'all' || job.techId === routeTech))
-    .sort((a, b) => a.start.localeCompare(b.start))
+    .sort((a, b) => (a.routeOrder ?? 99) - (b.routeOrder ?? 99) || a.start.localeCompare(b.start))
+
+  useEffect(() => {
+    setSuggestion(null)
+    if (!canOptimize || !routeTech || routeTech === 'all' || stops.length === 0) return
+    void api<RouteSuggestion>(`/api/dispatch/optimize?techId=${encodeURIComponent(routeTech)}&date=${encodeURIComponent(data.today)}`)
+      .then((body) => setSuggestion(body))
+      .catch(() => setSuggestion(null))
+  }, [canOptimize, routeTech, data.today, stops.length])
+
+  async function reorder(jobId: string, direction: -1 | 1) {
+    if (!routeTech || routeTech === 'all') return
+    const ids = stops.map((job) => job.id)
+    const index = ids.indexOf(jobId)
+    const next = index + direction
+    if (index < 0 || next < 0 || next >= ids.length) return
+    const copy = ids.slice()
+    const swap = copy[index]
+    copy[index] = copy[next]
+    copy[next] = swap
+    await save.run(() => post('/api/dispatch/reorder', { techId: routeTech, date: data.today, jobIds: copy }), jobId)
+  }
+
+  async function acceptSuggestion() {
+    if (!routeTech || routeTech === 'all' || !suggestion) return
+    const result = await save.run(() => post('/api/dispatch/optimize/accept', { techId: routeTech, date: data.today }), 'optimize')
+    if (!result) return
+    await reload()
+  }
+
+  const suggestedStops = suggestion?.jobIds.map((id) => stops.find((job) => job.id === id)).filter((job): job is typeof stops[number] => Boolean(job)) ?? []
+  const directionJob = stops.find((job) => job.id === directionsFor)
+  const directionCustomer = data.customers.find((item) => item.id === directionJob?.customerId)
+  const directionLinksFor = directionCustomer ? directionLinks(formatAddress(directionCustomer), directionCustomer) : null
 
   return (
     <div className="pad stack">
@@ -47,6 +99,35 @@ export function RoutePage() {
           ))}
         </div>
       )}
+      {home && (
+        <p className="muted" data-testid="route-home">Home · {home.address}</p>
+      )}
+      {canOptimize && routeTech !== 'all' && stops.length > 0 && (
+        <section className="card stack" data-testid="optimize-route">
+          <div className="between">
+            <strong>Optimize route</strong>
+            <button className="btn secondary inline" type="button" data-testid="optimize-refresh" onClick={() => {
+              void api<RouteSuggestion>(`/api/dispatch/optimize?techId=${encodeURIComponent(routeTech)}&date=${encodeURIComponent(data.today)}`).then(setSuggestion)
+            }}>Optimize route</button>
+          </div>
+          {suggestion && (
+            <>
+              <p className="muted" data-testid="optimize-note">{suggestion.newDay ? 'New day suggestion. ' : ''}{suggestion.note}</p>
+              <ol data-testid="optimize-order">
+                {suggestedStops.map((job) => {
+                  const customer = data.customers.find((item) => item.id === job.customerId)
+                  return <li key={job.id}>{customer?.name ?? job.id} · {formatTime(job.start)}</li>
+                })}
+              </ol>
+              {suggestion.endsNearHome && <p className="small muted">Last stop is the closest to home.</p>}
+              <button className="btn" type="button" data-testid="optimize-accept" disabled={save.pending || suggestion.timesConflict} onClick={() => void acceptSuggestion()}>
+                Accept suggestion
+              </button>
+              <ActionError message={save.errorFor('optimize')} />
+            </>
+          )}
+        </section>
+      )}
       {stops.length === 0 ? (
         <div className="card"><h2>No stops today.</h2><p className="muted">When jobs are on the board, they show up here in appointment order.</p></div>
       ) : (
@@ -55,11 +136,13 @@ export function RoutePage() {
             jobs={stops}
             customers={data.customers}
             selectedId={selectedId}
+            home={home}
             onSelect={(jobId) => {
               setSelectedId(jobId)
               scrollToStop(jobId, 'stop')
             }}
             onLegs={setLegs}
+            onHomeDrive={setHomeDrive}
           />
           {stops.map((job, index) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
@@ -73,15 +156,33 @@ export function RoutePage() {
                 </div>
                 <p className="muted">{customer.neighborhood}</p>
                 {legs[job.id] && <p className="small" data-testid={`leg-${job.id}`}>{legs[job.id]}</p>}
+                <button className="btn secondary" type="button" data-testid={`directions-open-${job.id}`} onClick={() => setDirectionsFor(job.id)}>Directions</button>
                 <div className="dir-grid">
                   <a href={links.google} target="_blank" rel="noreferrer">Google</a>
                   <a href={links.apple} target="_blank" rel="noreferrer">Apple</a>
                   <a href={links.waze} target="_blank" rel="noreferrer">Waze</a>
                 </div>
+                {canReorder && routeTech !== 'all' && (
+                  <div className="btn-row">
+                    <button className="btn secondary" type="button" data-testid={`route-up-${job.id}`} disabled={save.pending || index === 0} onClick={() => void reorder(job.id, -1)}>Move up</button>
+                    <button className="btn secondary" type="button" data-testid={`route-down-${job.id}`} disabled={save.pending || index === stops.length - 1} onClick={() => void reorder(job.id, 1)}>Move down</button>
+                  </div>
+                )}
+                <ActionError message={save.errorFor(job.id)} />
               </article>
             )
           })}
+          {homeDrive && <p className="card" data-testid="drive-home">{homeDrive}</p>}
         </>
+      )}
+      {directionLinksFor && directionCustomer && (
+        <Sheet title={`Directions · ${directionCustomer.name}`} onClose={() => setDirectionsFor('')}>
+          <div className="dir-grid" data-testid="directions-sheet">
+            <a href={directionLinksFor.google} target="_blank" rel="noreferrer">Google</a>
+            <a href={directionLinksFor.apple} target="_blank" rel="noreferrer">Apple</a>
+            <a href={directionLinksFor.waze} target="_blank" rel="noreferrer">Waze</a>
+          </div>
+        </Sheet>
       )}
     </div>
   )
@@ -99,7 +200,7 @@ export function MoneyPage() {
         const statement = techStatement(data, tech.id)
         return (
           <Link key={tech.id} to={`/office/techs/${tech.id}`} className="card">
-            <div className="between"><strong>{tech.name}</strong><span className="money">{money(statement?.balance ?? 0)}</span></div>
+            <div className="between"><strong>{tech.name}</strong><span className="money">{money(statement?.net ?? 0)}</span></div>
             <p className="muted">{payModeLabel(tech.payMode)} · {tech.payMode === 'flat' ? 'flat pay' : `${Math.round(tech.commissionRate * 100)}%`}</p>
           </Link>
         )
@@ -115,29 +216,52 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
   const [amount, setAmount] = useState(50)
   const techView = session?.role === 'technician'
   const prepared = techView ? data.techPay?.find((entry) => entry.techId === techId) : null
+  const live = techStatement(data, techId)
   const statement = prepared
-    ? { tech: data.techs.find((tech) => tech.id === techId), lines: prepared.lines, earned: prepared.earned, tips: prepared.tips, tipPay: prepared.tipPay, paidOut: prepared.paidOut, balance: prepared.balance }
-    : techStatement(data, techId)
+    ? {
+      tech: data.techs.find((tech) => tech.id === techId),
+      lines: prepared.lines,
+      earned: prepared.earned,
+      tips: prepared.tips,
+      tipPay: prepared.tipPay,
+      paidOut: prepared.paidOut,
+      balance: prepared.balance,
+      cashHeld: prepared.cashHeld ?? 0,
+      cashTips: prepared.cashTips ?? 0,
+      cardTips: prepared.cardTips ?? 0,
+      handedIn: prepared.handedIn ?? 0,
+      net: prepared.net ?? prepared.earned,
+    }
+    : live
   if (!statement?.tech) return <div className="pad">Technician not found.</div>
+  const net = statement.net ?? 0
   return (
     <div className="stack" style={{ marginTop: 12 }}>
-      <section className="card stack">
+      <section className="card stack" data-testid="tech-settlement">
         <p className="tiny">{statement.tech.name}</p>
-        <p className="muted">Balance · commission earned minus sample payouts</p>
-        <p className="money" style={{ fontSize: '2.2rem', fontWeight: 750 }}>{money(statement.balance)}</p>
-        <div className="between"><span>Earned</span><span className="money">{money(statement.earned)}</span></div>
-        <div className="between"><span>Tips collected</span><span className="money">{money(statement.tips)}</span></div>
-        <div className="between"><span>Tip pay for this tech</span><span className="money">{money(statement.tipPay ?? 0)}</span></div>
-        <p className="small muted">This summary is only for this technician. A later pay-rule change does not rewrite a completed job.</p>
+        <p className="muted">Net · commission plus card, tap, and Zelle tips, minus cash held</p>
+        <p className="money" data-testid="settlement-net" style={{ fontSize: '2.2rem', fontWeight: 750 }}>{money(net)}</p>
+        <p className="small muted">{net >= 0 ? 'Positive means the business owes this technician.' : 'Negative means this technician owes the business.'}</p>
+        <div className="between"><span>Commission</span><span className="money" data-testid="settlement-commission">{money(statement.earned)}</span></div>
+        <div className="between"><span>Tips on card, tap, and Zelle</span><span className="money" data-testid="settlement-card-tips">{money(statement.cardTips ?? 0)}</span></div>
+        <div className="between"><span>Cash tips</span><span className="money" data-testid="settlement-cash-tips">{money(statement.cashTips ?? 0)}</span></div>
+        <div className="between"><span>Cash held</span><span className="money" data-testid="settlement-cash-held">{money(statement.cashHeld ?? 0)}</span></div>
+        <div className="between"><span>Cash handed in</span><span className="money">{money(statement.handedIn ?? 0)}</span></div>
+        <p className="small muted">Cash tips stay with the technician. They are shown here and are not added or subtracted. Tips go 100% to this technician.</p>
+        <details data-testid="how-calculated">
+          <summary>How this is calculated</summary>
+          <p className="small">Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds stay out of that base, and a refunded service amount reduces it. The office sets each technician’s rate. The current default is 30%. Commission is rounded to the cent once per job. Mister Brush jobs keep the existing split: the partner share comes off first, and that commission math is unchanged.</p>
+          <p className="small">Net = commission + tips on card, tap, and Zelle − cash held. Cash held is cash collected for jobs, minus cash handed in. A cash tip stays with the technician.</p>
+        </details>
         <div className="between"><span>Sample payouts</span><span className="money">{money(statement.paidOut)}</span></div>
-        <p className="small muted">{payModeLabel(statement.tech.payMode)}. Tips go 100% to this technician and stay out of the commission balance.{techView ? '' : ' Mister Brush jobs pay commission on Express Air’s half only.'}</p>
+        <p className="small muted">{payModeLabel(statement.tech.payMode)}. A later pay-rule change does not rewrite a completed job.{techView ? '' : ' Mister Brush jobs pay commission on Express Air’s half only.'}</p>
       </section>
       {statement.lines.map((line) => {
         const customer = data.customers.find((item) => item.id === line.customerId)
         return (
-          <article key={line.paymentId} className="card">
+          <article key={line.paymentId} className="card" data-testid={`job-line-${line.jobId}`}>
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
-            <p className="muted">{formatDay(line.date, false)} · collected {money(line.amount)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
+            <p className="muted">{formatDay(line.date, false)} · job {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
             <p className="small muted">{line.calculation}</p>
           </article>
         )
@@ -154,7 +278,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
           <h2>Record a sample payout</h2>
           <p className="muted">Not a real transfer.</p>
           <DecimalInput value={amount} onCommit={setAmount} />
-          {save.error && <p className="error">{save.error}</p>}
+          <ActionError message={save.error} />
           <button className="btn" type="submit" disabled={save.pending}>Record payout</button>
         </form>
       )}
@@ -170,7 +294,7 @@ export function MorePage() {
     <div className="pad stack">
       <section className="card stack">
         <strong>{session?.name}</strong>
-        <p className="muted">{session?.role === 'technician' ? 'Technician' : session?.role === 'office' ? 'Office' : 'Owner'}</p>
+        <p className="muted">{session?.role === 'technician' ? 'Technician' : session?.role === 'dispatcher' ? 'Dispatcher' : session?.role === 'office' ? 'Office' : 'Owner'}</p>
         <p>{data.settings.collectOnSite ? 'On-site payment is on.' : 'Invoice link is the first payment step.'}</p>
         <p className="small">{PAYMENT_POLICY}</p>
       </section>
@@ -208,7 +332,7 @@ export function CustomerPage() {
         const summary = jobMoney(data, job)
         return (
           <Link key={job.id} to={`/jobs/${job.id}`} className="card">
-            <div className="between"><span>{formatDay(job.date, false)}</span><PayChip state={summary.state} /></div>
+            <div className="between"><span>{formatDay(job.date, false)}</span><PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} /></div>
             <p>{job.lines.map((line) => line.name).join(', ')}</p>
             {isDnd(job) && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
           </Link>
@@ -316,7 +440,7 @@ export function EstimatePage() {
             <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} style={{ width: 22, height: 22 }} />
             <span>This is a sample signature for the demo. It is not a legal contract.</span>
           </label>
-          {save.error && <p className="error">{save.error}</p>}
+          <ActionError message={save.error} />
           <button className="btn secondary" type="button" disabled={save.pending || !customerId} onClick={() => saveDraft()}>Save draft</button>
           <button
             className="btn"
@@ -353,7 +477,7 @@ function PriceImport() {
       <p className="muted">Columns: category, item, unit, recommended_price. Sample items stay until you import the real list.</p>
       <textarea value={csv} onChange={(event) => setCsv(event.target.value)} rows={5} />
       {message && <p>{message}</p>}
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button className="btn secondary" type="submit">Import CSV</button>
     </form>
   )
@@ -436,7 +560,7 @@ export function PriceList({ editing }: { editing: boolean }) {
           <input placeholder="Name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
           <input placeholder="Category" value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })} />
           <DecimalInput value={draft.price} onCommit={(price) => setDraft({ ...draft, price })} />
-          {save.error && <p className="error">{save.error}</p>}
+          <ActionError message={save.error} />
           <button className="btn" type="submit" disabled={save.pending}>Add service</button>
         </form>
       )}
@@ -468,9 +592,9 @@ export function Welcome() {
     setError('')
     try {
       const result = await post<{ token: string; viewer: { role: string; techId: string; name: string } }>('/api/auth/login', { username, password })
-      const role = result.viewer.role === 'owner' || result.viewer.role === 'office' ? result.viewer.role : 'technician'
+      const role = result.viewer.role === 'owner' || result.viewer.role === 'office' || result.viewer.role === 'dispatcher' ? result.viewer.role : 'technician'
       setSession({ role, techId: result.viewer.techId ?? '', name: result.viewer.name, token: result.token })
-      navigate(takeTapTestReturn() ?? (role === 'technician' ? '/today' : '/office'))
+      navigate(takeTapTestReturn() ?? (role === 'technician' ? '/today' : role === 'dispatcher' ? '/office/dispatch' : '/office'))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign in.')
       setPending(false)
@@ -518,6 +642,18 @@ export function Welcome() {
               <span className="dot" style={{ background: 'var(--navy)' }} />
               <span><strong>{BRAND.owner}</strong><br /><span className="muted">Office · dispatch, team, and money</span></span>
             </button>
+            <button
+              className="choice"
+              type="button"
+              data-testid="welcome-dispatcher"
+              onClick={() => {
+                setSession({ role: 'dispatcher', techId: '', name: 'Naomi' })
+                navigate(takeTapTestReturn() ?? '/office/dispatch')
+              }}
+            >
+              <span className="dot" style={{ background: '#8A5A2B' }} />
+              <span><strong>Naomi (Dispatcher)</strong><br /><span className="muted">Board, routes, and customers</span></span>
+            </button>
             {techs.map((tech) => (
               <button
                 key={tech.id}
@@ -534,13 +670,12 @@ export function Welcome() {
               </button>
             ))}
             <p className="small muted">You can switch from the header any time.</p>
-            <a className="btn secondary" href="/google-sign-in">Google sign-in</a>
           </>
         ) : mode === 'google' ? (
           <>
             <h2>Sign in</h2>
             <a className="btn" href="/google-sign-in">Continue with Google</a>
-            <p className="muted">Only a Google email on the allowed list can sign in.</p>
+            <p className="muted">Only a Google account the office has set up can sign in.</p>
           </>
         ) : mode === 'accounts' ? (
           <p>Ask the office for your login.</p>

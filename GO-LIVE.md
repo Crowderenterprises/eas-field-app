@@ -9,12 +9,12 @@ Mr. Crowder has to approve each remaining connection before it can leave test mo
 | Item | Status on this branch | Env vars | Rough time once approved |
 | --- | --- | --- | --- |
 | Sample demo | Default. The welcome list is still a sample switch. | None | Already on |
-| Usernames, roles, audit log, CSV export | Built. Off until sign-in is turned on. | `AUTH_MODE=local`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD` | About 20 minutes to set the three server values and add each login |
+| Usernames, roles, audit log, CSV export | Audit log and CSV export are built. Live sign-in is Google, not an app password. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `OWNER_GOOGLE_EMAILS` | About 30 minutes after the Google client exists |
 | Shared Postgres storage | Code is ready. No database is created here. | `DATABASE_URL` | About 30 minutes after he approves a database. This branch does not buy one. |
 | Nightly database backup | Command is ready. Not scheduled on the free host. | `DATABASE_URL` already set on that server | About 10 minutes to add a nightly cron on a machine that can reach the database |
 | Google Calendar | Dry-run only. Booked jobs are logged. Google is not called. | Later, only if he approves: `GOOGLE_CALENDAR_ID`, `GOOGLE_CALENDAR_CLIENT_EMAIL`, `GOOGLE_CALENDAR_PRIVATE_KEY`, `GOOGLE_CALENDAR_SEND=1` | About 30 minutes after he creates the calendar login. Do not set these yet. |
-| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, optionally `GOOGLE_ALLOWED_EMAILS`, and later `APP_BASE_URL` for a custom domain | About 30 minutes after he creates the Google login. Do not set these yet. |
-| Local usernames | Still available as the fallback sign-in. | `AUTH_MODE=local`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD` | About 20 minutes if he prefers usernames instead of Google. |
+| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `OWNER_GOOGLE_EMAILS`, optionally `GOOGLE_ALLOWED_EMAILS` and `ALLOWED_USERS`, and later `APP_BASE_URL` for a custom domain | About 30 minutes after he creates the Google login. Do not set these yet. |
+| Local usernames | Not the live sign-in. Google is the sign-in. | Leave `AUTH_MODE` unset, or set `AUTH_MODE=google` | Do not turn on app passwords for the live app. |
 | Office admin and price book | Built. Sample prices are labeled sample. | None | Ready in the sample demo. A real price list can be imported later. |
 | Google review request | One button, Send review request. It texts a valid phone, emails an email, and does both when both are on the CRM contact. | `HIGHLEVEL_TOKEN` and `HIGHLEVEL_SEND=1`, with sample data off | Mister Brush and DND contacts are skipped. |
 | HighLevel CRM | Two-way sync is built and stays dry-run. Nothing is sent. | Later: `HIGHLEVEL_TOKEN`, `HIGHLEVEL_LOCATION_ID`, `HIGHLEVEL_WEBHOOK_SECRET`, and `HIGHLEVEL_SEND=1` only after the sample day is gone | About 30 minutes after he creates the token. Do not turn send on yet. |
@@ -28,7 +28,7 @@ Mr. Crowder has to approve each remaining connection before it can leave test mo
 Everything stays in test mode until he approves going live. The sample demo stays the default.
 
 1. `SAMPLE_DATA` — leave unset or `on` for the sample day. `off` starts with no sample technicians, customers, jobs, or payments. The only account is Mr. Crowder, who can open the office and work jobs as the technician.
-2. `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` — when both are set, sign-in is required. `GOOGLE_ALLOWED_EMAILS` is the allowlist. If `SAMPLE_DATA=off` and those Google values are missing, the app refuses app pages and shows “Sign-in not configured.”
+2. Google sign-in — `SAMPLE_DATA` on keeps the sample identity switch even if Google keys are present. Set `AUTH_MODE=google` to test real Google sign-in while sample data stays on. If `SAMPLE_DATA=off` and Google sign-in is not ready, the app refuses app pages and shows “Sign-in not configured.”
 3. `LIVE_PAYMENTS=1` — allows `sk_live_` and `rk_live_` keys, plus the matching `pk_live_` key. Without it, live keys are refused. The webhook uses `STRIPE_WEBHOOK_SECRET`, including a live secret. For a live Terminal tap, set `STRIPE_LIVE_SECRET_KEY` to the live restricted key, `STRIPE_LIVE_WEBHOOK_SECRET` to the live webhook signing secret, and `LIVE_PAYMENTS=1`. The matcher then accepts live `payment_intent.succeeded` and `charge.succeeded` events for card-present payments. The webhook itself is signed with the webhook secret, not the restricted key. If the key is used to rebuild paid jobs after a restart, the minimum permission is PaymentIntents read (`payment_intent_read`) for `GET /v1/payment_intents` and `GET /v1/payment_intents/search`. Charge read (`charge_read`) is needed only if a later check reads `GET /v1/charges`. No write permission is required for matching.
 4. `TAP_APP` — `stripe_terminal` (default), `stripe_dashboard`, or `payment_for_stripe`. Stripe Terminal and the Dashboard app do not take an amount from this app. The tap screen shows the amount in large numbers, copies a description such as `EAS-helen | Helen Cho | Air duct cleaning, Dryer vent | 12/26`, shows Copy description, and the button says Open Stripe Terminal. Terminal’s amount screen is a keypad and does not accept a paste, so the tech types the amount shown above. The hint is: In Terminal: type the amount shown above, paste into Description, then Charge. Android opens `intent://#Intent;package=com.stripe.standalonepos.android;S.browser_fallback_url=<Play Store>;end`. iPhone uses `STRIPE_TERMINAL_IOS_URL` when that value is set. Leave it unset until the phone test names the link that opens the app. The default is the App Store page `https://apps.apple.com/us/app/stripe-terminal/id6785687390`, which shows Open when the app is installed. Stripe does not document a URL scheme for the Terminal phone app.
 5. `HIGHLEVEL_TOKEN` and `HIGHLEVEL_LOCATION_ID` — with `SAMPLE_DATA=off`, jobs for this week and last week (Monday to Sunday, America/New_York) are read from the approved calendars only. Each technician opens Today and sees today's jobs above the week view, and only their own jobs in that window. A scheduled job shows On my way and Directions. On my way uses the same text guard as the pay link. Start job records the start time and sets In progress. Items and Add item appear only after that. The personal calendar `mKxDCIQtDOqqIXfodnEn` is never read or written. The cache is memory only. Import can run again without duplicating jobs. Writes back stay behind `HIGHLEVEL_SEND=1`, which stays off.
@@ -68,43 +68,46 @@ Do not put passwords, tokens, or connection strings in the repo, a screenshot, o
 
 ## Sign-in
 
-The welcome list is a sample switch. It is not a lock. No passwords are saved in this repo or in the sample data.
-
-Workers, the office, and the owner can have usernames inside this app. A paid login service is not required. Leave this off until he is ready. The sample switch keeps working until then.
-
-When he wants usernames:
-
-1. Set `AUTH_MODE=local` on the server.
-2. Set `LOCAL_ADMIN_USERNAME` to the owner username.
-3. Set `LOCAL_ADMIN_PASSWORD` on the server only.
-4. Open the app, sign in as that owner, and add each person from Settings → Logins.
+The welcome list is a sample switch. It is not a lock. Live sign-in is Google. This app does not keep a password for a Google account.
 
 Roles:
 
 - A technician sees only their jobs. They cannot confirm Zelle, change prices, or see another technician’s pay rate.
-- Office sees every job. Office can add and disable technician and office logins.
-- The owner can do the office work, confirm a Zelle deposit, open the audit log, and export jobs, invoices, and payments.
+- A dispatcher sees the board, routes, and customer search. A dispatcher cannot open money.
+- Office sees every job. Office cannot add or remove Google users.
+- The owner can do the office work, confirm a Zelle deposit, add or remove allowed users, open the audit log, and export jobs, invoices, and payments.
 
-Passwords are stored with bcrypt. An older hash is accepted once and replaced on the next successful sign-in. A session lasts 12 hours. Five bad sign-in tries from the same address and username pause that login for 15 minutes.
+A session lasts 12 hours. The next request after a user is removed is refused.
 
 The audit log records payments, price changes, Zelle confirmations, and login changes. Only the owner can open it.
 
-An outside login service is optional. If he already has one and prefers it, set `AUTH_MODE=accounts` plus `AUTH_ISSUER`, `AUTH_AUDIENCE`, and `AUTH_JWKS_URL`. The token needs `role` (`owner`, `office`, or `technician`) and, for a technician, `techId`.
-
 ## Google sign-in
 
-Google sign-in is built and stays off. The sample welcome list is still what the demo uses. Do not set these values until he asks to turn Google sign-in on.
+Sign-in is Google. This app does not keep a password for anyone. The sample welcome list stays the default while `SAMPLE_DATA` is on and `AUTH_MODE` is not `google`. Do not set the Google values on the live demo until he asks.
 
-When he wants Google sign-in, these server names are used. Do not put the values in the repo, a screenshot, or a chat:
+These Render environment variables turn Google sign-in on. Do not put the secret values in the repo, a screenshot, or a chat:
 
-1. `AUTH_MODE=google`
+1. `AUTH_MODE=google` — the switch. Leave it unset to keep the sample identity picker, even if the Google client id and secret are already saved.
 2. `GOOGLE_CLIENT_ID` — the client id from the Google screen below.
 3. `GOOGLE_CLIENT_SECRET` — the client secret from that same screen.
-4. `GOOGLE_ALLOWED_EMAILS` — optional. A comma-separated list of Google emails. If this is set, the email must be on this list and on the office list.
+4. `SESSION_SECRET` — a private random string, at least 16 characters. The app uses it to sign the session. A restart signs everyone out, and they sign in with Google again.
+5. `OWNER_GOOGLE_EMAILS` — the owner’s Google email, or several separated by commas. These emails always sign in as owner. The owner cannot remove them in Settings, so he cannot lock himself out.
+6. `GOOGLE_ALLOWED_EMAILS` — optional bootstrap. A comma-separated list of Google emails. An email on this list still needs a role from Settings, `ALLOWED_USERS`, or the HighLevel user list before it can sign in. Owner emails do not need to be repeated here.
+7. `ALLOWED_USERS` — optional JSON fallback for the allowed-user list. Used when HighLevel has not saved the list yet. Example: `[{"email":"tech@example.com","role":"technician","name":"Pat Lee","commissionRate":0.3,"active":true}]`.
+8. `DISPATCHER_GOOGLE_EMAIL` — optional. Naomi’s Google email, once it is known. Leave it blank until then. The owner can also add that email in Settings as Dispatcher. Do not invent an email.
+9. `APP_BASE_URL` — leave unset on the current Render host. The callback is then `https://eas-field-app.onrender.com/api/auth/google/callback`.
 
-The office list is the one that matters day to day. Only a Google account the office has added on Admin can sign in. The office picks the role: owner, office, or technician. A technician types their full name the first time they sign in. After that, each job, payment, photo, invoice, and audit entry keeps that name and the user id.
+The callback path this app uses is `/api/auth/google/callback`, not `/auth/google/callback`. On the current demo host the full callback is `https://eas-field-app.onrender.com/api/auth/google/callback`.
 
-Local usernames stay available. To use them instead, set `AUTH_MODE=local` and leave Google sign-in off.
+To test real Google sign-in on the demo service while sample data stays on, set `SAMPLE_DATA` on (or leave it unset), and set `AUTH_MODE=google` plus the Google client id, client secret, session secret, and owner email. The sample jobs stay. The identity picker turns off, and each person signs in with Google.
+
+The durable user list is one HighLevel location custom value named `EAS allowed users`. That is the simplest store that survives a free Render restart: there is no database, and the free disk is wiped. When sample data is off and `HIGHLEVEL_TOKEN` plus `HIGHLEVEL_LOCATION_ID` are set, Settings writes that custom value after each add or remove. This write stores the user list only. It does not text or email a customer, and it does not need `HIGHLEVEL_SEND=1`. The HighLevel token needs permission to read and write location custom values. If HighLevel is not connected, or the write fails, Settings shows the `ALLOWED_USERS` JSON. Paste that JSON into the Render environment variable `ALLOWED_USERS` before the next restart. On startup the app reads the HighLevel custom value when it exists, and otherwise reads `ALLOWED_USERS`.
+
+The owner adds and removes users in Settings: email and role. A technician also gets a name, a commission (30% unless the owner changes it), and an optional home address. Roles are Technician, Dispatcher, and Owner. A Google account that is not on the list sees “Your account isn't set up yet — ask the office”. Removing a user ends that session. The next request is checked against the current list, so the removed person has to sign in again and is refused.
+
+The owner sets each technician’s home address on Team, Admin, or when adding the technician in Settings. The app looks that address up once and stores the map point. The home is visible to the owner, the dispatcher, and that technician. Office staff, other technicians, customers, invoices, texts, and the pay page do not get the home address.
+
+A technician types their full name the first time they sign in. After that, each job, payment, photo, invoice, and audit entry keeps that name and the user id. The dispatcher is Naomi. Her Google email stays unset until the owner adds it.
 
 ### Google setup, written for someone who does not write code
 
@@ -119,8 +122,8 @@ Do these steps in a browser. Have the website address of the app ready. For the 
 7. Under **Authorized JavaScript origins**, add `https://eas-field-app.onrender.com`.
 8. Under **Authorized redirect URIs**, add `https://eas-field-app.onrender.com/api/auth/google/callback`. That is the callback this app uses on the current demo host. Do not set `APP_BASE_URL` yet. Later, if he uses a custom domain, set `APP_BASE_URL` to that address with `https://` and no path, and add the same callback path on that domain in Google.
 9. Click **Create**. Google shows a client id and a client secret. Copy them somewhere private. Do not paste them into email, chat, or this repo.
-10. On the app server, set `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. Restart the app. The sample demo should stay unchanged until those values are set.
-11. Sign in as the owner or office, open **Admin**, and add each person’s Google email with the right role. A person who is not on that list cannot sign in.
+10. On the app server, set `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, and `OWNER_GOOGLE_EMAILS`. Restart the app. Leave `AUTH_MODE` unset if the sample identity picker should stay on.
+11. Sign in as the owner, open **Settings**, and add each person’s Google email with the right role. A person who is not on that list sees “Your account isn't set up yet — ask the office”.
 12. Ask one technician to sign in and type their full name. Confirm a job they touch shows that name.
 
 If Google says the app is in testing, add each person’s Google email under the audience’s test users before they try to sign in.
@@ -134,6 +137,14 @@ Each technician has their own pay method. The office picks one of three:
 - a percent of the job total before tips and the card fee
 - a percent of the job total after parts and materials
 - a flat amount per job type
+
+The default commission rate is 30% for every technician, including a new technician. The office can still change the rate for one technician. Sample technicians Marcus, Alicia, and Devin are set to 30%.
+
+Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds are excluded, and a refunded service amount reduces the base. The office sets the rate for each technician. Commission is rounded to the cent once per job. Tips go 100% to the technician.
+
+Cash collected is held by the technician. Sunday settlement net = commission + tips on card, Tap to Pay, and Zelle − cash still held. Cash tips stay with the technician, so they are shown and neither added nor subtracted. A positive net means the business owes the technician. A negative net means the technician owes the business. The owner can record cash handed in, in full or in part, and that reduces cash held.
+
+Mister Brush jobs keep the existing office split, separate from tech commission. The partner share is that payment’s collected amount times the Mister Brush split, rounded to the cent. Commission is then the rate times the payment amount after the materials share and that partner share. That Mister Brush commission math is unchanged.
 
 Parts and materials come from a price-book category named `Add-ons/Materials`, or from a checkbox the office sets on that job line. Tips go 100% to the technician. The older house and split choices stay in the saved data so a later change can use them, and they are not shown on Admin. Service areas are ZIP codes only. The office can paste a list of ZIPs onto a technician, and can move a ZIP from one technician to another. That move is kept in the ZIP history. A new job suggests the technician whose ZIPs include the customer ZIP. The office can pick someone else. Each pay change is logged with the effective date. A job that was already completed keeps the pay rule from the day it was done.
 
@@ -227,7 +238,7 @@ A bank payment can stay in processing. The invoice is final only when the paymen
 
 After a succeeded card or other Stripe test payment, or after the owner confirms Zelle, the app creates an invoice with the line items, fee, tip, payment method, signature, and job photos. In this demo the invoice is only a preview: “Would be texted and emailed to the customer.” Nothing is sent. Mister Brush invoices stay held and would not be sent. Customer contact on the invoice is (470) 470-4078 and support@expressairsolutions.com.
 
-Checks are not accepted. Mister Brush jobs stay do-not-disturb: no customer text, email, or review request.
+Cash is accepted. Checks are not accepted. The tech Take payment screen offers Cash after Tap to Pay, Send payment link, and Zelle, and only after the estimate is signed. Cash has no surcharge. The pay-link text and the customer pay page do not mention cash. After cash is confirmed, the job shows Paid — cash (held by the technician), the signed invoice uses method Cash, and the customer receipt is sent only when sample data is off and `HIGHLEVEL_SEND=1`. Mister Brush jobs and do-not-disturb contacts skip that receipt. Mister Brush jobs stay do-not-disturb: no customer text, email, or review request.
 
 ## CRM
 

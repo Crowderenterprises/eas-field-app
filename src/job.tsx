@@ -3,13 +3,15 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, pilotWeekBounds } from '../shared/format.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { cashHeldBy } from '../shared/cashPay.ts'
 import type { Job } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { SignaturePad } from './signPad.tsx'
-import { PayChip, StatusChip, usePage } from './ui.tsx'
+import { ActionError, PayChip, Sheet, StatusChip, usePage } from './ui.tsx'
 import { jobIsSigned, ShowUpCard } from './showUp.tsx'
+import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
 import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
@@ -46,6 +48,9 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
   const showToday = mode === 'today' || mode === 'week'
   const [selectedId, setSelectedId] = useState('')
   const [legs, setLegs] = useState<Record<string, string>>({})
+  const [homeDrive, setHomeDrive] = useState('')
+  const ownTech = data.techs.find((tech) => tech.id === session?.techId)
+  const home = session?.role === 'technician' ? techHome(ownTech) : null
 
   return (
     <div className="pad stack">
@@ -66,14 +71,17 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
               jobs={todayJobs}
               customers={data.customers}
               selectedId={selectedId}
+              home={home}
               onSelect={(jobId) => {
                 setSelectedId(jobId)
                 scrollToStop(jobId, 'show')
               }}
               onLegs={setLegs}
+              onHomeDrive={setHomeDrive}
             />
           )}
           {todayJobs.map((job) => <ShowUpCard key={job.id} job={job} highlighted={selectedId === job.id} legLabel={legs[job.id]} />)}
+          {homeDrive && <p className="small" data-testid="drive-home">{homeDrive}</p>}
         </section>
       )}
       {mode === 'week' && <h2>This week</h2>}
@@ -135,7 +143,7 @@ export function JobCard({ job }: { job: Job }) {
       <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
       <div className="chips">
         <StatusChip status={job.status} />
-        <PayChip state={summary.state} />
+        <PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} />
         {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
         {session?.role !== 'technician' && tech && <span className="chip">{tech.name.split(' ')[0]}</span>}
       </div>
@@ -151,6 +159,7 @@ export function JobDetail() {
   const save = useSave()
   const [linkNote, setLinkNote] = useState('')
   const [textNote, setTextNote] = useState('')
+  const [directionsOpen, setDirectionsOpen] = useState(false)
   const job = data.jobs.find((item) => item.id === id)
   const summary = job ? jobMoney(data, job) : null
   const openBalance = summary?.balance ?? 0
@@ -215,12 +224,21 @@ export function JobDetail() {
       )}
       {showDirections && (
         <>
-          <a className="btn tap-launch secondary" href={maps.primary} data-testid="directions">Directions</a>
+          <button className="btn tap-launch secondary" type="button" data-testid="directions" onClick={() => setDirectionsOpen(true)}>Directions</button>
           <div className="dir-grid" data-testid="directions-apps">
             <a href={maps.google} target="_blank" rel="noreferrer" data-testid="directions-google">Google</a>
             <a href={maps.apple} target="_blank" rel="noreferrer" data-testid="directions-apple">Apple</a>
             <a href={maps.waze} target="_blank" rel="noreferrer" data-testid="directions-waze">Waze</a>
           </div>
+          {directionsOpen && (
+            <Sheet title="Directions" onClose={() => setDirectionsOpen(false)}>
+              <div className="dir-grid" data-testid="directions-sheet">
+                <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
+                <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
+                <a href={maps.waze} target="_blank" rel="noreferrer">Waze</a>
+              </div>
+            </Sheet>
+          )}
         </>
       )}
       {job.onMyWaySentAt && job.onMyWayTexted && (
@@ -235,6 +253,7 @@ export function JobDetail() {
       {started && !hasBefore && (
         <Link className="btn tap-launch" to={`/jobs/${job.id}/photos?kind=before`} data-testid="before-photos">Take before photos</Link>
       )}
+      {showEstimate && !signed && <span className="chip badge" data-testid="estimate-not-signed">Estimate not signed yet</span>}
       {showEstimate && (
         <section className="card stack" data-testid="job-estimate">
           <strong>Estimate</strong>
@@ -272,7 +291,7 @@ export function JobDetail() {
       )}
       {summary.state === 'paid' && !pendingOrder && (
         <section className="card stack" data-testid="paid-send-invoice">
-          <strong>Payment received</strong>
+          <strong>{cashHeldBy(data, job) ?? 'Payment received'}</strong>
           <p>Preview the paid invoice with the before and after photos, then press Send. Nothing is sent until you do.</p>
           <Link className="btn" to={`/jobs/${job.id}/send?kind=invoice`}>Send invoice and photos</Link>
           <SendReviewButton jobId={job.id} />
@@ -297,9 +316,10 @@ export function JobDetail() {
           {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/pay`} data-testid="show-zelle-qr">Zelle</Link>
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/zelle`} data-testid="zelle-pending-link">Customer sent Zelle</Link>
+          <Link className="btn secondary pay-small" to={`/jobs/${job.id}/cash`} data-testid="job-cash">Cash</Link>
         </section>
       )}
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
     </div>
   )
 }
@@ -334,7 +354,7 @@ export function NotesPage() {
           <textarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} />
         </label>
       )}
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button className="btn" type="submit" disabled={save.pending}>Save notes</button>
     </form>
   )
@@ -371,7 +391,7 @@ export function PhotosPage() {
         Take after photos
         <input hidden type="file" accept="image/*" capture="environment" onChange={(event) => onFile('after', event.target.files?.[0])} />
       </label>
-      {(error || save.error) && <p className="error">{error || save.error}</p>}
+      <ActionError message={error || save.error} />
       <Link className="btn secondary" to={`/jobs/${id}`}>Back to the job</Link>
       {photos.length === 0 && <p className="muted">No photos yet. A before and an after help the office.</p>}
       <div className="photo-grid">
@@ -418,7 +438,7 @@ export function SignJobPage() {
       <label className="field">Type the customer name
         <input value={name} onChange={(event) => setName(event.target.value)} autoComplete="name" />
       </label>
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
       <button
         className="btn"
         type="button"
@@ -492,7 +512,7 @@ export function SendDocumentPage() {
       )}
       {!preview.sendArmed && <p className="muted">Sending stays off until HIGHLEVEL_SEND=1. The preview is ready.</p>}
       {preview.prior.map((row) => <p key={`${row.channel}-${row.messageId}`} className="small">Sent by {row.channel}: {row.messageId || 'pending'} · {row.status}</p>)}
-      {(save.error || sent) && <p className="error">{save.error || sent}</p>}
+      <ActionError message={save.error || sent} />
       <button
         className="btn"
         type="button"
@@ -572,7 +592,7 @@ export function ChatPage() {
         <label className="field">Add a note
           <textarea value={body} onChange={(event) => setBody(event.target.value)} />
         </label>
-        {save.error && <p className="error">{save.error}</p>}
+        <ActionError message={save.error} />
         <button className="btn" type="submit" disabled={save.pending}>Send to the crew</button>
       </form>
     </div>
@@ -611,7 +631,7 @@ export function SendReviewButton({ jobId }: { jobId: string }) {
         {prior ? sentLabel : 'Send review request'}
       </button>
       {detail && !prior && <p className="small" data-testid="review-send-note">{detail}</p>}
-      {save.error && <p className="error">{save.error}</p>}
+      <ActionError message={save.error} />
     </div>
   )
 }

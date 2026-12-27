@@ -1,14 +1,21 @@
 import { disclosureVisible, receiptLines } from '../shared/billing.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, JobStatus, Payment, StoreData } from '../shared/types.ts'
-import { BLOCKED_CALENDAR_ID } from './highlevelImport.ts'
+import { BLOCKED_CALENDAR_ID, IMPORT_CALENDARS } from './highlevelImport.ts'
+import { highLevelUserIdForTech } from './officeConfig.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
+import { timestampNY } from '../shared/format.ts'
 import { buildJobDocument } from './highlevelSend.ts'
 import { buildPdf, documentName, jpegFromDataUrl } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
 
 const API = 'https://services.leadconnectorhq.com'
+
+function appointmentStamp(date: string, time: string) {
+  const [hour, minute] = time.split(':').map(Number)
+  return timestampNY(date, hour || 0, minute || 0)
+}
 
 function headers(token: string) {
   return { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' }
@@ -35,6 +42,7 @@ export function snapshotNote(data: StoreData, job: Job) {
     `total: ${money.price.toFixed(2)}`,
     `tip: ${money.tipAmount.toFixed(2)}`,
     pay ? `payment: ${pay.method} ${pay.status} ${pay.reference}` : pending ? `payment: ${pending.method} pending ${pending.reference}` : 'payment: unpaid',
+    pay?.method === 'cash' ? `cash: amount ${pay.amount.toFixed(2)} tip ${pay.tip.toFixed(2)} held by ${data.techs.find((tech) => tech.id === job.techId)?.name ?? 'technician'}` : '',
     pay && pay.surcharge - (pay.surchargeRefunded ?? 0) > 0 ? `Credit card surcharge: $${(pay.surcharge - (pay.surchargeRefunded ?? 0)).toFixed(2)}` : '',
     job.paySignedAt && job.paySignName ? `signed: yes ${job.paySignName}` : 'signed: no',
     ...(data.changeOrders ?? []).filter((order) => order.jobId === job.id).map((order) => `change order CO${order.number}: ${order.status} new total ${order.newTotal.toFixed(2)}`),
@@ -48,6 +56,7 @@ export function tagsForJob(data: StoreData, job: Job) {
   const pendingZelle = data.payments.find((payment) => payment.jobId === job.id && payment.method === 'zelle' && payment.status === 'pending')
   if (paid?.method === 'zelle') tags.push('paid-zelle')
   else if (paid?.method === 'tap_to_pay') tags.push('paid-tap')
+  else if (paid?.method === 'cash') tags.push('paid-cash')
   else if (paid) tags.push('paid-card')
   if (pendingZelle) tags.push('zelle-pending')
   if (job.source === 'mister_brush') tags.push('mister brush')
@@ -93,6 +102,34 @@ async function customFieldWrites(data: StoreData, job: Job, contactId: string, t
   log.push({ step: 'custom-fields', ok: saved.ok, detail: `${customFields.length} fields ${saved.status}` })
 }
 
+export async function syncAppointmentAssignment(data: StoreData, job: Job, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = globalThis.fetch) {
+  if (!highlevelSendOn(env) || sampleDataOn(env)) return { synced: false as const, detail: 'Calendar stayed in the app. Nothing was written to HighLevel.' }
+  const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  const appointmentId = appointmentIdFor(data, job)
+  if (!token || !appointmentId) return { synced: false as const, detail: 'No HighLevel appointment is linked to this job.' }
+  const current = await fetchImpl(`${API}/calendars/events/appointments/${encodeURIComponent(appointmentId)}`, { headers: headers(token) })
+  const body = await current.json().catch(() => ({})) as { calendarId?: string; appointment?: { calendarId?: string }; event?: { calendarId?: string } }
+  const calendarId = String(body.calendarId || body.appointment?.calendarId || body.event?.calendarId || '')
+  if (!current.ok) throw new Error('The HighLevel appointment could not be read.')
+  if (!calendarId || calendarId === BLOCKED_CALENDAR_ID || !IMPORT_CALENDARS.some((entry) => entry.id === calendarId)) {
+    throw new Error('That appointment is not on an allowed calendar.')
+  }
+  const assignedUserId = highLevelUserIdForTech(job.techId, env)
+  const updated = await fetchImpl(`${API}/calendars/events/appointments/${encodeURIComponent(appointmentId)}`, {
+    method: 'PUT',
+    headers: headers(token),
+    body: JSON.stringify({
+      calendarId,
+      assignedUserId: assignedUserId || undefined,
+      startTime: appointmentStamp(job.date, job.start),
+      endTime: appointmentStamp(job.date, job.end),
+      toNotify: false,
+    }),
+  })
+  if (!updated.ok) throw new Error('HighLevel did not accept the technician assignment.')
+  return { synced: true as const, detail: assignedUserId ? 'Appointment assignment updated in HighLevel.' : 'Appointment updated. This technician has no HighLevel user id.' }
+}
+
 export async function writeJobToHighLevel(data: StoreData, job: Job, env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, log: WriteLog[] = []) {
   if (!highlevelSendOn(env)) return log
   const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
@@ -100,16 +137,26 @@ export async function writeJobToHighLevel(data: StoreData, job: Job, env: NodeJS
   const appointmentId = appointmentIdFor(data, job)
   if (!token || !contactId) return log
   if (appointmentId) {
-    const updated = await fetchImpl(`${API}/calendars/events/appointments/${encodeURIComponent(appointmentId)}`, {
-      method: 'PUT',
-      headers: headers(token),
-      body: JSON.stringify({
-        appointmentStatus: appointmentStatus(job.status),
-        description: snapshotNote(data, job),
-        toNotify: false,
-      }),
-    })
-    log.push({ step: 'appointment', ok: updated.ok, detail: `${appointmentId} ${updated.status}` })
+    const current = await fetchImpl(`${API}/calendars/events/appointments/${encodeURIComponent(appointmentId)}`, { headers: headers(token) })
+    const remote = await current.json().catch(() => ({})) as { calendarId?: string; appointment?: { calendarId?: string }; event?: { calendarId?: string } }
+    const calendarId = String(remote.calendarId || remote.appointment?.calendarId || remote.event?.calendarId || '')
+    if (!current.ok || !calendarId || calendarId === BLOCKED_CALENDAR_ID || !IMPORT_CALENDARS.some((entry) => entry.id === calendarId)) {
+      log.push({ step: 'appointment', ok: false, detail: `${appointmentId} skipped` })
+    } else {
+      const assignedUserId = highLevelUserIdForTech(job.techId, env)
+      const updated = await fetchImpl(`${API}/calendars/events/appointments/${encodeURIComponent(appointmentId)}`, {
+        method: 'PUT',
+        headers: headers(token),
+        body: JSON.stringify({
+          calendarId,
+          appointmentStatus: appointmentStatus(job.status),
+          description: snapshotNote(data, job),
+          assignedUserId: assignedUserId || undefined,
+          toNotify: false,
+        }),
+      })
+      log.push({ step: 'appointment', ok: updated.ok, detail: `${appointmentId} ${updated.status}` })
+    }
   }
   const tagged = await fetchImpl(`${API}/contacts/${encodeURIComponent(contactId)}/tags`, {
     method: 'POST',
@@ -225,7 +272,7 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
       const tip = Number(/tip:\s*([0-9.]+)/.exec(note)?.[1] ?? '')
       const payment = /payment:\s*(\S+)\s+(\S+)\s+(\S+)/.exec(note)
       if (payment && payment[2] === 'succeeded' && !data.payments.some((row) => row.reference === payment[3])) {
-        const method = payment[1] === 'zelle' || payment[1] === 'tap_to_pay' || payment[1] === 'card' ? payment[1] : 'card'
+        const method = payment[1] === 'zelle' || payment[1] === 'tap_to_pay' || payment[1] === 'card' || payment[1] === 'cash' ? payment[1] : 'card'
         const row: Payment = {
           id: `pay_crm_${job.id}`.slice(0, 40),
           jobId: job.id,
@@ -252,11 +299,11 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
       job.paySignName = job.paySignName || 'Signed in CRM'
       if (!job.paySignDataUrl) job.paySignDataUrl = 'data:image/png;base64,crm'
     }
-    if ((lower.includes('paid-card') || lower.includes('paid-zelle') || lower.includes('paid-tap')) && !data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')) {
+    if ((lower.includes('paid-card') || lower.includes('paid-zelle') || lower.includes('paid-tap') || lower.includes('paid-cash')) && !data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')) {
       data.payments.push({
         id: `pay_tag_${job.id}`.slice(0, 40),
         jobId: job.id,
-        method: lower.includes('paid-zelle') ? 'zelle' : lower.includes('paid-tap') ? 'tap_to_pay' : 'card',
+        method: lower.includes('paid-cash') ? 'cash' : lower.includes('paid-zelle') ? 'zelle' : lower.includes('paid-tap') ? 'tap_to_pay' : 'card',
         status: 'succeeded',
         amount: jobMoney(data, job).price,
         tip: 0,

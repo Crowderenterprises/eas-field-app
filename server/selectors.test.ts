@@ -12,6 +12,10 @@ import { createApp } from './app.ts'
 import { highlevel } from './adapters.ts'
 import { createSeed } from './seed.ts'
 
+function seedRate(data: ReturnType<typeof createSeed>, techId: string) {
+  return data.techs.find((tech) => tech.id === techId)?.commissionRate
+}
+
 test('sample money matches the commission rules', () => {
   const data = createSeed('2026-12-16')
   const marcus = techStatement(data, 'tech_marcus')
@@ -20,10 +24,13 @@ test('sample money matches the commission rules', () => {
   assert.ok(marcus && alicia && devin)
   assert.equal(marcus.earned, 210.75)
   assert.equal(marcus.balance, 130.75)
-  assert.equal(alicia.earned, 61.32)
-  assert.equal(alicia.balance, 21.32)
-  assert.equal(devin.balance, 16.13)
+  assert.equal(alicia.earned, 65.7)
+  assert.equal(alicia.balance, 25.7)
+  assert.equal(devin.balance, 19.35)
   assert.equal(marcus.tips, 35)
+  assert.equal(seedRate(data, 'tech_marcus'), 0.3)
+  assert.equal(seedRate(data, 'tech_alicia'), 0.3)
+  assert.equal(seedRate(data, 'tech_devin'), 0.3)
 })
 
 test('the sample week stays centered on today', () => {

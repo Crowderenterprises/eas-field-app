@@ -2,6 +2,8 @@ import { HttpError } from './store.ts'
 import {
   geocodeQuery,
   osrmPath,
+  osrmTablePath,
+  osrmTripPath,
   parseCoordList,
   parseOsrm,
   routeCacheKey,
@@ -10,6 +12,7 @@ import {
   type RoutePlan,
   type RouteStop,
 } from '../shared/routeMap.ts'
+import type { DriveMatrix } from '../shared/routeOptimize.ts'
 
 const USER_AGENT = 'ExpressAirFieldApp/1.0 (https://expressairsolutions.com; technician route map)'
 const OSRM_BASE = 'https://router.project-osrm.org'
@@ -19,6 +22,8 @@ type FetchLike = typeof fetch
 
 let fetchImpl: FetchLike = globalThis.fetch.bind(globalThis)
 const routeCache = new Map<string, RoutePlan>()
+const tableCache = new Map<string, DriveMatrix>()
+const tripCache = new Map<string, number[]>()
 const geocodeCache = new Map<string, LatLng | null>()
 let geocodeChain: Promise<void> = Promise.resolve()
 let lastGeocodeAt = 0
@@ -29,6 +34,8 @@ export function setRouteFetch(next: FetchLike) {
 
 export function resetRouteLookup() {
   routeCache.clear()
+  tableCache.clear()
+  tripCache.clear()
   geocodeCache.clear()
   lastGeocodeAt = 0
   geocodeChain = Promise.resolve()
@@ -44,12 +51,13 @@ function stopsFromPoints(points: LatLng[]): RouteStop[] {
   }))
 }
 
-async function readJson(url: string): Promise<unknown> {
+async function readJson(url: string, timeoutMs = 8000): Promise<unknown> {
   const response = await fetchImpl(url, {
     headers: {
       accept: 'application/json',
       'user-agent': USER_AGENT,
     },
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response.ok) throw new HttpError(502, 'The route service did not answer.')
   return response.json()
@@ -66,6 +74,54 @@ export async function lookupRoute(rawCoords: string): Promise<RoutePlan> {
   if (!plan) throw new HttpError(502, 'The route service did not return a driving line.')
   routeCache.set(key, plan)
   return plan
+}
+
+function asMatrix(value: unknown, size: number): number[][] | null {
+  if (!Array.isArray(value) || value.length !== size) return null
+  const rows: number[][] = []
+  for (const row of value) {
+    if (!Array.isArray(row) || row.length !== size) return null
+    const next = row.map((cell) => (typeof cell === 'number' && Number.isFinite(cell) ? cell : Number.NaN))
+    if (next.some((cell) => !Number.isFinite(cell))) return null
+    rows.push(next)
+  }
+  return rows
+}
+
+export async function lookupTable(points: LatLng[]): Promise<DriveMatrix | null> {
+  if (points.length < 2) return null
+  const key = routeCacheKey(points)
+  const cached = tableCache.get(key)
+  if (cached) return cached
+  try {
+    const body = await readJson(`${OSRM_BASE}${osrmTablePath(points)}`, 3000) as { code?: string; durations?: unknown; distances?: unknown }
+    if (body.code !== 'Ok') return null
+    const durationSec = asMatrix(body.durations, points.length)
+    const distanceM = asMatrix(body.distances, points.length)
+    if (!durationSec || !distanceM) return null
+    const matrix = { durationSec, distanceM }
+    tableCache.set(key, matrix)
+    return matrix
+  } catch {
+    return null
+  }
+}
+
+export async function lookupTrip(points: LatLng[], homeRoundTrip: boolean): Promise<number[] | null> {
+  if (points.length < 2) return null
+  const key = `${homeRoundTrip ? 'home' : 'open'}:${routeCacheKey(points)}`
+  const cached = tripCache.get(key)
+  if (cached) return cached
+  try {
+    const body = await readJson(`${OSRM_BASE}${osrmTripPath(points, homeRoundTrip)}`, 3000) as { code?: string; waypoints?: { waypoint_index?: unknown }[] }
+    if (body.code !== 'Ok' || !Array.isArray(body.waypoints) || body.waypoints.length !== points.length) return null
+    const order = body.waypoints.map((waypoint) => Number(waypoint.waypoint_index))
+    if (order.some((index) => !Number.isInteger(index) || index < 0 || index >= points.length)) return null
+    tripCache.set(key, order)
+    return order
+  } catch {
+    return null
+  }
 }
 
 function wait(ms: number) {

@@ -35,7 +35,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''))
     const token = hash.get('token')
     const role = hash.get('role')
-    if (token && (role === 'owner' || role === 'office' || role === 'technician')) {
+    if (token && (role === 'owner' || role === 'office' || role === 'dispatcher' || role === 'technician')) {
       const next = { role, techId: hash.get('techId') ?? '', name: hash.get('name') ?? '', token } as Session
       localStorage.setItem(KEY, JSON.stringify(next))
       setSessionState(next)

@@ -1,6 +1,17 @@
 import { addDays, eachDate, moneyMul, nyDateISO, round2, weekdayShort, weekRange } from './format.ts'
 import { materialsTotal, payModeLabel } from './payRules.ts'
-import type { Job, JobMoney, PayMethod, PayMode, StoreData } from './types.ts'
+import type { Job, JobMoney, Payment, PayMethod, PayMode, StoreData } from './types.ts'
+
+/** Service dollars refunded on a payment. Tips and the card surcharge stay out of commission. */
+export function serviceRefund(payment: Payment): number {
+  const refunded = payment.refundedAmount ?? 0
+  const surchargeBack = payment.surchargeRefunded ?? 0
+  return round2(Math.min(payment.amount, Math.max(0, refunded - surchargeBack)))
+}
+
+export function netService(payment: Payment): number {
+  return round2(Math.max(0, payment.amount - serviceRefund(payment)))
+}
 
 export function jobPrice(job: Job): number {
   return round2(job.lines.reduce((sum, line) => sum + line.price, 0))
@@ -48,16 +59,36 @@ export type StatementLine = {
   calculation: string
 }
 
+function tipShareFor(tech: NonNullable<ReturnType<typeof techRecord>>, job: Job | undefined, tip: number): number {
+  const terms = job?.payTerms
+  const enabled = terms ? terms.tipsEnabled : tech.tipsEnabled !== false
+  if (!enabled) return 0
+  const split = terms?.tipSplit ?? tech.tipSplit ?? 'tech'
+  const share = split === 'house' ? 0 : split === 'split' ? (terms?.tipTechShare ?? tech.tipTechShare ?? 0.5) : 1
+  return tip * share
+}
+
+function techRecord(data: StoreData, techId: string) {
+  return data.techs.find((entry) => entry.id === techId) ?? null
+}
+
 export function techStatement(data: StoreData, techId: string) {
-  const tech = data.techs.find((t) => t.id === techId)
+  const tech = techRecord(data, techId)
   if (!tech) return null
   const lines: StatementLine[] = []
   const flatPaid = new Set<string>()
+  const expressJobs = new Map<string, Payment[]>()
   for (const payment of data.payments) {
     if (payment.status !== 'succeeded') continue
     const job = data.jobs.find((j) => j.id === payment.jobId)
     if (!job || job.techId !== techId) continue
-    const partner = job.source === 'mister_brush' ? moneyMul(payment.amount, data.settings.misterBrushSplit) : 0
+    if (job.source !== 'mister_brush') {
+      const group = expressJobs.get(job.id) ?? []
+      group.push(payment)
+      expressJobs.set(job.id, group)
+      continue
+    }
+    const partner = moneyMul(payment.amount, data.settings.misterBrushSplit)
     const terms = job.payTerms
     const rate = terms?.commissionRate ?? tech.commissionRate
     const payMode = terms?.mode ?? tech.payMode ?? 'percent'
@@ -82,7 +113,7 @@ export function techStatement(data: StoreData, techId: string) {
         calculation = `${payModeLabel('flat')}. Flat pay ${commission.toFixed(2)} for this job.`
       }
     }
-    if (partner) calculation += ` Mister Brush share ${partner.toFixed(2)} came off first.`
+    calculation += ` Mister Brush share ${partner.toFixed(2)} came off first.`
     lines.push({
       paymentId: payment.id,
       jobId: job.id,
@@ -102,20 +133,76 @@ export function techStatement(data: StoreData, techId: string) {
       calculation,
     })
   }
+  for (const [jobId, payments] of expressJobs) {
+    const job = data.jobs.find((entry) => entry.id === jobId)
+    if (!job) continue
+    const last = payments[payments.length - 1]
+    const terms = job.payTerms
+    const rate = terms?.commissionRate ?? tech.commissionRate
+    const payMode = terms?.mode ?? tech.payMode ?? 'percent'
+    const jobTotal = jobPrice(job)
+    const materials = payMode === 'percent_after_materials' ? round2(materialsTotal(job, data.catalog)) : 0
+    const collected = round2(payments.reduce((sum, payment) => sum + netService(payment), 0))
+    const refunded = round2(payments.reduce((sum, payment) => sum + serviceRefund(payment), 0))
+    const materialsShare = jobTotal > 0 ? round2(materials * (collected / jobTotal)) : 0
+    const commissionBase = round2(Math.max(0, collected - materialsShare))
+    let commission = moneyMul(commissionBase, rate)
+    let calculation = `${payModeLabel(payMode)}. Commission base is the job service amount collected after discounts, ${commissionBase.toFixed(2)}, excluding tips, card surcharge, and sales tax. Rate ${Math.round(rate * 100)}%. Rounded to the cent once for this job.`
+    if (payMode === 'percent_after_materials') {
+      calculation = `${payModeLabel(payMode)}. Job total ${jobTotal.toFixed(2)}, parts and materials ${materials.toFixed(2)}, collected services ${collected.toFixed(2)}, commission base ${commissionBase.toFixed(2)} at ${Math.round(rate * 100)}%. Rounded to the cent once for this job.`
+    }
+    if (refunded > 0) calculation += ` Refunded services ${refunded.toFixed(2)} came off the commission base.`
+    if (payMode === 'flat') {
+      const flats = terms?.flatByItem ?? tech.flatByItem ?? {}
+      commission = round2(job.lines.reduce((sum, line) => sum + (line.catalogId ? (flats[line.catalogId] ?? 0) : 0), 0))
+      calculation = `${payModeLabel('flat')}. Flat pay ${commission.toFixed(2)} for this job.`
+    }
+    lines.push({
+      paymentId: last.id,
+      jobId: job.id,
+      date: job.date,
+      customerId: job.customerId,
+      source: job.source,
+      amount: collected,
+      tip: round2(payments.reduce((sum, payment) => sum + payment.tip, 0)),
+      partner: 0,
+      commission,
+      method: last.method,
+      jobTotal,
+      materials,
+      commissionBase: payMode === 'flat' ? commission : commissionBase,
+      payMode,
+      rate,
+      calculation,
+    })
+  }
   lines.sort((a, b) => b.date.localeCompare(a.date) || b.paymentId.localeCompare(a.paymentId))
   const earned = round2(lines.reduce((sum, line) => sum + line.commission, 0))
   const tips = round2(lines.reduce((sum, line) => sum + line.tip, 0))
   const tipPay = round2(lines.reduce((sum, line) => {
     const job = data.jobs.find((entry) => entry.id === line.jobId)
-    const terms = job?.payTerms
-    const enabled = terms ? terms.tipsEnabled : tech.tipsEnabled !== false
-    if (!enabled) return sum
-    const split = terms?.tipSplit ?? tech.tipSplit ?? 'tech'
-    const share = split === 'house' ? 0 : split === 'split' ? (terms?.tipTechShare ?? tech.tipTechShare ?? 0.5) : 1
-    return sum + line.tip * share
+    return sum + tipShareFor(tech, job, line.tip)
   }, 0))
   const paidOut = round2(data.payouts.filter((p) => p.techId === techId).reduce((sum, p) => sum + p.amount, 0))
-  return { tech, lines, earned, tips, tipPay, paidOut, balance: round2(earned - paidOut) }
+  const ledger = cashLedger(data, techId, earned)
+  return { tech, lines, earned, tips, tipPay, paidOut, balance: round2(earned - paidOut), ...ledger }
+}
+
+export function cashLedger(data: StoreData, techId: string, earned: number) {
+  const tech = techRecord(data, techId)
+  const jobIds = new Set(data.jobs.filter((job) => job.techId === techId).map((job) => job.id))
+  const payments = data.payments.filter((payment) => payment.status === 'succeeded' && jobIds.has(payment.jobId))
+  const cashPayments = payments.filter((payment) => payment.method === 'cash')
+  const cashCollected = round2(cashPayments.reduce((sum, payment) => sum + netService(payment), 0))
+  const cashTips = round2(cashPayments.reduce((sum, payment) => sum + payment.tip, 0))
+  const cardTips = round2(payments.filter((payment) => payment.method !== 'cash').reduce((sum, payment) => {
+    const job = data.jobs.find((entry) => entry.id === payment.jobId)
+    return sum + (tech ? tipShareFor(tech, job, payment.tip) : payment.tip)
+  }, 0))
+  const handedIn = round2((data.cashHandoffs ?? []).filter((row) => row.techId === techId).reduce((sum, row) => sum + row.amount, 0))
+  const cashHeld = round2(Math.max(0, cashCollected - handedIn))
+  const net = round2(earned + cardTips - cashHeld)
+  return { cashCollected, cashTips, cardTips, handedIn, cashHeld, net }
 }
 
 export function settlementReport(data: StoreData, start: string, end: string) {

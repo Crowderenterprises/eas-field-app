@@ -41,6 +41,8 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
     assert.ok(hubBlock.indexOf('data-testid="tap-pay-hub"') < hubBlock.indexOf('data-testid="send-pay-link-hub"'))
     assert.ok(hubBlock.indexOf('data-testid="send-pay-link-hub"') < hubBlock.indexOf('data-testid="take-payment-zelle"'))
     assert.ok(hubBlock.indexOf('data-testid="take-payment-zelle"') < hubBlock.indexOf('data-testid="send-zelle"'))
+    assert.ok(hubBlock.indexOf('data-testid="send-zelle"') < hubBlock.indexOf('data-testid="take-payment-cash"'))
+    assert.ok(jobBlock.indexOf('data-testid="zelle-pending-link"') < jobBlock.indexOf('data-testid="job-cash"'))
     assert.match(hub, /Send Zelle/)
     const techZelle = hub.slice(hub.indexOf('data-testid="take-payment-zelle"'), hub.indexOf('data-testid="send-zelle"'))
     assert.match(techZelle, /audience="tech"/)
@@ -63,6 +65,7 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
     assert.ok(jobBlock.indexOf('data-testid="send-pay-link"') < jobBlock.indexOf('data-testid="show-zelle-qr"'))
     const payPage = hub.slice(hub.indexOf('export function PayPage'))
     assert.ok(payPage.indexOf('Pay with Apple Pay / Google Pay') < payPage.indexOf('data-testid="choose-card"'))
+    assert.equal(/cash/i.test(payPage), false)
   })
 
   test('a pay link is emailed when the customer has no phone', async () => {

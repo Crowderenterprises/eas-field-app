@@ -64,6 +64,8 @@ export type DocumentPdfInput = {
   signatureName: string
   signaturePng: Buffer | null
   signedAt: string | null
+  estimateNumber?: string
+  changeOrderSignatures?: { number: number; name: string; png: Buffer | null; signedAt: string | null }[]
   photos: { bytes: Buffer; contentType: string; caption: string }[]
   photosHeading?: string
 }
@@ -251,6 +253,18 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
   top += agreeLines.length * 12 + 10
   page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
   top += 22
+  if (top > PAGE_H - BOTTOM - 160) {
+    page = addPage()
+    top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+  }
+
+  if (input.kind === 'invoice' && input.signatureName) {
+    const approved = `Approved and signed by ${input.signatureName}${input.signedAt ? ` on ${signedWhen(input.signedAt)}` : ''}`
+    wrap(approved, bold, 10, RIGHT - LEFT).forEach((lineText, lineIndex) => {
+      page.drawText(lineText, { x: LEFT, y: baseline(top + lineIndex * 13, 10), size: 10, font: bold, color: navy })
+    })
+    top += 28
+  }
 
   const colW = (RIGHT - LEFT) / 3
   drawSignatureColumn(page, LEFT, top, colW - 10, input.signatureName || input.customerName, 'Customer name (printed)', font, bold)
@@ -259,10 +273,25 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
     page.drawImage(signature, { x: LEFT + colW, y: PAGE_H - top - 36, width: sigW, height: 36 })
   }
   page.drawLine({ start: { x: LEFT + colW, y: PAGE_H - top - 40 }, end: { x: LEFT + colW * 2 - 12, y: PAGE_H - top - 40 }, thickness: 0.6, color: navy })
-  wrap('Customer signature (I accept this Estimate and the terms)', font, 7.5, colW - 12).forEach((lineText, lineIndex) => {
+  const signatureCaption = input.kind === 'invoice'
+    ? `Customer signature (from approved estimate ${input.estimateNumber || input.number}). Signing the estimate also signs this invoice.`
+    : 'Customer signature (I accept this Estimate and the terms)'
+  wrap(signatureCaption, font, 7.5, colW - 12).forEach((lineText, lineIndex) => {
     page.drawText(lineText, { x: LEFT + colW, y: baseline(top + 44 + lineIndex * 9, 7.5), size: 7.5, font, color: muted })
   })
   drawSignatureColumn(page, LEFT + colW * 2, top, colW - 8, input.signedAt ? signedWhen(input.signedAt) : '', 'Date', font, bold)
+  top += 78
+  for (const order of input.changeOrderSignatures ?? []) {
+    const orderImage = order.png ? await doc.embedPng(order.png).catch(() => null) : null
+    const line = `Change order CO${order.number} signed by ${order.name}${order.signedAt ? ` on ${signedWhen(order.signedAt)}` : ''}`
+    page.drawText(win(line), { x: LEFT, y: baseline(top, 9), size: 9, font: bold, color: navy })
+    top += 14
+    if (orderImage) {
+      const sigW = Math.min(140, (orderImage.width / orderImage.height) * 28)
+      page.drawImage(orderImage, { x: LEFT, y: PAGE_H - top - 28, width: sigW, height: 28 })
+      top += 34
+    }
+  }
 
   page = addPage()
   top = drawMiniHeader(page, 'PHOTOS', input.number, logo, font, bold)

@@ -66,10 +66,14 @@ describe('tap test page', { concurrency: false }, () => {
       GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
       GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
       SAMPLE_DATA: process.env.SAMPLE_DATA,
+      SESSION_SECRET: process.env.SESSION_SECRET,
+      OWNER_GOOGLE_EMAILS: process.env.OWNER_GOOGLE_EMAILS,
     }
     process.env.AUTH_MODE = 'google'
     process.env.GOOGLE_CLIENT_ID = 'google-client-not-real'
     process.env.GOOGLE_CLIENT_SECRET = 'google-secret-not-real'
+    process.env.SESSION_SECRET = 'session-secret-test'
+    process.env.OWNER_GOOGLE_EMAILS = 'owner.sample@example.com'
     process.env.SAMPLE_DATA = 'off'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-tap-auth-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))

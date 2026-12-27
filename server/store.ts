@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path'
 import { effectiveSurchargePercent, payOverTimeAvailable, proportionalSurchargeRefund, surchargeAppliesToMethod, surchargeForFunding, surchargePlanFromEnv, type CardFunding, type SurchargeChannel } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
-import { nyDateISO, round2 } from '../shared/format.ts'
+import { formatAddress, nyDateISO, round2 } from '../shared/format.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
 import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
@@ -12,11 +12,16 @@ import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLau
 import { payLinkSms } from '../shared/payLinkMessage.ts'
 import { reviewRequestPlan } from '../shared/reviewMessage.ts'
 import { zelleQrUrl, zelleReceivedMessage, zelleSendMessage } from '../shared/zelleMessage.ts'
+import { cashReceivedMessage } from '../shared/cashMessage.ts'
+import { reviewIsBlocked } from '../shared/reviewMessage.ts'
 import { onMyWayAlreadyHandled, onMyWaySms, smsSendAllowed } from '../shared/showUp.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
 import { terminalIosUrl } from '../shared/stripeApps.ts'
 import { shiftStore } from '../shared/shift.ts'
+import { stripHome, techHome } from '../shared/homePrivacy.ts'
+import { estimateDrive, estimateMatrix, formatDriveHint, nearestNeighborOrder, orderFromTrip, timesConflict, type DriveMatrix, type OptimizeStop } from '../shared/routeOptimize.ts'
+import { validCoords, type LatLng } from '../shared/routeMap.ts'
 import type {
   CatalogItem,
   ChangeOrder,
@@ -40,7 +45,7 @@ import type {
   StoreData,
   Tech,
 } from '../shared/types.ts'
-import { AccessError, authPlan, currentViewer, officeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, dispatchOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
 import { crmDryRun } from './crmDryRun.ts'
@@ -66,15 +71,17 @@ import {
   type PayKind,
 } from './stripeCheckout.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
-import { createLiveStore, createSeed, refreshSampleEstimateContent, storeLooksLikeSample } from './seed.ts'
+import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
+import { lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
 import { applyImportedAppointments, fetchUpcomingAppointments, highlevelImportOn } from './highlevelImport.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
-import { loadCrmState, syncPilotCrm } from './pilotCrm.ts'
+import { loadCrmState, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
-import { readRemoteEstimate } from './estimatesApi.ts'
+import { readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
-import { finishGoogleLogin, googleAllowedEmails, googleStartUrl } from './googleAuth.ts'
+import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './googleAuth.ts'
+import { ALLOWED_USERS_VALUE_NAME, NOT_SET_UP, allowedUsersJson, applyAllowedUsers, highLevelUsersReady, ownerGoogleEmails, parseAllowedUsers, readHighLevelAllowedUsers, writeHighLevelAllowedUsers } from './allowedUsers.ts'
 import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
 import { loadHighLevelConfig } from './highlevelConfig.ts'
 import { parsePriceCsv } from './priceBook.ts'
@@ -158,6 +165,78 @@ function channelsLabel(channels: Array<'sms' | 'email'>): string {
   return ''
 }
 
+async function notifyCashReceived(data: StoreData, job: Job, amount: number) {
+  if (isDnd(job)) {
+    data.activity.push({
+      id: uid('act'),
+      jobId: job.id,
+      text: 'Not sent (Mister Brush/DND)',
+      createdAt: new Date().toISOString(),
+    })
+    return
+  }
+  if (sampleDataOn() || !highlevelSendOn()) return
+  const customer = data.customers.find((entry) => entry.id === job.customerId)
+  if (!customer) return
+  const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+  const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  let phone = customer.phone?.trim() ?? ''
+  let email = customer.email?.trim() ?? ''
+  let tags: string[] = []
+  let dnd = false
+  if (contactId && token) {
+    const contactRes = await fetch(`https://services.leadconnectorhq.com/contacts/${encodeURIComponent(contactId)}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
+    })
+    const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
+    const contact = contactBody.contact ?? contactBody
+    if (typeof contact.phone === 'string') phone = contact.phone
+    if (typeof contact.email === 'string') email = contact.email
+    tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
+    dnd = contact.dnd === true
+  }
+  if (reviewIsBlocked({ misterBrush: isDnd(job), dnd, tags })) {
+    data.activity.push({
+      id: uid('act'),
+      jobId: job.id,
+      text: 'Not sent (Mister Brush/DND)',
+      createdAt: new Date().toISOString(),
+    })
+    return
+  }
+  const canText = phone.replace(/\D/g, '').length >= 10
+  const canEmail = email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+  if ((!canText && !canEmail) || !contactId || !token) return
+  const message = cashReceivedMessage({ customerName: customer.name, amount })
+  if (canText) {
+    await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+      body: JSON.stringify({
+        type: 'SMS',
+        contactId,
+        message,
+        fromNumber: '+14704704078',
+        toNumber: phone,
+      }),
+    })
+  }
+  if (canEmail) {
+    await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+      body: JSON.stringify({
+        type: 'Email',
+        contactId,
+        emailFrom: BRAND.email,
+        emailTo: email,
+        subject: 'We received your cash payment',
+        html: `<p>${message}</p>`,
+      }),
+    })
+  }
+}
+
 async function notifyZelleReceived(data: StoreData, job: Job, amount: number) {
   if (sampleDataOn() || !highlevelSendOn() || isDnd(job)) return
   const customer = data.customers.find((entry) => entry.id === job.customerId)
@@ -189,6 +268,31 @@ async function notifyZelleReceived(data: StoreData, job: Job, amount: number) {
       html: `<p>${message}</p>`,
     }),
   })
+}
+
+async function storeRemoteSignature(data: StoreData, job: Job, input: { signerName: string; signedAt: string | null; signerIp: string; signatureDataUrl: string }) {
+  job.paySignName = input.signerName || job.paySignName || 'Signed'
+  job.paySignedAt = input.signedAt || job.paySignedAt || new Date().toISOString()
+  if (input.signerIp) job.paySignIp = input.signerIp.slice(0, 80)
+  const image = input.signatureDataUrl.startsWith('data:image/') && input.signatureDataUrl.length <= 500_000 ? input.signatureDataUrl : ''
+  if (image) job.paySignDataUrl = image
+  else if (!job.paySignDataUrl) {
+    console.info(`Signature image was not available for job ${job.id}. Signed by ${job.paySignName} on ${job.paySignedAt}.`)
+    data.activity.push({
+      id: uid('act'),
+      jobId: job.id,
+      text: `Estimate signed by ${job.paySignName}. The signature image was not available, so the invoice will show the name and date.`,
+      createdAt: new Date().toISOString(),
+    })
+  }
+  stampSigned(job)
+  const estimate = data.estimates.find((entry) => entry.jobId === job.id)
+  if (estimate) {
+    estimate.status = 'signed'
+    estimate.signatureName = job.paySignName
+    estimate.signedAt = job.paySignedAt
+    if (image) estimate.signatureDataUrl = image
+  }
 }
 
 function stampSigned(job: Job) {
@@ -263,6 +367,7 @@ function methodLabel(method: PayMethod): string {
   if (method === 'apple_pay') return 'Apple Pay (test)'
   if (method === 'google_pay') return 'Google Pay (test)'
   if (method === 'zelle') return 'Zelle'
+  if (method === 'cash') return 'Cash'
   if (method === 'ach') return 'US bank account (test)'
   if (method === 'klarna') return 'Klarna (test)'
   if (method === 'affirm') return 'Affirm (test)'
@@ -396,6 +501,20 @@ function text(value: unknown, max: number): string {
   return String(value ?? '').trim().slice(0, max)
 }
 
+function minutesBetween(start: string, end: string) {
+  const [startHour, startMinute] = start.split(':').map(Number)
+  const [endHour, endMinute] = end.split(':').map(Number)
+  return Math.max(30, (endHour * 60 + endMinute) - (startHour * 60 + startMinute))
+}
+
+function addMinutes(start: string, minutes: number) {
+  const [hour, minute] = start.split(':').map(Number)
+  const total = hour * 60 + minute + minutes
+  const nextHour = Math.floor(total / 60) % 24
+  const nextMinute = total % 60
+  return `${String(nextHour).padStart(2, '0')}:${String(nextMinute).padStart(2, '0')}`
+}
+
 function checklistFrom(labels: string[]): ChecklistItem[] {
   return labels.map((label, index) => ({ id: `chk_${index}_${randomBytes(2).toString('hex')}`, label, done: false }))
 }
@@ -497,11 +616,33 @@ function ensureCollections(data: StoreData): boolean {
     data.surchargeRefunds = []
     changed = true
   }
+  if (!Array.isArray(data.cashHandoffs)) {
+    data.cashHandoffs = []
+    changed = true
+  }
+  if (sampleDataOn()) {
+    for (const tech of data.techs) {
+      if ((tech.id === 'tech_alicia' && tech.commissionRate === 0.28) || (tech.id === 'tech_devin' && tech.commissionRate === 0.25)) {
+        tech.commissionRate = 0.3
+        changed = true
+      }
+    }
+    for (const job of data.jobs) {
+      if (job.payTerms && ((job.techId === 'tech_alicia' && job.payTerms.commissionRate === 0.28) || (job.techId === 'tech_devin' && job.payTerms.commissionRate === 0.25))) {
+        job.payTerms.commissionRate = 0.3
+        changed = true
+      }
+    }
+  }
   for (const job of data.jobs) {
     if (typeof job.paySignName !== 'string') {
       job.paySignName = ''
       job.paySignDataUrl = ''
       job.paySignedAt = null
+      changed = true
+    }
+    if (typeof job.paySignIp !== 'string') {
+      job.paySignIp = ''
       changed = true
     }
     if (job.onMyWaySentAt === undefined) {
@@ -618,6 +759,17 @@ function ensureCollections(data: StoreData): boolean {
   if (!data.settings.reviewUrl || data.settings.reviewUrl.includes('example.com')) {
     data.settings.reviewUrl = REVIEW_URL
     changed = true
+  }
+  if (sampleDataOn()) {
+    for (const tech of data.techs) {
+      const home = SAMPLE_HOMES[tech.id]
+      if (!home) continue
+      if (tech.homeAddress && validCoords(Number(tech.homeLat), Number(tech.homeLng))) continue
+      tech.homeAddress = home.homeAddress
+      tech.homeLat = home.homeLat
+      tech.homeLng = home.homeLng
+      changed = true
+    }
   }
   return changed
 }
@@ -736,6 +888,8 @@ export class Store {
   private data: StoreData
   private queue: Promise<unknown> = Promise.resolve()
   private importing = false
+  private allowedUsersReady = false
+  private allowedUsersNote = ''
   private backend: 'file' | 'postgres' | 'memory'
   private db: Db | null
 
@@ -892,6 +1046,12 @@ export class Store {
             tipPay: statement.tipPay,
             paidOut: statement.paidOut,
             balance: statement.balance,
+            cashHeld: statement.cashHeld,
+            cashTips: statement.cashTips,
+            cardTips: statement.cardTips,
+            handedIn: statement.handedIn,
+            cashCollected: statement.cashCollected,
+            net: statement.net,
             lines: statement.lines.map((line) => ({
               ...line,
               techId,
@@ -902,11 +1062,19 @@ export class Store {
           }]
         })
         : undefined
+      const dispatcher = viewer?.role === 'dispatcher' || (!viewer && demoRole === 'dispatcher')
+      const scoped = clone(withoutSecrets(source))
+      if (!viewer || viewer.role === 'office') scoped.techs = scoped.techs.map(stripHome)
       return {
-        ...clone(withoutSecrets(source)),
+        ...scoped,
         today: nyDateISO(),
         now: new Date().toISOString(),
-        surchargePlan: surchargePlan(),
+        demoIdentities: sampleDataOn() && authPlan().mode === 'demo'
+          ? data.techs.filter((tech) => tech.active).map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))
+          : undefined,
+        surchargePlan: dispatcher
+          ? { enabled: false, wallets: false, disclosureApproved: false, disclosureVisible: false, onlinePercent: 0, onlineFixed: 0, tapPercent: 0, tapFixed: 0, tapAppPercent: 0, capPercent: 0 }
+          : surchargePlan(),
         sampleData: sampleDataOn(),
         tapApp: tapAppFromEnv() === 'stripe_terminal' && data.settings.tapToPayProvider !== 'stripe_terminal' && !process.env.TAP_APP
           ? data.settings.tapToPayProvider
@@ -928,6 +1096,92 @@ export class Store {
       this.data = data
       return { ok: true as const }
     })
+  }
+
+  async searchCustomers(query: string) {
+    dispatchOnly()
+    const raw = query.trim().slice(0, 80)
+    const needle = raw.toLowerCase()
+    const digits = raw.replace(/\D/g, '')
+    const snapshot = await this.read((data) => {
+      if (!needle) return { results: [] as { id: string; name: string; phone: string; email: string; address: string; lat: number; lng: number; jobs: { id: string; date: string; start: string; status: string; code: string; techId: string | null; techName: string; misterBrush: boolean }[] }[], techs: [] as Tech[] }
+      const results = []
+      for (const customer of data.customers) {
+        const jobs = data.jobs.filter((job) => job.customerId === customer.id)
+        const hay = [
+          customer.name,
+          customer.phone,
+          customer.email,
+          customer.line1,
+          customer.city,
+          customer.state,
+          customer.zip,
+          customer.neighborhood,
+          ...jobs.flatMap((job) => [job.id, tapReference(job.id), job.estimateRemoteNumber]),
+        ].join(' ').toLowerCase()
+        const phoneDigits = customer.phone.replace(/\D/g, '')
+        const matched = hay.includes(needle) || (digits.length >= 3 && phoneDigits.includes(digits))
+        if (!matched) continue
+        const openJobs = jobs
+          .filter((job) => job.status !== 'completed' || jobMoney(data, job).balance > 0)
+          .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
+          .map((job) => {
+            const tech = data.techs.find((entry) => entry.id === job.techId)
+            return {
+              id: job.id,
+              date: job.date,
+              start: job.start,
+              status: job.status,
+              code: tapReference(job.id),
+              techId: job.techId,
+              techName: tech?.name ?? 'Unassigned',
+              misterBrush: job.source === 'mister_brush',
+            }
+          })
+        results.push({
+          id: customer.id,
+          name: customer.name,
+          phone: customer.phone,
+          email: customer.email,
+          address: formatAddress(customer),
+          lat: customer.lat,
+          lng: customer.lng,
+          jobs: openJobs,
+        })
+        if (results.length >= 20) break
+      }
+      return { results, techs: data.techs.filter((tech) => tech.active) }
+    })
+    if (!needle) return { results: [] }
+    const results = []
+    for (const customer of snapshot.results) {
+      const jobs = []
+      for (const job of customer.jobs) {
+        jobs.push({
+          ...job,
+          techDrives: await driveHints(snapshot.techs ?? [], { lat: customer.lat, lng: customer.lng }),
+        })
+      }
+      results.push({
+        id: customer.id,
+        name: customer.name,
+        phone: customer.phone,
+        email: customer.email,
+        address: customer.address,
+        jobs,
+      })
+    }
+    return { results }
+  }
+
+  async assignHints(jobId: string) {
+    dispatchOnly()
+    const snapshot = await this.read((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      const customer = must(data.customers.find((entry) => entry.id === job.customerId), 'Customer not found.')
+      return { techs: data.techs.filter((tech) => tech.active), point: { lat: customer.lat, lng: customer.lng } }
+    })
+    return { techs: await driveHints(snapshot.techs, snapshot.point) }
   }
 
   async createCustomer(input: Partial<Customer>) {
@@ -1160,6 +1414,7 @@ export class Store {
       paySignName: existing?.paySignName ?? '',
       paySignDataUrl: existing?.paySignDataUrl ?? '',
       paySignedAt: existing?.paySignedAt ?? null,
+      paySignIp: existing?.paySignIp ?? '',
       signedTotal: existing?.signedTotal ?? null,
       originalLines: existing?.originalLines ?? [],
       recordedByName: existing?.recordedByName || actorStamp().recordedByName,
@@ -1174,6 +1429,7 @@ export class Store {
       estimateRemoteId: existing?.estimateRemoteId ?? '',
       estimateRemoteNumber: existing?.estimateRemoteNumber ?? '',
       estimateRemoteStatus: existing?.estimateRemoteStatus ?? '',
+      routeOrder: existing?.routeOrder,
     }
   }
 
@@ -1191,19 +1447,170 @@ export class Store {
   }
 
   async updateJob(id: string, input: Record<string, unknown>) {
-    officeOnly()
+    dispatchOnly()
+    const viewer = currentViewer()
+    const patch = viewer?.role === 'dispatcher'
+      ? { techId: input.techId, date: input.date, start: input.start, end: input.end }
+      : input
     return this.update(async (data) => {
       const index = data.jobs.findIndex((job) => job.id === id)
       if (index < 0) throw new HttpError(404, 'Job not found.')
       const before = data.jobs[index]
       const previousPrice = before.lines.reduce((sum, line) => sum + line.price, 0)
-      const job = this.jobFrom(data, input, before)
+      const job = this.jobFrom(data, patch, before)
       data.jobs[index] = job
       const nextPrice = job.lines.reduce((sum, line) => sum + line.price, 0)
       if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from $${previousPrice.toFixed(2)} to $${nextPrice.toFixed(2)}.`)
       await noteCalendar(data, job, 'update')
+      if (before.date !== job.date || before.start !== job.start || before.end !== job.end) {
+        const customer = data.customers.find((entry) => entry.id === job.customerId)
+        const actor = currentViewer()?.name || 'Office'
+        data.activity.push({
+          id: uid('act'),
+          jobId: job.id,
+          text: `${actor} moved ${customer?.name ?? 'the customer'} to ${job.date} ${job.start}.`,
+          createdAt: new Date().toISOString(),
+        })
+        try {
+          await syncAppointmentAssignment(data, job, process.env)
+        } catch (error) {
+          data.jobs[index] = before
+          throw new HttpError(502, error instanceof Error ? error.message : 'HighLevel did not accept the schedule change.')
+        }
+      }
+      if (before.techId !== job.techId) {
+        const tech = data.techs.find((entry) => entry.id === job.techId)
+        const customer = data.customers.find((entry) => entry.id === job.customerId)
+        const actor = currentViewer()?.name || 'Office'
+        const first = tech?.name.split(' ')[0] ?? 'Unassigned'
+        audit(data, 'assign', `${actor} moved ${customer?.name ?? job.id} to ${first}.`)
+        data.activity.push({
+          id: uid('act'),
+          jobId: job.id,
+          text: `${actor} moved ${customer?.name ?? 'the customer'} to ${first}.`,
+          createdAt: new Date().toISOString(),
+        })
+        try {
+          await syncAppointmentAssignment(data, job, process.env)
+        } catch (error) {
+          data.jobs[index] = before
+          throw new HttpError(502, error instanceof Error ? error.message : 'HighLevel did not accept the technician assignment.')
+        }
+      }
       return clone(job)
     })
+  }
+
+  async reorderRoute(input: { techId?: string; date?: string; jobIds?: unknown }) {
+    dispatchOnly()
+    const techId = text(input.techId, 40)
+    const date = text(input.date, 10)
+    const jobIds = Array.isArray(input.jobIds) ? input.jobIds.map((id) => String(id)) : []
+    if (!techId || !/^\d{4}-\d{2}-\d{2}$/.test(date) || jobIds.length === 0) throw new HttpError(400, 'Pick a technician, a date, and the stop order.')
+    return this.update(async (data) => {
+      must(data.techs.find((tech) => tech.id === techId), 'Pick a technician.')
+      const stops = data.jobs.filter((job) => job.techId === techId && job.date === date)
+      if (jobIds.length !== stops.length || jobIds.some((id) => !stops.some((job) => job.id === id))) {
+        throw new HttpError(400, 'The stop order has to include every job for that technician on that day.')
+      }
+      const ordered = jobIds.map((id) => must(stops.find((job) => job.id === id), 'Job not found.'))
+      const starts = ordered.map((job) => job.start).sort()
+      ordered.forEach((job, index) => {
+        const duration = minutesBetween(job.start, job.end)
+        job.start = starts[index] ?? job.start
+        job.end = addMinutes(job.start, duration)
+        job.routeOrder = index + 1
+        job.updatedAt = new Date().toISOString()
+      })
+      const tech = data.techs.find((entry) => entry.id === techId)
+      const actor = currentViewer()?.name || 'Office'
+      data.activity.push({
+        id: uid('act'),
+        jobId: ordered[0]?.id ?? null,
+        text: `${actor} reordered ${tech?.name ?? 'the technician'}'s route.`,
+        createdAt: new Date().toISOString(),
+      })
+      for (const job of ordered) {
+        try {
+          await syncAppointmentAssignment(data, job, process.env)
+        } catch (error) {
+          throw new HttpError(502, error instanceof Error ? error.message : 'HighLevel did not accept the route order.')
+        }
+      }
+      return { ok: true as const, jobIds }
+    })
+  }
+
+  async saveTechHome(id: string, input: { homeAddress?: unknown }) {
+    ownerOnly()
+    const homeAddress = text(input.homeAddress, 160)
+    if (!homeAddress) {
+      return this.update((data) => {
+        const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
+        tech.homeAddress = ''
+        tech.homeLat = null
+        tech.homeLng = null
+        return clone(tech)
+      })
+    }
+    const point = await lookupGeocode(homeAddress)
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
+      tech.homeAddress = homeAddress
+      tech.homeLat = point.lat
+      tech.homeLng = point.lng
+      audit(data, 'tech_home', `Home base saved for ${tech.name}.`)
+      return clone(tech)
+    })
+  }
+
+  async suggestRoute(techIdRaw: string, dateRaw: string) {
+    optimizeOnly()
+    const techId = text(techIdRaw, 40)
+    const date = text(dateRaw, 10)
+    if (!techId || !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, 'Pick a technician and a date.')
+    const snapshot = await this.read((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const jobs = data.jobs
+        .filter((job) => job.techId === techId && job.date === date)
+        .sort((a, b) => (a.routeOrder ?? 99) - (b.routeOrder ?? 99) || a.start.localeCompare(b.start))
+      const stops: OptimizeStop[] = []
+      for (const job of jobs) {
+        const customer = data.customers.find((entry) => entry.id === job.customerId)
+        if (!customer || !validCoords(customer.lat, customer.lng)) continue
+        stops.push({ id: job.id, lat: customer.lat, lng: customer.lng, start: job.start, end: job.end })
+      }
+      return {
+        techName: tech.name,
+        home: techHome(tech),
+        stops,
+        currentIds: jobs.map((job) => job.id),
+        newDay: jobs.some((job) => job.routeOrder == null),
+      }
+    })
+    const suggestion = await buildSuggestion(snapshot.home, snapshot.stops)
+    const conflict = timesConflict(snapshot.stops, suggestion.jobIds, suggestion.matrix, snapshot.home)
+    return {
+      techId,
+      date,
+      techName: snapshot.techName,
+      jobIds: suggestion.jobIds,
+      currentIds: snapshot.currentIds,
+      source: suggestion.source,
+      timesConflict: conflict,
+      newDay: snapshot.newDay,
+      endsNearHome: suggestion.endsNearHome,
+      note: conflict
+        ? 'Booked times stay as they are. This order is a suggestion only.'
+        : 'Accepting this order keeps the booked time windows.',
+    }
+  }
+
+  async acceptOptimizedRoute(input: { techId?: string; date?: string }) {
+    optimizeOnly()
+    const suggestion = await this.suggestRoute(String(input.techId ?? ''), String(input.date ?? ''))
+    if (suggestion.timesConflict) throw new HttpError(400, 'Booked times stay as they are. The suggestion is shown only.')
+    return this.reorderRoute({ techId: suggestion.techId, date: suggestion.date, jobIds: suggestion.jobIds })
   }
 
   async deleteJob(id: string) {
@@ -1422,6 +1829,77 @@ export class Store {
         })
       }
       return { payment: clone(payment), money: jobMoney(data, job) }
+    })
+  }
+
+  async recordCash(id: string, input: { amount?: number; tip?: number }) {
+    const tip = tipOf(input.tip)
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
+      requireSigned(job, data)
+      if (!job.techId) throw new HttpError(400, 'Assign a technician before recording cash.')
+      const amount = input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount)
+      assertBalance(data, job, amount)
+      const tech = data.techs.find((entry) => entry.id === job.techId)
+      const techName = tech?.name.split(' ')[0] || 'the technician'
+      const payment = {
+        id: uid('pay'),
+        jobId: id,
+        method: 'cash' as const,
+        status: 'succeeded' as const,
+        amount,
+        tip,
+        surcharge: 0,
+        surchargePercent: 0,
+        reference: `CASH-${uid('x').slice(-4).toUpperCase()}`,
+        brand: 'Cash',
+        last4: '',
+        createdAt: new Date().toISOString(),
+        confirmedAt: new Date().toISOString(),
+        ...actorStamp(),
+      }
+      data.payments.push(payment)
+      issueInvoice(data, payment)
+      audit(data, 'payment', `Cash payment ${payment.reference} recorded for $${payment.amount.toFixed(2)}. Held by ${techName}.`)
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: `Paid — cash (held by ${techName}). $${payment.amount.toFixed(2)}${tip > 0 ? `, cash tip $${tip.toFixed(2)}` : ''}. No card surcharge.`,
+        createdAt: new Date().toISOString(),
+      })
+      await notifyCashReceived(data, job, payment.amount)
+      await queueCrm(data, {
+        kind: 'payment_recorded',
+        jobId: id,
+        summary: `Cash payment $${payment.amount.toFixed(2)} held by ${techName}. Tip $${tip.toFixed(2)}.`,
+        customerContact: customerContactFor(job),
+      })
+      await syncPilotCrm(data, process.env, globalThis.fetch)
+      return { payment: clone(payment), money: jobMoney(data, job), label: `Paid — cash (held by ${techName})` }
+    })
+  }
+
+  async recordCashHandoff(input: { techId?: string; amount?: number; note?: string }) {
+    ownerOnly()
+    const amount = amountOf(input.amount, 'Cash handed in')
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === input.techId), 'Technician not found.')
+      const statement = techStatement(data, tech.id)
+      const held = statement?.cashHeld ?? 0
+      if (amount - held > 0.001) throw new HttpError(400, 'That is more cash than this technician is holding.')
+      if (!Array.isArray(data.cashHandoffs)) data.cashHandoffs = []
+      const handoff = {
+        id: uid('cash'),
+        techId: tech.id,
+        amount,
+        note: text(input.note, 160) || 'Cash handed in.',
+        createdAt: new Date().toISOString(),
+        ...actorStamp(),
+      }
+      data.cashHandoffs.push(handoff)
+      audit(data, 'payment', `Cash handed in $${amount.toFixed(2)} from ${tech.name}.`)
+      return clone(handoff)
     })
   }
 
@@ -1884,6 +2362,16 @@ export class Store {
       legalName: BRAND.legalName,
       reviewUrl: data.settings.reviewUrl || REVIEW_URL,
       showReview: invoice.delivery !== 'suppressed',
+      signatureName: invoice.signatureName || job?.paySignName || '',
+      signatureDataUrl: invoice.signatureDataUrl || job?.paySignDataUrl || '',
+      signedAt: invoice.signedAt || job?.paySignedAt || null,
+      estimateNumber: job?.estimateRemoteNumber || '',
+      changeOrderSignatures: (data.changeOrders ?? []).filter((order) => order.jobId === invoice.jobId && order.status === 'signed').map((order) => ({
+        number: order.number,
+        name: order.signatureName,
+        signedAt: order.signedAt,
+        signatureDataUrl: order.signatureDataUrl,
+      })),
     }
   }
 
@@ -3208,6 +3696,7 @@ export class Store {
         paySignName: estimate.signatureName,
         paySignDataUrl: estimate.signatureDataUrl,
         paySignedAt: estimate.signedAt,
+        paySignIp: '',
         signedTotal: null,
         originalLines: [],
         ...actorStamp(),
@@ -3290,14 +3779,80 @@ export class Store {
     })
   }
 
-  viewerForToken(token: string) {
+  async ensureAllowedUsers(fetchImpl: typeof fetch = globalThis.fetch) {
+    if (this.allowedUsersReady) return
+    this.allowedUsersReady = true
+    let users = [] as ReturnType<typeof parseAllowedUsers>
+    try {
+      users = parseAllowedUsers(process.env.ALLOWED_USERS)
+    } catch {
+      this.allowedUsersNote = 'ALLOWED_USERS is not valid JSON.'
+    }
+    if (highLevelUsersReady()) {
+      try {
+        const remote = await readHighLevelAllowedUsers(process.env, fetchImpl)
+        if (remote) {
+          users = remote
+          this.allowedUsersNote = `The user list is saved in the HighLevel custom value “${ALLOWED_USERS_VALUE_NAME}”.`
+        } else if (!this.allowedUsersNote) {
+          this.allowedUsersNote = 'HighLevel did not return the user list. ALLOWED_USERS is the fallback.'
+        }
+      } catch {
+        this.allowedUsersNote = 'HighLevel could not be read. ALLOWED_USERS is the fallback.'
+      }
+    } else if (!this.allowedUsersNote) {
+      this.allowedUsersNote = sampleDataOn()
+        ? 'Sample data is on, so the user list stays in this app until HighLevel is connected with sample data off. Copy ALLOWED_USERS into Render if the list must survive a restart.'
+        : 'HighLevel is not connected. Copy the ALLOWED_USERS JSON into Render so the list survives a restart.'
+    }
+    if (users.length === 0 && ownerGoogleEmails().length === 0 && !dispatcherGoogleEmail()) return
+    await this.update((data) => {
+      applyAllowedUsers(data, users, OWNER_TECH_ID)
+      const dispatcherEmail = dispatcherGoogleEmail()
+      if (dispatcherEmail && !data.googleAllowlist.some((entry) => entry.email === dispatcherEmail)) {
+        data.googleAllowlist.push({
+          id: uid('gacc'),
+          email: dispatcherEmail,
+          role: 'dispatcher',
+          techId: null,
+          name: 'Naomi',
+          active: true,
+        })
+      }
+    })
+  }
+
+  private async persistAllowedUsers(fetchImpl: typeof fetch = globalThis.fetch) {
+    const entries = await this.read((data) => data.googleAllowlist.filter((entry) => entry.active && !ownerGoogleEmails().includes(entry.email)))
+    const wrote = await writeHighLevelAllowedUsers(entries, process.env, fetchImpl).catch(() => false)
+    if (wrote) {
+      this.allowedUsersNote = `The user list is saved in the HighLevel custom value “${ALLOWED_USERS_VALUE_NAME}”.`
+      return { durable: 'highlevel' as const, note: this.allowedUsersNote, allowedUsersJson: allowedUsersJson(entries) }
+    }
+    this.allowedUsersNote = highLevelUsersReady()
+      ? 'HighLevel did not save the user list. Copy this ALLOWED_USERS JSON into Render before the next restart.'
+      : 'Copy this ALLOWED_USERS JSON into Render so the list survives a restart. HighLevel saves it automatically once the token and location are set and sample data is off.'
+    return { durable: 'env' as const, note: this.allowedUsersNote, allowedUsersJson: allowedUsersJson(entries) }
+  }
+
+  async viewerForToken(token: string) {
+    await this.ensureAllowedUsers()
     return this.read((data) => {
       if (!token) return null
       const tokenHash = hashToken(token)
       const session = data.sessions.find((entry) => entry.tokenHash === tokenHash && entry.expiresAt > new Date().toISOString())
       const user = session ? data.users.find((entry) => entry.id === session.userId && entry.active) : undefined
       if (!user) return null
-      return { role: user.role, techId: user.techId, name: user.name, userId: user.id }
+      if (authPlan().mode !== 'google') {
+        return { role: user.role, techId: user.techId, name: user.name, userId: user.id }
+      }
+      const email = user.username.trim().toLowerCase()
+      if (ownerGoogleEmails().includes(email)) {
+        return { role: 'owner' as const, techId: user.techId, name: user.name, userId: user.id }
+      }
+      const allowed = data.googleAllowlist.find((entry) => entry.email === email && entry.active)
+      if (!allowed) return null
+      return { role: allowed.role, techId: allowed.techId, name: user.name || allowed.name, userId: user.id }
     })
   }
 
@@ -3336,7 +3891,7 @@ export class Store {
     if (!/^[a-z0-9._-]{3,40}$/.test(username)) throw new HttpError(400, 'Username needs 3 to 40 letters or numbers.')
     if (password.length < 8 || password.length > 200) throw new HttpError(400, 'Password needs at least 8 characters.')
     if (!name) throw new HttpError(400, 'Name is required.')
-    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : 'technician'
+    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : input.role === 'dispatcher' ? 'dispatcher' : 'technician'
     const viewer = currentViewer()
     if (role === 'owner' && viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can add another owner.')
     const techId = role === 'technician' ? text(input.techId, 40) : null
@@ -3544,7 +4099,7 @@ export class Store {
   payAdmin() {
     officeOnly()
     return this.read((data) => ({
-      techs: clone(data.techs),
+      techs: clone(currentViewer()?.role === 'owner' || !currentViewer() ? data.techs : data.techs.map(stripHome)),
       catalog: clone(data.catalog),
       payRuleLog: clone(data.payRuleLog ?? []),
       zipMoves: clone(data.zipMoves ?? []),
@@ -3855,39 +4410,125 @@ export class Store {
     }
   }
 
-  listGoogleAllowlist() {
-    officeOnly()
-    return this.read((data) => clone(data.googleAllowlist ?? []))
+  async listGoogleAllowlist() {
+    ownerOnly()
+    await this.ensureAllowedUsers()
+    const rows = await this.read((data) => clone(data.googleAllowlist ?? []))
+    const owners = ownerGoogleEmails()
+    for (const email of owners) {
+      if (!rows.some((row) => row.email === email)) {
+        rows.push({ id: `owner_${email}`, email, role: 'owner', techId: null, name: 'Mr. Crowder', active: true })
+      }
+    }
+    return {
+      users: rows.map((row) => ({ ...row, locked: owners.includes(row.email) })),
+      note: this.allowedUsersNote,
+      allowedUsersJson: allowedUsersJson(rows),
+    }
   }
 
-  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string }) {
-    officeOnly()
+  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string; commissionPercent?: number; homeAddress?: string }) {
+    ownerOnly()
+    await this.ensureAllowedUsers()
     const email = text(input.email, 120).toLowerCase()
     if (!email.includes('@') || email.includes(' ')) throw new HttpError(400, 'Enter the Google account email.')
-    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : 'technician'
-    const techId = role === 'technician' ? text(input.techId, 40) : null
-    if (role === 'technician' && !techId) throw new HttpError(400, 'Pick the technician this Google account belongs to.')
-    return this.update((data) => {
-      if (role === 'technician') must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+    const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : input.role === 'dispatcher' ? 'dispatcher' : 'technician'
+    const name = text(input.name, 80)
+    let techId = role === 'technician' ? text(input.techId, 40) : null
+    const commissionPercent = input.commissionPercent == null || input.commissionPercent === ('' as unknown) ? 30 : Number(input.commissionPercent)
+    if (role === 'technician' && (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 80)) {
+      throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+    }
+    const homeAddress = role === 'technician' ? text(input.homeAddress, 160) : ''
+    const homePoint = homeAddress ? await lookupGeocode(homeAddress) : null
+    const saved = await this.update((data) => {
+      if (role === 'technician') {
+        if (!techId) {
+          if (!name) throw new HttpError(400, 'Enter the technician name.')
+          techId = `tech_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'new'}`
+          if (data.techs.some((tech) => tech.id === techId)) techId = `${techId}_${uid('t').slice(-4)}`
+        }
+        let tech = data.techs.find((entry) => entry.id === techId)
+        if (!tech) {
+          tech = {
+            id: techId,
+            name: name || techId,
+            phone: '',
+            commissionRate: commissionPercent / 100,
+            color: '#1B354B',
+            active: true,
+            payMode: 'percent',
+            flatByItem: {},
+            tipsEnabled: true,
+            tipSplit: 'tech',
+            tipTechShare: 1,
+            areas: [],
+          }
+          data.techs.push(tech)
+        } else {
+          if (name) tech.name = name
+          tech.commissionRate = commissionPercent / 100
+        }
+        if (homePoint) {
+          tech.homeAddress = homeAddress
+          tech.homeLat = homePoint.lat
+          tech.homeLng = homePoint.lng
+        }
+      }
       const existing = data.googleAllowlist.find((entry) => entry.email === email)
       if (existing) {
         existing.role = role
         existing.techId = techId
         existing.active = true
-        if (input.name) existing.name = text(input.name, 80)
+        if (name) existing.name = name
+        if (role === 'technician') {
+          existing.commissionRate = commissionPercent / 100
+          if (homeAddress) existing.homeAddress = homeAddress
+        }
       } else {
         data.googleAllowlist.push({
           id: uid('gacc'),
           email,
           role,
           techId,
-          name: text(input.name, 80),
+          name: name || (role === 'dispatcher' ? 'Naomi' : ''),
           active: true,
+          commissionRate: role === 'technician' ? commissionPercent / 100 : undefined,
+          homeAddress: homeAddress || undefined,
         })
+      }
+      const user = data.users.find((entry) => entry.username === email)
+      if (user) {
+        user.role = role
+        user.techId = techId
+        user.active = true
+        if (name) user.name = name
       }
       audit(data, 'user_change', `Google account ${email} allowed as ${role}.`)
       return { email, role, techId }
     })
+    const durable = await this.persistAllowedUsers()
+    return { ...saved, ...durable }
+  }
+
+  async removeGoogleAllow(emailInput: string) {
+    ownerOnly()
+    await this.ensureAllowedUsers()
+    const email = text(emailInput, 120).toLowerCase()
+    if (ownerGoogleEmails().includes(email)) throw new HttpError(400, 'The owner email stays on. It comes from OWNER_GOOGLE_EMAILS.')
+    await this.update((data) => {
+      const entry = data.googleAllowlist.find((row) => row.email === email)
+      if (!entry) throw new HttpError(404, 'That Google account is not on the list.')
+      entry.active = false
+      const user = data.users.find((row) => row.username === email)
+      if (user) {
+        user.active = false
+        data.sessions = data.sessions.filter((session) => session.userId !== user.id)
+      }
+      audit(data, 'user_change', `Google account ${email} removed.`)
+    })
+    const durable = await this.persistAllowedUsers()
+    return { email, removed: true, ...durable }
   }
 
   googleStart(redirectUri: string, state: string) {
@@ -3898,13 +4539,12 @@ export class Store {
 
   async finishGoogle(code: string, redirectUri: string, fetchImpl: typeof fetch = globalThis.fetch) {
     if (authPlan().mode !== 'google') throw new AccessError(503, 'Google sign-in is not turned on.')
+    if (!authPlan().ready) throw new AccessError(503, `Sign-in is not ready. Still needed: ${authPlan().missing.join(', ')}.`)
+    await this.ensureAllowedUsers(fetchImpl)
     const profile = await finishGoogleLogin(code, redirectUri, process.env, fetchImpl)
-    const allowed = googleAllowedEmails()
     return this.update((data) => {
-      if (allowed.length > 0 && !allowed.includes(profile.email)) throw new AccessError(403, 'That Google account is not on the allowed list.')
-      if (!sampleDataOn() && allowed.length === 0) throw new AccessError(403, 'That Google account is not on the allowed list.')
       let entry = data.googleAllowlist.find((row) => row.email === profile.email && row.active)
-      if (!entry && !sampleDataOn() && allowed.includes(profile.email)) {
+      if (!entry && ownerGoogleEmails().includes(profile.email)) {
         entry = {
           id: uid('gacc'),
           email: profile.email,
@@ -3915,7 +4555,19 @@ export class Store {
         }
         data.googleAllowlist.push(entry)
       }
-      if (!entry) throw new AccessError(403, 'The office has not added that Google account.')
+      const dispatcherEmail = dispatcherGoogleEmail()
+      if (!entry && dispatcherEmail && profile.email === dispatcherEmail) {
+        entry = {
+          id: uid('gacc'),
+          email: profile.email,
+          role: 'dispatcher',
+          techId: null,
+          name: 'Naomi',
+          active: true,
+        }
+        data.googleAllowlist.push(entry)
+      }
+      if (!entry) throw new AccessError(403, NOT_SET_UP)
       let user = data.users.find((row) => row.username === profile.email)
       if (!user) {
         user = {
@@ -3968,6 +4620,9 @@ export class Store {
         if (tech) tech.name = fullName
       }
       return { name: fullName }
+    }).then(async (saved) => {
+      await this.persistAllowedUsers()
+      return saved
     })
   }
 
@@ -4171,22 +4826,19 @@ export class Store {
       const remote = await readRemoteEstimate(job.estimateSignToken, process.env, fetchImpl)
       job.estimateRemoteStatus = remote.status
       if (remote.status === 'approved') {
-        job.paySignName = remote.signerName || job.paySignName || 'Signed'
-        job.paySignedAt = remote.signedAt || job.paySignedAt || new Date().toISOString()
-        stampSigned(job)
-        const estimate = data.estimates.find((entry) => entry.jobId === job.id)
-        if (estimate && estimate.status !== 'signed') {
-          estimate.status = 'signed'
-          estimate.signatureName = job.paySignName
-          estimate.signedAt = job.paySignedAt
-        }
+        await storeRemoteSignature(data, job, {
+          signerName: remote.signerName,
+          signedAt: remote.signedAt,
+          signerIp: remote.signerIp,
+          signatureDataUrl: await readRemoteSignature(job.estimateSignToken, remote, process.env, fetchImpl).catch(() => ''),
+        })
       }
       return { signed: signedJob(job, data), status: job.estimateRemoteStatus, signUrl: job.estimateSignUrl }
     })
   }
 
-  applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string }) {
-    return this.update((data) => {
+  applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string; signerIp?: string; signatureDataUrl?: string }, fetchImpl: typeof fetch = globalThis.fetch) {
+    return this.update(async (data) => {
       const job = data.jobs.find((entry) => (
         (input.token && entry.estimateSignToken === input.token)
         || (input.estimateNumber && entry.estimateRemoteNumber === input.estimateNumber)
@@ -4194,15 +4846,23 @@ export class Store {
       ))
       if (!job) throw new HttpError(404, 'No job matches that signed estimate.')
       job.estimateRemoteStatus = 'approved'
-      job.paySignName = input.signerName || job.paySignName || 'Signed'
-      job.paySignedAt = input.signedAt || job.paySignedAt || new Date().toISOString()
-      stampSigned(job)
-      const estimate = data.estimates.find((entry) => entry.jobId === job.id)
-      if (estimate) {
-        estimate.status = 'signed'
-        estimate.signatureName = job.paySignName
-        estimate.signedAt = job.paySignedAt
+      let signatureDataUrl = input.signatureDataUrl ?? ''
+      let signerIp = input.signerIp ?? ''
+      if (job.estimateSignToken && (!signatureDataUrl || !signerIp)) {
+        try {
+          const remote = await readRemoteEstimate(job.estimateSignToken, process.env, fetchImpl)
+          signerIp = signerIp || remote.signerIp
+          if (!signatureDataUrl) signatureDataUrl = await readRemoteSignature(job.estimateSignToken, remote, process.env, fetchImpl)
+        } catch (error) {
+          console.info(`Estimate signature lookup failed for ${job.id}: ${error instanceof Error ? error.message : 'unknown error'}`)
+        }
       }
+      await storeRemoteSignature(data, job, {
+        signerName: input.signerName ?? '',
+        signedAt: input.signedAt ?? null,
+        signerIp,
+        signatureDataUrl,
+      })
       return { jobId: job.id, signed: true }
     })
   }
@@ -4273,4 +4933,69 @@ export class Store {
     }
     return { mode: 'pulled' as const, pulled }
   }
+}
+
+async function driveHints(techs: Tech[], point: LatLng) {
+  const homes = techs.map((tech) => techHome(tech))
+  const indexed = techs.map((tech, index) => ({ tech, home: homes[index] })).filter((entry) => entry.home)
+  let matrix: DriveMatrix | null = null
+  if (indexed.length && validCoords(point.lat, point.lng)) {
+    matrix = await lookupTable([...indexed.map((entry) => entry.home as LatLng), point])
+  }
+  return techs.map((tech) => {
+    const home = techHome(tech)
+    if (!home || !validCoords(point.lat, point.lng)) {
+      return { techId: tech.id, name: tech.name, miles: null, minutes: null, hint: '' }
+    }
+    const homeIndex = indexed.findIndex((entry) => entry.tech.id === tech.id)
+    const jobIndex = indexed.length
+    const estimated = estimateDrive(home, point)
+    const distanceM = matrix?.distanceM[homeIndex]?.[jobIndex] ?? estimated.distanceM
+    const durationSec = matrix?.durationSec[homeIndex]?.[jobIndex] ?? estimated.durationSec
+    return {
+      techId: tech.id,
+      name: tech.name,
+      miles: Math.round((distanceM / 1609.344) * 10) / 10,
+      minutes: Math.max(1, Math.round(durationSec / 60)),
+      hint: formatDriveHint(distanceM, durationSec),
+    }
+  })
+}
+
+async function buildSuggestion(home: LatLng | null, stops: OptimizeStop[]) {
+  const matrixPoints = home ? [home, ...stops] : stops
+  const matrix = (matrixPoints.length >= 2 ? await lookupTable(matrixPoints) : null) ?? estimateMatrix(matrixPoints.length ? matrixPoints : [{ lat: 0, lng: 0 }])
+  let jobIds = nearestNeighborOrder(home, stops, matrix)
+  let source: 'osrm' | 'heuristic' = 'heuristic'
+  const tripPoints = home ? [home, ...stops, home] : stops
+  if (tripPoints.length >= 2) {
+    const trip = await lookupTrip(tripPoints, Boolean(home))
+    const fromTrip = trip ? orderFromTrip(trip, stops, Boolean(home)) : null
+    if (fromTrip) {
+      jobIds = fromTrip
+      source = 'osrm'
+    }
+  }
+  if (home && jobIds.length >= 2) {
+    let closest = jobIds[0]
+    let closestDistance = Number.POSITIVE_INFINITY
+    for (const id of jobIds) {
+      const stop = stops.find((entry) => entry.id === id)
+      if (!stop) continue
+      const distance = estimateDrive(home, stop).distanceM
+      if (distance < closestDistance) {
+        closest = id
+        closestDistance = distance
+      }
+    }
+    if (jobIds[jobIds.length - 1] !== closest) {
+      jobIds = [...jobIds.filter((id) => id !== closest), closest]
+    }
+  }
+  const last = stops.find((stop) => stop.id === jobIds[jobIds.length - 1])
+  const endsNearHome = Boolean(home && last && jobIds.every((id) => {
+    const stop = stops.find((entry) => entry.id === id)
+    return !stop || estimateDrive(home, stop).distanceM + 1 >= estimateDrive(home, last).distanceM
+  }))
+  return { jobIds, matrix, source, endsNearHome }
 }

@@ -18,14 +18,14 @@ export function readiness(env: NodeJS.ProcessEnv = process.env) {
       mode: auth.mode,
       accountsReady: auth.ready,
       storesPasswords: auth.storesPasswords,
-      missing: auth.mode === 'demo' ? ['AUTH_MODE=local', 'LOCAL_ADMIN_USERNAME', 'LOCAL_ADMIN_PASSWORD'] : auth.missing,
+      missing: auth.mode === 'demo' ? [] : auth.missing,
       note: auth.mode === 'local'
-        ? 'Workers sign in with a username and password kept in this app. The password is stored only as a hash. A technician sees only their jobs. The office sees every job.'
+        ? 'Local usernames are on for this server. Live sign-in is Google. This app does not keep a password for Google accounts.'
         : auth.mode === 'accounts'
           ? 'Company login is on. This app does not keep those passwords.'
           : auth.mode === 'google'
-            ? 'Google sign-in is on. Only a Google account the office has added can sign in. Local usernames stay available by switching back to AUTH_MODE=local.'
-            : 'The welcome screen is still the sample switch. Usernames can be turned on later inside this app. No outside login service is required, and no passwords are saved in the demo.',
+            ? 'Google sign-in is on. Only an allowed Google account can sign in. The owner adds and removes people in Settings.'
+            : 'The welcome screen is still the sample switch. Set AUTH_MODE=google to test real Google sign-in while sample data stays on.',
     },
     storage: {
       active: database ? 'postgres' as const : (!sampleDataOn(env) ? 'memory' as const : 'file' as const),

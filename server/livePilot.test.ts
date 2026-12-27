@@ -79,6 +79,8 @@ describe('live pilot', { concurrency: false }, () => {
       GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
       GOOGLE_ALLOWED_EMAILS: process.env.GOOGLE_ALLOWED_EMAILS,
       AUTH_MODE: process.env.AUTH_MODE,
+      SESSION_SECRET: process.env.SESSION_SECRET,
+      OWNER_GOOGLE_EMAILS: process.env.OWNER_GOOGLE_EMAILS,
     }
     delete process.env.AUTH_MODE
     process.env.GOOGLE_CLIENT_ID = 'google-client-test'
@@ -87,6 +89,11 @@ describe('live pilot', { concurrency: false }, () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-google-required-'))
     const first = await listen(path.join(dir, 'store.json'))
     try {
+      const demo = await j(`http://127.0.0.1:${first.port}/api/auth`)
+      assert.equal(demo.body.mode, 'demo')
+      process.env.AUTH_MODE = 'google'
+      process.env.SESSION_SECRET = 'session-secret-test'
+      process.env.OWNER_GOOGLE_EMAILS = 'owner.sample@example.com'
       const auth = await j(`http://127.0.0.1:${first.port}/api/auth`)
       assert.equal(auth.body.mode, 'google')
       const boot = await j(`http://127.0.0.1:${first.port}/api/bootstrap`)

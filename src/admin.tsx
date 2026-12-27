@@ -48,12 +48,14 @@ export function AdminPage() {
           <p key={row.id}><strong>{row.effectiveDate}</strong> · {row.detail} <span className="muted">{row.actor}</span></p>
         ))}
       </section>
-      <GoogleAllow techs={data?.techs ?? []} rows={data?.googleAllowlist ?? []} onSaved={() => void load()} />
+      {session?.role === 'owner' && <GoogleAllow techs={data?.techs ?? []} onSaved={() => void load()} />}
     </div>
   )
 }
 
 function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: CatalogItem[]; onSaved: () => void; onError: (message: string) => void }) {
+  const { session } = useSession()
+  const [homeAddress, setHomeAddress] = useState(tech.homeAddress ?? '')
   const [payMode, setPayMode] = useState<PayMode>(tech.payMode ?? 'percent')
   const [percent, setPercent] = useState(Math.round((tech.commissionRate ?? 0) * 100))
   const [zips, setZips] = useState((tech.areas ?? []).map((area) => area.value).join('\n'))
@@ -74,6 +76,9 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
         flatByItem: flats,
         zips,
       })
+      if (session?.role === 'owner' && homeAddress.trim() !== (tech.homeAddress ?? '')) {
+        await patch(`/api/techs/${tech.id}/home`, { homeAddress: homeAddress.trim() })
+      }
       onSaved()
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Could not save that pay rule.')
@@ -108,6 +113,11 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
       <label className="field">Effective date
         <input type="date" value={effectiveDate} onChange={(event) => setEffectiveDate(event.target.value)} />
       </label>
+      {session?.role === 'owner' && (
+        <label className="field">Home address
+          <input data-testid={`admin-home-${tech.id}`} value={homeAddress} onChange={(event) => setHomeAddress(event.target.value)} placeholder="Looked up once and stored for routing" />
+        </label>
+      )}
       <button className="btn" type="submit">Save {tech.name}</button>
     </form>
   )
@@ -143,32 +153,91 @@ function ZipRotation({ techs, moves, onSaved, onError }: { techs: Tech[]; moves:
   )
 }
 
-function GoogleAllow({ techs, rows, onSaved }: { techs: Tech[]; rows: AdminPayload['googleAllowlist']; onSaved: () => void }) {
+export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () => void }) {
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('technician')
-  const [techId, setTechId] = useState(techs[0]?.id ?? '')
+  const [name, setName] = useState('')
+  const [commission, setCommission] = useState('30')
+  const [homeAddress, setHomeAddress] = useState('')
+  const [techId, setTechId] = useState('')
   const [error, setError] = useState('')
+  const [note, setNote] = useState('')
+  const [json, setJson] = useState('')
+  const [rows, setRows] = useState<{ id: string; email: string; role: string; name: string; active: boolean; locked?: boolean }[]>([])
+
+  async function load() {
+    const body = await api<{ users: typeof rows; note: string; allowedUsersJson: string }>('/api/auth/google/allowlist')
+    setRows(body.users)
+    setNote(body.note)
+    setJson(body.allowedUsersJson)
+  }
+
+  useEffect(() => {
+    load().catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the allowed users.'))
+  }, [])
+
   return (
-    <form className="card stack" onSubmit={(event) => {
+    <form className="card stack" data-testid="allowed-users" onSubmit={(event) => {
       event.preventDefault()
-      void post('/api/auth/google/allowlist', { email, role, techId: role === 'technician' ? techId : null }).then(() => { setEmail(''); onSaved() }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not add that Google account.'))
+      void post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist', {
+        email,
+        role,
+        name,
+        techId: role === 'technician' && techId ? techId : null,
+        commissionPercent: role === 'technician' ? Number(commission) : undefined,
+        homeAddress: role === 'technician' ? homeAddress : undefined,
+      }).then((saved) => {
+        setEmail('')
+        setName('')
+        setHomeAddress('')
+        setNote(saved.note ?? '')
+        setJson(saved.allowedUsersJson ?? '')
+        onSaved?.()
+        return load()
+      }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not add that Google account.'))
     }}>
-      <h2>Google accounts</h2>
-      <p className="muted">Only a Google account added here can sign in, and only after Google sign-in is turned on. The sample demo does not use this list.</p>
-      {rows.map((row) => <p key={row.id}>{row.email} · {row.role}{row.active ? '' : ' · off'}</p>)}
-      <input placeholder="Google email" value={email} onChange={(event) => setEmail(event.target.value)} />
+      <h2>Allowed users</h2>
+      <p className="muted">Add a Google email and a role. A technician needs a name. Commission starts at 30% and the home address is optional. The owner email comes from the server and cannot be removed. Naomi’s dispatcher email stays blank until it is known.</p>
+      {rows.filter((row) => row.active).map((row) => (
+        <div key={row.id} className="between">
+          <span>{row.email} · {row.role}{row.name ? ` · ${row.name}` : ''}{row.locked ? ' · owner' : ''}</span>
+          {!row.locked && (
+            <button className="btn secondary" type="button" onClick={() => {
+              void post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist/remove', { email: row.email }).then((saved) => {
+                setNote(saved.note ?? '')
+                setJson(saved.allowedUsersJson ?? '')
+                return load()
+              }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not remove that Google account.'))
+            }}>Remove</button>
+          )}
+        </div>
+      ))}
+      <input placeholder="Google email" value={email} autoCapitalize="none" onChange={(event) => setEmail(event.target.value)} />
       <select value={role} onChange={(event) => setRole(event.target.value)}>
         <option value="technician">Technician</option>
-        <option value="office">Office</option>
+        <option value="dispatcher">Dispatcher</option>
         <option value="owner">Owner</option>
       </select>
       {role === 'technician' && (
-        <select value={techId} onChange={(event) => setTechId(event.target.value)}>
-          {techs.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
-        </select>
+        <>
+          <input placeholder="Technician name" value={name} onChange={(event) => setName(event.target.value)} />
+          <label className="field">Commission %
+            <input value={commission} inputMode="decimal" onChange={(event) => setCommission(event.target.value)} />
+          </label>
+          <input placeholder="Home address (optional)" value={homeAddress} onChange={(event) => setHomeAddress(event.target.value)} />
+          {techs.length > 0 && (
+            <select value={techId} onChange={(event) => setTechId(event.target.value)}>
+              <option value="">New technician</option>
+              {techs.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
+            </select>
+          )}
+        </>
       )}
+      {role !== 'technician' && <input placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} />}
       {error && <p className="error">{error}</p>}
-      <button className="btn secondary" type="submit">Add Google account</button>
+      {note && <p className="small muted">{note}</p>}
+      {json && <label className="field">ALLOWED_USERS<textarea readOnly value={json} rows={4} /></label>}
+      <button className="btn secondary" type="submit">Add user</button>
     </form>
   )
 }
