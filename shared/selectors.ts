@@ -36,8 +36,7 @@ export function jobMoney(data: StoreData, job: Job): JobMoney {
   else if (linkSent) state = 'link_sent'
   else if (job.paymentUnknown) state = 'unknown'
   else state = 'unpaid'
-  const openBalance = state === 'unknown' ? 0 : balance
-  return { price, paidAmount, tipAmount, balance: openBalance, state }
+  return { price, paidAmount, tipAmount, balance, state }
 }
 
 export function jobOnBoard(job: Job): boolean {

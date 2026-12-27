@@ -120,7 +120,7 @@ describe('CRM history import', { concurrency: false }, () => {
       assert.equal(jobMoney(boot, paid!).state, 'paid')
       assert.equal(unknown?.status, 'completed')
       assert.equal(jobMoney(boot, unknown!).state, 'unknown')
-      assert.equal(jobMoney(boot, unknown!).balance, 0)
+      assert.equal(jobMoney(boot, unknown!).balance > 0, true)
       assert.equal(cancelled?.status, 'cancelled')
       assert.equal(noshow?.status, 'cancelled')
       assert.equal(brush?.source, 'mister_brush')
