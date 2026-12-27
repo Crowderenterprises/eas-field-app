@@ -485,21 +485,23 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
   background: rgba(27, 42, 56, 0.46);
   z-index: 40;
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: center;
-  padding-top: env(safe-area-inset-top);
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
   overscroll-behavior: contain;
 }
 .sheet {
   width: min(520px, 100%);
-  border-radius: 20px 20px 0 0;
-  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
-  max-height: 80vh;
-  max-height: 80dvh;
+  max-width: 100%;
+  border-radius: 20px;
+  padding: 16px;
+  max-height: 85vh;
+  max-height: min(85dvh, 100%);
   display: flex;
   flex-direction: column;
   overflow: hidden;
   overscroll-behavior: contain;
+  box-shadow: var(--shadow);
 }
 .sheet-head {
   flex: none;
@@ -733,8 +735,6 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
     width: 430px;
     transform: translateX(-50%);
   }
-  .sheet-back { align-items: flex-end; }
-  .sheet { border-radius: 20px 20px 0 0; margin: 0; }
 }
 @media (max-width: 860px) {
   .office { display: block; }

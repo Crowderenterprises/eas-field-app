@@ -32,7 +32,9 @@ app.listen(port, '0.0.0.0', () => {
 
 const pullSeconds = pullIntervalSeconds()
 if (process.env.HIGHLEVEL_TOKEN && process.env.HIGHLEVEL_LOCATION_ID && pullSeconds > 0) {
-  void store.pullHighLevelIfDue('startup-pull', { quiet: true })
+  void store.pullHighLevelIfDue('startup-pull', { quiet: true }).catch((error: unknown) => {
+    bootLog('startup-pull', { status: 'error', statusCode: bootErrorStatus(error), message: bootErrorMessage(error) })
+  })
   setInterval(() => {
     void store.pullHighLevelIfDue('scheduled-pull', { quiet: true })
     if (process.env.HIGHLEVEL_SEND === '1') {

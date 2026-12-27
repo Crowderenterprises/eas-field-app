@@ -212,7 +212,7 @@ describe('tech home base routing', { concurrency: false }, () => {
     assert.match(ui, /Naomi \(Dispatcher\)/)
     assert.match(ui, /demoIdentities/)
     assert.match(ui, /createPortal/)
-    assert.match(css, /max-height: 80dvh/)
+    assert.match(css, /max-height: min\(85dvh, 100%\)/)
     assert.match(css, /overflow-y: auto/)
     assert.match(css, /-webkit-overflow-scrolling: touch/)
     assert.match(css, /overscroll-behavior: contain/)

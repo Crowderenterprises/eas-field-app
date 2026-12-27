@@ -139,6 +139,34 @@ describe('HighLevel pull timing', { concurrency: false }, () => {
       assert.equal(skipped.reason, 'backoff')
       assert.equal(limitedCalls, afterFail)
       await limited.close()
+
+      const previousBackoff = process.env.HL_PULL_BACKOFF_MS
+      process.env.HL_PULL_BACKOFF_MS = '30'
+      const quiet = new Store(path.join(mkdtempSync(path.join(tmpdir(), 'eas-pull-quiet-')), 'store.json'))
+      let quietCalls = 0
+      let allowSuccess = false
+      const quietFetch: typeof fetch = async (input) => {
+        if (String(input).includes('/calendars/events')) {
+          quietCalls += 1
+          if (!allowSuccess) return new Response('rate limited', { status: 429 })
+          return new Response(JSON.stringify({ events: [] }), { status: 200 })
+        }
+        return new Response('{}', { status: 404 })
+      }
+      try {
+        const quietResult = await quiet.pullHighLevelIfDue('startup-pull', { quiet: true, fetchImpl: quietFetch })
+        assert.equal(quietResult.ran, false)
+        assert.equal(quietResult.reason, 'error')
+        const callsAfterQuiet = quietCalls
+        assert.equal(callsAfterQuiet > 0, true)
+        allowSuccess = true
+        await new Promise((resolve) => setTimeout(resolve, 80))
+        assert.equal(quietCalls > callsAfterQuiet, true)
+      } finally {
+        if (previousBackoff == null) delete process.env.HL_PULL_BACKOFF_MS
+        else process.env.HL_PULL_BACKOFF_MS = previousBackoff
+        await quiet.close()
+      }
     } finally {
       await store.close()
       restore(previous)

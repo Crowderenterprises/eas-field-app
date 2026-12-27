@@ -83,8 +83,9 @@ import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, write
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
 import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchHistoryEvents, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer, pulledAppointmentIds, reconcileMissingWindowAppointments } from './highlevelImport.ts'
-import { OFFICE_PULL_MIN_GAP_MS, PULL_BACKOFF_MS } from './highlevelPull.ts'
+import { OFFICE_PULL_MIN_GAP_MS, pullBackoffMs } from './highlevelPull.ts'
 import { bootErrorMessage, bootErrorStatus, bootLog } from './bootLog.ts'
+import { retryOnStaleCopy } from './bootRetry.ts'
 import { settledOutsideApp } from '../shared/settledHistory.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
 import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
@@ -728,23 +729,18 @@ function ensureCollections(data: StoreData): boolean {
   if (sampleDataOn() && refreshSampleEstimateContent(data)) changed = true
   if (!data.settings.documentMessage) {
     data.settings.documentMessage = DEFAULT_DOCUMENT_MESSAGE
-    changed = true
   }
   if (typeof data.settings.cardSurchargePercent !== 'number') {
     data.settings.cardSurchargePercent = 0
-    changed = true
   }
   if (typeof data.settings.payOverTimeMinimum !== 'number') {
     data.settings.payOverTimeMinimum = 500
-    changed = true
   }
   if (!data.settings.payoutWeekday) {
     data.settings.payoutWeekday = 'monday'
-    changed = true
   }
   if (data.settings.tapToPayProvider !== 'payment_for_stripe' && data.settings.tapToPayProvider !== 'stripe_dashboard' && data.settings.tapToPayProvider !== 'stripe_terminal') {
     data.settings.tapToPayProvider = 'stripe_terminal'
-    changed = true
   }
   if (!Array.isArray(data.tapAttempts)) {
     data.tapAttempts = []
@@ -781,39 +777,30 @@ function ensureCollections(data: StoreData): boolean {
       job.paySignName = ''
       job.paySignDataUrl = ''
       job.paySignedAt = null
-      changed = true
     }
     if (typeof job.paySignIp !== 'string') {
       job.paySignIp = ''
-      changed = true
     }
     if (job.onMyWaySentAt === undefined) {
       job.onMyWaySentAt = null
-      changed = true
     }
     if (typeof job.onMyWayTexted !== 'boolean') {
       job.onMyWayTexted = false
-      changed = true
     }
     if (typeof job.onMyWayEmailed !== 'boolean') {
       job.onMyWayEmailed = false
-      changed = true
     }
     if (typeof job.onMyWayTextSkip !== 'string') {
       job.onMyWayTextSkip = ''
-      changed = true
     }
     if (typeof job.onMyWayEmailSkip !== 'string') {
       job.onMyWayEmailSkip = ''
-      changed = true
     }
     if (job.arrivedAt === undefined) {
       job.arrivedAt = null
-      changed = true
     }
     if (job.completedAt === undefined) {
       job.completedAt = job.status === 'completed' ? (job.updatedAt || job.createdAt) : null
-      changed = true
     }
     if (typeof job.estimateSignToken !== 'string') {
       job.estimateSignToken = ''
@@ -821,19 +808,16 @@ function ensureCollections(data: StoreData): boolean {
       job.estimateRemoteId = ''
       job.estimateRemoteNumber = ''
       job.estimateRemoteStatus = ''
-      changed = true
     }
   }
   for (const payment of data.payments) {
     if (typeof payment.surcharge !== 'number') {
       payment.surcharge = 0
       payment.surchargePercent = 0
-      changed = true
     }
     if (typeof payment.recordedByName !== 'string') {
       payment.recordedByName = 'Sample demo'
       payment.recordedByUserId = null
-      changed = true
     }
   }
   if (!Array.isArray(data.googleAllowlist)) { data.googleAllowlist = []; changed = true }
@@ -843,17 +827,17 @@ function ensureCollections(data: StoreData): boolean {
   if (!Array.isArray(data.processedWebhooks)) { data.processedWebhooks = []; changed = true }
   if (!Array.isArray(data.syncPlan)) { data.syncPlan = []; changed = true }
   for (const [index, item] of data.catalog.entries()) {
-    if (!item.unit) { item.unit = 'job'; changed = true }
-    if (!item.sortOrder) { item.sortOrder = index + 1; changed = true }
-    if (typeof item.sample !== 'boolean') { item.sample = true; changed = true }
+    if (!item.unit) { item.unit = 'job' }
+    if (!item.sortOrder) { item.sortOrder = index + 1 }
+    if (typeof item.sample !== 'boolean') { item.sample = true }
   }
   for (const tech of data.techs) {
-    if (tech.payMode !== 'flat' && tech.payMode !== 'percent' && tech.payMode !== 'percent_after_materials') { tech.payMode = 'percent'; changed = true }
-    if (!tech.flatByItem) { tech.flatByItem = {}; changed = true }
-    if (typeof tech.tipsEnabled !== 'boolean') { tech.tipsEnabled = true; changed = true }
-    if (!tech.tipSplit) { tech.tipSplit = 'tech'; changed = true }
-    if (typeof tech.tipTechShare !== 'number') { tech.tipTechShare = 1; changed = true }
-    if (!Array.isArray(tech.areas)) { tech.areas = []; changed = true }
+    if (tech.payMode !== 'flat' && tech.payMode !== 'percent' && tech.payMode !== 'percent_after_materials') { tech.payMode = 'percent' }
+    if (!tech.flatByItem) { tech.flatByItem = {} }
+    if (typeof tech.tipsEnabled !== 'boolean') { tech.tipsEnabled = true }
+    if (!tech.tipSplit) { tech.tipSplit = 'tech' }
+    if (typeof tech.tipTechShare !== 'number') { tech.tipTechShare = 1 }
+    if (!Array.isArray(tech.areas)) { tech.areas = [] }
     const zips = tech.areas.filter((area) => area.kind === 'zip' && /^\d{5}$/.test(area.value))
     if (zips.length !== tech.areas.length) { tech.areas = zips; changed = true }
   }
@@ -861,10 +845,9 @@ function ensureCollections(data: StoreData): boolean {
     if (typeof job.recordedByName !== 'string') {
       job.recordedByName = 'Sample demo'
       job.recordedByUserId = null
-      changed = true
     }
-    if (!job.updatedAt) { job.updatedAt = job.createdAt; changed = true }
-    if (job.payTerms === undefined) { job.payTerms = null; changed = true }
+    if (!job.updatedAt) { job.updatedAt = job.createdAt }
+    if (job.payTerms === undefined) { job.payTerms = null }
     if (settledOutsideApp(job, data)) {
       if (job.payTerms) { job.payTerms = null; changed = true }
     } else if (job.status === 'completed' && job.techId && !job.payTerms) {
@@ -872,25 +855,22 @@ function ensureCollections(data: StoreData): boolean {
       if (tech) { job.payTerms = termsFor(tech, job.date); changed = true }
     }
     for (const line of job.lines) {
-      if (typeof line.quantity !== 'number') { line.quantity = 1; changed = true }
-      if (!line.unit) { line.unit = 'job'; changed = true }
-      if (line.standardPrice === undefined) { line.standardPrice = line.catalogId ? line.price : null; changed = true }
+      if (typeof line.quantity !== 'number') { line.quantity = 1 }
+      if (!line.unit) { line.unit = 'job' }
+      if (line.standardPrice === undefined) { line.standardPrice = line.catalogId ? line.price : null }
       if (typeof line.changedFromStandard !== 'boolean') {
         line.changedFromStandard = !line.catalogId || (line.standardPrice != null && line.price !== line.standardPrice)
-        changed = true
       }
       if (typeof line.partsMaterials !== 'boolean') {
         const item = line.catalogId ? data.catalog.find((entry) => entry.id === line.catalogId) : undefined
         line.partsMaterials = isMaterialsCategory(item?.category)
-        changed = true
       }
       if (typeof line.description !== 'string') {
         line.description = ''
-        changed = true
       }
     }
-    if (job.signedTotal === undefined) { job.signedTotal = null; changed = true }
-    if (!Array.isArray(job.originalLines)) { job.originalLines = []; changed = true }
+    if (job.signedTotal === undefined) { job.signedTotal = null }
+    if (!Array.isArray(job.originalLines)) { job.originalLines = [] }
     if (signedJob(job, data) && (job.signedTotal == null || job.originalLines.length === 0)) {
       stampSigned(job)
       changed = true
@@ -900,21 +880,19 @@ function ensureCollections(data: StoreData): boolean {
     if (typeof photo.recordedByName !== 'string') {
       photo.recordedByName = 'Sample demo'
       photo.recordedByUserId = null
-      changed = true
     }
   }
   for (const invoice of data.invoices ?? []) {
     if (typeof invoice.recordedByName !== 'string') {
       invoice.recordedByName = 'Sample demo'
       invoice.recordedByUserId = null
-      changed = true
     }
   }
   for (const entry of data.auditLog) {
-    if (entry.userId === undefined) { entry.userId = null; changed = true }
+    if (entry.userId === undefined) { entry.userId = null }
   }
   for (const user of data.users) {
-    if (user.nameConfirmed === undefined) { user.nameConfirmed = true; changed = true }
+    if (user.nameConfirmed === undefined) { user.nameConfirmed = true }
   }
   if (!data.settings.reviewUrl || data.settings.reviewUrl.includes('example.com')) {
     data.settings.reviewUrl = REVIEW_URL
@@ -1112,6 +1090,7 @@ export class Store {
   private pullInFlight: Promise<unknown> | null = null
   private lastPullAt = 0
   private pullBackoffUntil = 0
+  private pullRetryTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private file: string, options?: { data?: StoreData; backend?: 'file' | 'postgres' | 'memory'; db?: Db | null }) {
     this.backend = options?.backend ?? (pilotMemory() ? 'memory' : 'file')
@@ -1177,7 +1156,7 @@ export class Store {
       })
       const store = new Store(file, { data: loaded, backend: 'postgres', db })
       store.documentVersion = record?.version ?? 0
-      if (added || zelleChanged || shifted) await store.persist(store.data)
+      if (added || zelleChanged || shifted) await store.persistBootMigrations()
       bootLog('storage', { status: 'ok', backend: 'postgres', jobs: store.data.jobs.length, version: store.documentVersion })
       await store.finishBoot()
       return store
@@ -1259,8 +1238,33 @@ export class Store {
   }
 
   async close() {
+    if (this.pullRetryTimer) clearTimeout(this.pullRetryTimer)
+    this.pullRetryTimer = null
     if (this.db) await this.db.end()
     this.db = null
+  }
+
+  /** Save a boot migration. A stale copy is re-read and the defaults are applied again. */
+  private async persistBootMigrations() {
+    let write = true
+    await retryOnStaleCopy(
+      async () => {
+        if (!write) return
+        await this.persist(this.data)
+      },
+      async () => {
+        bootLog('boot-persist-retry', { status: 'retry', version: this.documentVersion })
+        if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+        const record = await readAppRecord(this.db)
+        if (!record) throw new Error('The saved copy is missing.')
+        this.data = record.document
+        this.documentVersion = record.version
+        const added = ensureCollections(this.data)
+        const zelleChanged = this.data.settings ? normalizeZelleSettings(this.data.settings) : false
+        const shifted = shiftSampleDates(this.data)
+        write = added || zelleChanged || shifted
+      },
+    )
   }
 
   private async persist(data: StoreData) {
@@ -5626,8 +5630,14 @@ export class Store {
       })
       .catch((error: unknown) => {
         this.lastPullAt = Date.now()
-        if (bootErrorStatus(error) === 429) this.pullBackoffUntil = Date.now() + PULL_BACKOFF_MS
-        bootLog(reason, { status: 'error', statusCode: bootErrorStatus(error), message: bootErrorMessage(error) })
+        const limited = bootErrorStatus(error) === 429
+        if (limited) this.pullBackoffUntil = Date.now() + pullBackoffMs()
+        if (limited && options.quiet) {
+          bootLog(reason, { status: 'backoff', statusCode: 429, message: bootErrorMessage(error) })
+          this.scheduleQuietPullRetry(reason, options.fetchImpl)
+        } else {
+          bootLog(reason, { status: 'error', statusCode: bootErrorStatus(error), message: bootErrorMessage(error) })
+        }
         throw error
       })
       .finally(() => {
@@ -5641,6 +5651,16 @@ export class Store {
       if (options.quiet) return { ran: false as const, reason: 'error' as const }
       throw error
     }
+  }
+
+  private scheduleQuietPullRetry(reason: string, fetchImpl?: typeof fetch) {
+    if (this.pullRetryTimer) return
+    const waitMs = Math.max(0, this.pullBackoffUntil - Date.now())
+    this.pullRetryTimer = setTimeout(() => {
+      this.pullRetryTimer = null
+      void this.pullHighLevelIfDue(`${reason}-retry`, { quiet: true, fetchImpl }).catch(() => undefined)
+    }, waitMs)
+    this.pullRetryTimer.unref?.()
   }
 
   async pullHighLevelForOffice(fetchImpl: typeof fetch = globalThis.fetch) {
@@ -5693,7 +5713,7 @@ export class Store {
       })
       .catch((error: unknown) => {
         this.lastPullAt = Date.now()
-        if (bootErrorStatus(error) === 429) this.pullBackoffUntil = Date.now() + PULL_BACKOFF_MS
+        if (bootErrorStatus(error) === 429) this.pullBackoffUntil = Date.now() + pullBackoffMs()
         throw error
       })
       .finally(() => {
