@@ -26,7 +26,7 @@ export function jobMoney(data: StoreData, job: Job): JobMoney {
 }
 
 export function isDnd(job: Job): boolean {
-  return job.source === 'mister_brush'
+  return job.source === 'mister_brush' || job.doNotMessage === true
 }
 
 export type StatementLine = {

@@ -606,6 +606,7 @@ export function TapFlow() {
 export function LinkFlow() {
   usePage('Pay link', true)
   const { id, job, customer, summary, data } = useJob()
+  const { session } = useSession()
   const save = useSave()
   const [link, setLink] = useState<PayLink | null>(null)
   const [qr, setQr] = useState('')
@@ -665,7 +666,7 @@ export function LinkFlow() {
       {dnd ? (
         <div className="card stack">
           <strong>Do not text or email this customer.</strong>
-          <p>Mister Brush jobs are do-not-disturb. They can still pay on this phone.</p>
+          <p>{session?.role === 'technician' ? 'They can still pay on this phone.' : 'Mister Brush jobs are do-not-disturb. They can still pay on this phone.'}</p>
         </div>
       ) : (
         <>

@@ -105,6 +105,7 @@ function weekGroups(data: { jobs: Job[]; today: string }, session: { role: strin
 
 export function JobCard({ job }: { job: Job }) {
   const { data } = useData()
+  const { session } = useSession()
   const customer = data.customers.find((item) => item.id === job.customerId)
   const summary = jobMoney(data, job)
   const tech = data.techs.find((item) => item.id === job.techId)
@@ -119,7 +120,7 @@ export function JobCard({ job }: { job: Job }) {
       <div className="chips">
         <StatusChip status={job.status} />
         <PayChip state={summary.state} />
-        {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
+        {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
         {tech && <span className="chip">{tech.name.split(' ')[0]}</span>}
       </div>
     </Link>
@@ -130,6 +131,7 @@ export function JobDetail() {
   usePage('Job', true)
   const { id = '' } = useParams()
   const { data, reload } = useData()
+  const { session } = useSession()
   const save = useSave()
   const [linkNote, setLinkNote] = useState('')
   const [textNote, setTextNote] = useState('')
@@ -178,7 +180,7 @@ export function JobDetail() {
         <p>{address}</p>
         <p className="muted">{formatWindow(job.start, job.end)}</p>
         {notes && <p className="show-notes" data-testid="job-notes">{notes}</p>}
-        {dnd && <p className="small">Mister Brush - do not text</p>}
+        {dnd && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
         <div className="show-contact">
           {call ? <a href={call} data-testid="job-call">Call</a> : <span>Call</span>}
           {text ? <a href={text} data-testid="job-text">Text</a> : <span>Text</span>}
@@ -282,6 +284,7 @@ export function NotesPage() {
   usePage('Notes', true)
   const { id = '' } = useParams()
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const job = data.jobs.find((item) => item.id === id)
   const [customerNotes, setCustomerNotes] = useState(job?.customerNotes ?? '')
@@ -296,15 +299,17 @@ export function NotesPage() {
       className="pad stack"
       onSubmit={(event) => {
         event.preventDefault()
-        void save.run(() => save.patch(`/api/jobs/${job.id}`, { customerNotes, officeNotes }))
+          void save.run(() => save.patch(`/api/jobs/${job.id}`, session?.role === 'technician' ? { customerNotes } : { customerNotes, officeNotes }))
       }}
     >
       <label className="field">Note for the visit
         <textarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} />
       </label>
-      <label className="field">Office note
-        <textarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} />
-      </label>
+      {session?.role !== 'technician' && (
+        <label className="field">Office note
+          <textarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} />
+        </label>
+      )}
       {save.error && <p className="error">{save.error}</p>}
       <button className="btn" type="submit" disabled={save.pending}>Save notes</button>
     </form>
@@ -412,6 +417,7 @@ export function SendDocumentPage() {
   const [params] = useSearchParams()
   const kind = params.get('kind') === 'estimate' ? 'estimate' : 'invoice'
   const estimateId = params.get('estimate') ?? ''
+  const { session } = useSession()
   const save = useSave()
   const [preview, setPreview] = useState<DocumentPreview | null>(null)
   const [message, setMessage] = useState('')
@@ -445,7 +451,7 @@ export function SendDocumentPage() {
       </label>
       <p className="small muted">From (470) 470-4078 and support@expressairsolutions.com. Nothing is sent until you press Send.</p>
       {preview.dnd && (
-        <p className="error" data-testid="dnd-warning">Mister Brush / do not text. Type SEND to send while on site.</p>
+        <p className="error" data-testid="dnd-warning">{session?.role === 'technician' ? 'Do not text this customer. Type SEND to send while on site.' : 'Mister Brush / do not text. Type SEND to send while on site.'}</p>
       )}
       {preview.dnd && (
         <label className="field">Type SEND
@@ -549,11 +555,13 @@ export function ChatPage() {
 
 export function SendReviewButton({ jobId }: { jobId: string }) {
   const { data, reload } = useData()
+  const { session } = useSession()
   const save = useSave()
   const [detail, setDetail] = useState('')
   const job = data.jobs.find((item) => item.id === jobId)
   const prior = data.reviews.find((review) => review.jobId === jobId && review.sent)
   if (!job) return null
+  if (isDnd(job) && session?.role === 'technician') return null
   if (isDnd(job)) return <p data-testid="review-not-sent">Not sent (Mister Brush/DND)</p>
   const channels = prior?.channels ?? []
   const sentLabel = prior

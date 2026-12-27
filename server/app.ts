@@ -8,6 +8,7 @@ import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
+import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
 import { HttpError, Store } from './store.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -128,6 +129,19 @@ export function createApp(dataFile: string, existing?: Store) {
       return
     }
     verifyAccessToken(token).then((viewer) => runAs(viewer, () => next())).catch(next)
+  })
+
+  app.use('/api', (req, res, next) => {
+    const send = res.json.bind(res)
+    res.json = ((body: unknown) => {
+      const viewer = currentViewer()
+      const technician = viewer?.role === 'technician' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'technician')
+      const pathName = req.originalUrl.split('?')[0] ?? ''
+      const customerFacing = pathName.startsWith('/api/pay/') || pathName.startsWith('/api/change-orders/')
+      if (technician && !customerFacing) return send(hidePartnerFromTech(body))
+      return send(body)
+    }) as typeof res.json
+    next()
   })
 
   app.get('/zelle-qr.png', (_req, res) => {
@@ -316,8 +330,8 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json({ integrations: INTEGRATIONS })
   })
 
-  app.get('/api/bootstrap', asyncRoute(async (_req, res) => {
-    res.json(await store.bootstrap())
+  app.get('/api/bootstrap', asyncRoute(async (req, res) => {
+    res.json(await store.bootstrap(req.get('x-demo-role')))
   }))
 
   app.post('/api/demo/reset', asyncRoute(async (_req, res) => {
@@ -528,7 +542,7 @@ export function createApp(dataFile: string, existing?: Store) {
   }))
 
   app.post('/api/reviews', asyncRoute(async (req, res) => {
-    res.json(await store.sendReview(String(req.body?.jobId ?? '')))
+    res.json(await store.sendReview(String(req.body?.jobId ?? ''), req.get('x-demo-role')))
   }))
 
   app.post('/api/estimates', asyncRoute(async (req, res) => {
@@ -574,12 +588,14 @@ export function createApp(dataFile: string, existing?: Store) {
   }
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    const viewer = currentViewer()
+    const technician = viewer?.role === 'technician' || (!viewer && authPlan().mode === 'demo' && _req.get('x-demo-role') === 'technician')
     if (error instanceof HttpError || error instanceof AccessError) {
-      res.status(error.status).json({ error: error.message })
+      res.status(error.status).json({ error: technician ? scrubPartnerText(error.message) : error.message })
       return
     }
     const message = error instanceof Error ? error.message : 'Something went wrong.'
-    res.status(500).json({ error: message })
+    res.status(500).json({ error: technician ? scrubPartnerText(message) : message })
   })
 
   return { app, store }

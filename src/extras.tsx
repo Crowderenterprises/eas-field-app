@@ -124,10 +124,15 @@ export function MoneyPage() {
 
 export function Statement({ techId, allowPayout = false }: { techId: string; allowPayout?: boolean }) {
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const [amount, setAmount] = useState(50)
-  const statement = techStatement(data, techId)
-  if (!statement) return <div className="pad">Technician not found.</div>
+  const techView = session?.role === 'technician'
+  const prepared = techView ? data.techPay?.find((entry) => entry.techId === techId) : null
+  const statement = prepared
+    ? { tech: data.techs.find((tech) => tech.id === techId), lines: prepared.lines, earned: prepared.earned, tips: prepared.tips, tipPay: prepared.tipPay, paidOut: prepared.paidOut, balance: prepared.balance }
+    : techStatement(data, techId)
+  if (!statement?.tech) return <div className="pad">Technician not found.</div>
   return (
     <div className="stack" style={{ marginTop: 12 }}>
       <section className="card stack">
@@ -139,14 +144,14 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         <div className="between"><span>Tip pay for this tech</span><span className="money">{money(statement.tipPay ?? 0)}</span></div>
         <p className="small muted">This summary is only for this technician. A later pay-rule change does not rewrite a completed job.</p>
         <div className="between"><span>Sample payouts</span><span className="money">{money(statement.paidOut)}</span></div>
-        <p className="small muted">{payModeLabel(statement.tech.payMode)}. Tips go 100% to this technician and stay out of the commission balance. Mister Brush jobs pay commission on Express Air’s half only.</p>
+        <p className="small muted">{payModeLabel(statement.tech.payMode)}. Tips go 100% to this technician and stay out of the commission balance.{techView ? '' : ' Mister Brush jobs pay commission on Express Air’s half only.'}</p>
       </section>
       {statement.lines.map((line) => {
         const customer = data.customers.find((item) => item.id === line.customerId)
         return (
           <article key={line.paymentId} className="card">
             <div className="between"><strong>{customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
-            <p className="muted">{formatDay(line.date, false)} · collected {money(line.amount)}{line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
+            <p className="muted">{formatDay(line.date, false)} · collected {money(line.amount)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
             <p className="small muted">{line.calculation}</p>
           </article>
         )
@@ -199,6 +204,7 @@ export function CustomerPage() {
   usePage('Customer', true)
   const { id = '' } = useParams()
   const { data } = useData()
+  const { session } = useSession()
   const customer = data.customers.find((item) => item.id === id)
   if (!customer) return <div className="pad">Customer not found.</div>
   const jobs = data.jobs.filter((job) => job.customerId === id).sort((a, b) => b.date.localeCompare(a.date))
@@ -218,7 +224,7 @@ export function CustomerPage() {
           <Link key={job.id} to={`/jobs/${job.id}`} className="card">
             <div className="between"><span>{formatDay(job.date, false)}</span><PayChip state={summary.state} /></div>
             <p>{job.lines.map((line) => line.name).join(', ')}</p>
-            {isDnd(job) && <p className="small">Mister Brush - do not text</p>}
+            {isDnd(job) && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
           </Link>
         )
       })}

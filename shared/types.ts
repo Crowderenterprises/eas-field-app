@@ -98,6 +98,7 @@ export type Job = {
   end: string
   status: JobStatus
   source: JobSource
+  doNotMessage?: boolean
   lines: JobLine[]
   customerNotes: string
   officeNotes: string

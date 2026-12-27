@@ -7,7 +7,7 @@ import { nyDateISO, round2 } from '../shared/format.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
 import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
-import { isDnd, jobMoney, jobPrice } from '../shared/selectors.ts'
+import { isDnd, jobMoney, jobPrice, techStatement } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { payLinkSms } from '../shared/payLinkMessage.ts'
 import { reviewRequestPlan } from '../shared/reviewMessage.ts'
@@ -874,10 +874,33 @@ export class Store {
     return task
   }
 
-  bootstrap() {
+  bootstrap(demoRole?: string | null) {
     return this.read((data) => {
       const viewer = currentViewer()
       const source = viewer ? scopeStore(data, viewer) : data
+      const technician = viewer?.role === 'technician' || (!viewer && demoRole === 'technician')
+      const techIds = viewer?.role === 'technician' && viewer.techId ? [viewer.techId] : source.techs.map((tech) => tech.id)
+      const techPay = technician
+        ? techIds.flatMap((techId) => {
+          const statement = techStatement(source, techId)
+          if (!statement) return []
+          return [{
+            techId,
+            earned: statement.earned,
+            tips: statement.tips,
+            tipPay: statement.tipPay,
+            paidOut: statement.paidOut,
+            balance: statement.balance,
+            lines: statement.lines.map((line) => ({
+              ...line,
+              techId,
+              source: 'direct' as const,
+              partner: 0,
+              calculation: line.partner ? `Commission ${line.commission.toFixed(2)}.` : line.calculation,
+            })),
+          }]
+        })
+        : undefined
       return {
         ...clone(withoutSecrets(source)),
         today: nyDateISO(),
@@ -888,6 +911,7 @@ export class Store {
           ? data.settings.tapToPayProvider
           : tapAppFromEnv(),
         stripeTerminalIosUrl: terminalIosUrl(process.env.STRIPE_TERMINAL_IOS_URL),
+        ...(techPay ? { techPay } : {}),
       }
     })
   }
@@ -2931,11 +2955,13 @@ export class Store {
     return this.sendReview(jobId)
   }
 
-  async sendReview(jobId: string) {
+  async sendReview(jobId: string, demoRole?: string | null) {
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, jobId)
       if (job.status !== 'completed') throw new HttpError(400, 'Finish the job before asking for a review.')
+      const viewer = currentViewer()
+      const technician = viewer?.role === 'technician' || (!viewer && demoRole === 'technician')
       const prior = data.reviews.find((entry) => entry.jobId === jobId && entry.sent)
       if (prior) {
         const channels = prior.channels ?? (prior.channel === 'both' ? ['sms', 'email'] : [prior.channel === 'email' ? 'email' : 'sms'])
@@ -2980,6 +3006,7 @@ export class Store {
           text: 'Not sent (Mister Brush/DND)',
           createdAt: new Date().toISOString(),
         })
+        if (technician) throw new HttpError(403, 'Review request was not sent.')
         return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: 'Not sent (Mister Brush/DND)' }
       }
       if (plan.skip === 'neither') {

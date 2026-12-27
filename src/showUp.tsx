@@ -5,6 +5,7 @@ import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { navigateLinks, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import type { Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
+import { useSession } from './session.tsx'
 
 export function jobIsSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: Job) {
   if (job.paySignedAt && job.paySignName) return true
@@ -14,6 +15,7 @@ export function jobIsSigned(data: { estimates: { status: string; jobId: string |
 
 export function ShowUpCard({ job }: { job: Job }) {
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const [note, setNote] = useState('')
   const customer = data.customers.find((item) => item.id === job.customerId)
@@ -47,7 +49,7 @@ export function ShowUpCard({ job }: { job: Job }) {
       <p>{address}</p>
       {started && <p className="muted">{job.lines.map((line) => line.name).join(', ')}</p>}
       {notes && <p className="show-notes" data-testid={`show-notes-${job.id}`}>{notes}</p>}
-      {dnd && <p className="small">Mister Brush - do not text</p>}
+      {dnd && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
 
       {job.status === 'scheduled' && (
         <button className="btn tap-launch" type="button" data-testid={`on-my-way-${job.id}`} disabled={save.pending} onClick={() => void onMyWay()}>
