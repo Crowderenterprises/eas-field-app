@@ -481,6 +481,22 @@ export type CrmLink = {
   localId: string
   remoteId: string
   updatedAt: string
+  /** Last HighLevel assigned user seen on this appointment. Used so a pull does not wipe an office assignment. */
+  assignedUserId?: string
+}
+
+export type PayoutWeekStatus = 'pending' | 'approved' | 'paid'
+
+export type PayoutWeek = {
+  id: string
+  techId: string
+  weekStart: string
+  weekEnd: string
+  status: PayoutWeekStatus
+  amount: number
+  updatedAt: string
+  paidAt: string | null
+  note: string
 }
 
 export type SyncPlanRow = {
@@ -514,6 +530,7 @@ export type StoreData = {
   timeEntries: TimeEntry[]
   reviews: ReviewRequest[]
   payouts: Payout[]
+  payoutWeeks?: PayoutWeek[]
   cashHandoffs: CashHandoff[]
   settlements: Settlement[]
   activity: Activity[]

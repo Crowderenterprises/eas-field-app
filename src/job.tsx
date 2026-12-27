@@ -17,6 +17,7 @@ import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
 import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
+import { JobWeek } from './jobWeek.tsx'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -47,7 +48,6 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
   const todayJobs = data.jobs
     .filter((job) => job.status !== 'cancelled' && job.date === data.today && (!seesOwnTechJobs(session) || job.techId === session?.techId))
     .sort((a, b) => a.start.localeCompare(b.start))
-  const showToday = mode === 'today' || mode === 'week'
   const [selectedId, setSelectedId] = useState('')
   const [legs, setLegs] = useState<Record<string, string>>({})
   const [homeDrive, setHomeDrive] = useState('')
@@ -62,9 +62,9 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
         <Link to="/upcoming" className={mode === 'upcoming' ? 'active' : ''}>Upcoming</Link>
         <Link to="/past" className={mode === 'past' ? 'active' : ''}>Past</Link>
       </nav>
-      {mode === 'week' && <p className="muted">Monday to Sunday, this week and last week.</p>}
-      {!seesOwnTechJobs(session) && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
-      {showToday && (
+      {mode === 'week' && <JobWeek />}
+      {mode !== 'week' && !seesOwnTechJobs(session) && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
+      {mode === 'today' && (
         <section className="stack" data-testid="today-show-up">
           <h2>Today</h2>
           {todayJobs.length === 0 && <p className="muted">Nothing on the list today.</p>}
@@ -86,14 +86,13 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
           {homeDrive && <p className="small" data-testid="drive-home">{homeDrive}</p>}
         </section>
       )}
-      {mode === 'week' && <h2>This week</h2>}
-      {jobs.length === 0 && mode !== 'today' && (
+      {jobs.length === 0 && mode !== 'today' && mode !== 'week' && (
         <div className="card">
-          <h2>{mode === 'week' ? 'No jobs this week or last week.' : mode === 'upcoming' ? 'No upcoming jobs.' : 'No past jobs yet.'}</h2>
+          <h2>{mode === 'upcoming' ? 'No upcoming jobs.' : 'No past jobs yet.'}</h2>
           <p className="muted">The office can add one from the dispatch board.</p>
         </div>
       )}
-      {mode !== 'today' && [...groups.entries()].map(([date, list]) => (
+      {mode !== 'today' && mode !== 'week' && [...groups.entries()].map(([date, list]) => (
         <section className="stack" key={date}>
           <h2>{formatDay(date)}</h2>
           {list.map((job) => <JobCard key={job.id} job={job} />)}

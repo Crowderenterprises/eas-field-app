@@ -205,7 +205,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
           </nav>
         )}
         <nav className="tabbar" aria-label="Technician">
-          <Tab to="/today" label="Jobs" icon="jobs" />
+          <Tab to="/week" label="Jobs" icon="jobs" />
           <Tab to="/route" label="Route" icon="route" />
           <Tab to="/more" label="More" icon="more" />
         </nav>
@@ -231,6 +231,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         ) : (
           <>
         <NavLink to="/office" end className={({ isActive }) => (isActive ? 'active' : '')}>Dashboard</NavLink>
+        <NavLink to="/week" className={({ isActive }) => (isActive ? 'active' : '')}>Jobs</NavLink>
         <NavLink to="/office/dispatch" className={({ isActive }) => (isActive ? 'active' : '')}>Dispatch</NavLink>
         <NavLink to="/office/customers" className={({ isActive }) => (isActive ? 'active' : '')}>Customers</NavLink>
         <NavLink to="/office/jobs/new" className={({ isActive }) => (isActive ? 'active' : '')}>New job</NavLink>
@@ -254,7 +255,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         <div className="office-top">
           <RefreshButton />
           <ThemeSwitch />
-          {hasOfficeTechSwitch(session) && <Link className="btn secondary inline" to="/today" data-testid="my-jobs">My jobs</Link>}
+          {hasOfficeTechSwitch(session) && <Link className="btn secondary inline" to="/week" data-testid="my-jobs">My jobs</Link>}
           <AccountBar />
         </div>
         <Ribbon />
@@ -271,6 +272,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         ) : (
           <>
             <Tab to="/office" label="Home" icon="home" />
+            <Tab to="/week" label="Jobs" icon="jobs" />
             <Tab to="/office/dispatch" label="Board" icon="board" />
             <Tab to="/office/customers" label="Customers" icon="search" />
             <Tab to="/office/money" label="Money" icon="money" />
@@ -410,7 +412,7 @@ export function WhoButton() {
                   className="choice"
                   type="button"
                   data-testid={`switch-${tech.id}`}
-                  onClick={() => pick({ role: 'technician', techId: tech.id, name: tech.name }, '/today')}
+                  onClick={() => pick({ role: 'technician', techId: tech.id, name: tech.name }, '/week')}
                 >
                   <span className="dot" style={{ background: tech.color }} />
                   <span>

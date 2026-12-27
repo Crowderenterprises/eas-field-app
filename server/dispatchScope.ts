@@ -82,6 +82,7 @@ export function scopeDispatcher(data: StoreData): StoreData {
     })),
     changeOrders: [],
     payouts: [],
+    payoutWeeks: [],
     cashHandoffs: [],
     crmOutbox: [],
     unmatchedPayments: [],

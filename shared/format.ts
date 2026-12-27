@@ -74,6 +74,12 @@ export function pilotWeekBounds(today: string): { start: string; end: string } {
   return { start: addDays(thisWeek.start, -7), end: thisWeek.end }
 }
 
+/** Technicians can open last week, this week, and next week. */
+export function techCalendarBounds(today: string): { start: string; end: string } {
+  const thisWeek = weekRange(today)
+  return { start: addDays(thisWeek.start, -7), end: addDays(thisWeek.end, 7) }
+}
+
 export function weekRange(isoDate: string): { start: string; end: string } {
   const [y, m, d] = isoDate.split('-').map(Number)
   const weekday = new Date(Date.UTC(y, m - 1, d, 12)).getUTCDay()

@@ -71,7 +71,7 @@ export function stripeKeyKind(secret: string | undefined | null): KeyKind {
   const key = secret?.trim() ?? ''
   if (!key) return 'missing'
   if (key.startsWith('sk_live_') || key.startsWith('rk_live_')) return 'live'
-  if (key.startsWith('sk_test_') || key.startsWith('rk_test_')) return 'test'
+  if (key.startsWith('sk_test_') || key.startsWith('rk_test_') || key.startsWith('rkcs_test_')) return 'test'
   return 'invalid'
 }
 
@@ -192,11 +192,26 @@ export function methodFromStripe(preview: {
 }
 
 export async function createStripeTestCheckout(
-  input: { secret: string; token: string; jobId: string; jobCode?: string; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
+  input: { secret: string; token: string; jobId: string; jobCode?: string; tipCents?: number; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<CheckoutStart> {
   const problem = keyProblem(input.secret)
   if (problem) return { ok: false, reason: problem }
+  let customerId = ''
+  try {
+    const created = await fetchImpl('https://api.stripe.com/v1/customers', {
+      method: 'POST',
+      headers: authHeaders(input.secret, true),
+      body: new URLSearchParams({ description: `EAS one-time ${input.jobCode || input.jobId}` }).toString(),
+    })
+    const customer = await created.json().catch(() => null) as { id?: string; livemode?: boolean } | null
+    if (!created.ok || !customer?.id?.startsWith('cus_') || liveRejected(customer.livemode, input.secret)) {
+      return { ok: false, reason: customer && liveRejected(customer.livemode, input.secret) ? 'live_session' : 'stripe_error' }
+    }
+    customerId = customer.id
+  } catch {
+    return { ok: false, reason: 'stripe_error' }
+  }
   const lines = input.lines.filter((line) => Number.isInteger(line.amountCents) && line.amountCents > 0)
   const amountCents = lines.reduce((sum, line) => sum + line.amountCents, 0)
   if (lines.length === 0 || amountCents < 50 || amountCents > 99999999) {
@@ -211,11 +226,15 @@ export async function createStripeTestCheckout(
     'metadata[jobId]': input.jobId,
     'metadata[job_id]': input.jobId,
     'metadata[eas_ref]': input.jobCode || input.jobId,
+    'metadata[tipCents]': String(input.tipCents ?? 0),
     'payment_intent_data[description]': input.jobCode || input.jobId,
     'payment_intent_data[metadata][payToken]': input.token,
     'payment_intent_data[metadata][jobId]': input.jobId,
     'payment_intent_data[metadata][job_id]': input.jobId,
     'payment_intent_data[metadata][eas_ref]': input.jobCode || input.jobId,
+    'payment_intent_data[metadata][tipCents]': String(input.tipCents ?? 0),
+    integration_identifier: `eas_checkout_${Math.random().toString(36).slice(2, 10).replace(/[^a-z]/g, 'x').padEnd(8, 'x')}`,
+    customer: customerId,
     ...ONE_TIME_CHECKOUT_FIELDS,
   }
   if (input.surchargeMayApply) {

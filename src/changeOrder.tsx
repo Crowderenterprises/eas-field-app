@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { UPSELL_IDS } from '../shared/changeOrders.ts'
+import { diffLines, snapshotLines, UPSELL_IDS } from '../shared/changeOrders.ts'
 import { money } from '../shared/format.ts'
 import { commitLinePrice, commitQuantity } from '../shared/numberField.ts'
 import type { CatalogItem, ChangeOrder } from '../shared/types.ts'
@@ -8,6 +8,7 @@ import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
+import { jobIsSigned } from './showUp.tsx'
 import { ActionError, Logo, usePage } from './ui.tsx'
 
 type DraftLine = {
@@ -33,13 +34,14 @@ export function JobItemsPage() {
   const navigate = useNavigate()
   const job = data.jobs.find((item) => item.id === id)
   const pending = (data.changeOrders ?? []).find((order) => order.jobId === id && order.status === 'pending')
-  const signed = Boolean(job && ((job.paySignedAt && job.paySignName) || data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId))))
+  const signed = Boolean(job && jobIsSigned(data, job))
   const [lines, setLines] = useState<DraftLine[]>([])
   const [customName, setCustomName] = useState('')
   const [customPrice, setCustomPrice] = useState('')
   const [customQty, setCustomQty] = useState('1')
   const [customDescription, setCustomDescription] = useState('')
   const [bookOpen, setBookOpen] = useState(false)
+  const [noChangeNote, setNoChangeNote] = useState('')
 
   useEffect(() => {
     if (!job) return
@@ -53,6 +55,10 @@ export function JobItemsPage() {
       price: line.price,
     })))
   }, [job, pending])
+
+  useEffect(() => {
+    setNoChangeNote('')
+  }, [job?.id])
 
   if (!job) return <div className="pad">Job not found.</div>
 
@@ -69,8 +75,13 @@ export function JobItemsPage() {
     }))
   }
 
+  function editLines(update: (current: DraftLine[]) => DraftLine[]) {
+    setNoChangeNote('')
+    setLines(update)
+  }
+
   function addCatalog(item: CatalogItem) {
-    setLines((current) => [...current, {
+    editLines((current) => [...current, {
       id: newId(),
       catalogId: item.id,
       name: item.name,
@@ -83,6 +94,21 @@ export function JobItemsPage() {
   async function persist(next: DraftLine[]) {
     const saved = committed(next)
     setLines(saved)
+    if (signed) {
+      const diff = diffLines(snapshotLines(job!.lines), saved.map((line) => ({
+        id: line.id,
+        catalogId: line.catalogId,
+        name: line.name,
+        description: line.description,
+        quantity: line.quantity,
+        price: line.price,
+      })))
+      if (diff.added.length + diff.removed.length + diff.changed.length === 0) {
+        setNoChangeNote('Change an item before saving.')
+        return
+      }
+    }
+    setNoChangeNote('')
     const result = await save.run(() => save.post<{ mode: string; changeOrder: ChangeOrder | null }>(`/api/jobs/${job!.id}/items`, { lines: saved }))
     if (result?.changeOrder) navigate(`/jobs/${job!.id}/change-order`)
     else if (result) navigate(`/jobs/${job!.id}`)
@@ -118,7 +144,7 @@ export function JobItemsPage() {
         <section className="card stack" key={line.id}>
           <strong>{line.name}</strong>
           <label className="field">Description
-            <textarea value={line.description} rows={3} onChange={(event) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
+            <textarea value={line.description} rows={3} onChange={(event) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
           </label>
           <div className="row">
             <label className="field">Qty
@@ -126,8 +152,8 @@ export function JobItemsPage() {
                 value={line.quantity}
                 draft={line.qtyText}
                 testId={`qty-${line.id}`}
-                onDraft={(text) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, qtyText: text } : row))}
-                onCommit={(next) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: next, qtyText: undefined } : row))}
+                onDraft={(text) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, qtyText: text } : row))}
+                onCommit={(next) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: next, qtyText: undefined } : row))}
               />
             </label>
             <label className="field">Price
@@ -135,18 +161,18 @@ export function JobItemsPage() {
                 value={line.price}
                 draft={line.priceText}
                 testId={`price-${line.id}`}
-                onDraft={(text) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, priceText: text } : row))}
-                onCommit={(next) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, price: next, priceText: undefined } : row))}
+                onDraft={(text) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, priceText: text } : row))}
+                onCommit={(next) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, price: next, priceText: undefined } : row))}
               />
             </label>
           </div>
-          <button className="btn ghost" type="button" onClick={() => setLines((current) => current.filter((row) => row.id !== line.id))}>Remove</button>
+          <button className="btn ghost" type="button" onClick={() => editLines((current) => current.filter((row) => row.id !== line.id))}>Remove</button>
         </section>
       ))}
       <form className="card stack" onSubmit={(event) => {
         event.preventDefault()
         if (!customName || !customPrice) return
-        setLines((current) => [...current, {
+        editLines((current) => [...current, {
           id: newId(),
           catalogId: null,
           name: customName,
@@ -160,8 +186,8 @@ export function JobItemsPage() {
         setCustomDescription('')
       }}>
         <strong>Custom line</strong>
-        <input placeholder="Description" value={customName} onChange={(event) => setCustomName(event.target.value)} />
-        <input placeholder="Details" value={customDescription} onChange={(event) => setCustomDescription(event.target.value)} />
+        <input placeholder="Description" value={customName} onChange={(event) => { setNoChangeNote(''); setCustomName(event.target.value) }} />
+        <input placeholder="Details" value={customDescription} onChange={(event) => { setNoChangeNote(''); setCustomDescription(event.target.value) }} />
         <div className="row">
           <QuantityField
             value={commitQuantity(customQty || '1')}
@@ -175,6 +201,7 @@ export function JobItemsPage() {
         <button className="btn secondary" type="submit">Add custom line</button>
       </form>
       <p className="money">New total {money(total)}</p>
+      {noChangeNote && <p className="error" role="alert" data-testid="change-order-no-change">{noChangeNote}</p>}
       <ActionError message={save.error} />
       <button className="btn" type="button" data-testid="save-job-items" disabled={save.pending || lines.length === 0} onClick={() => void persist(lines)}>
         {signed ? 'Save change order' : 'Save estimate items'}

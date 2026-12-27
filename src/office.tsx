@@ -5,6 +5,7 @@ import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { addDays, formatDay, formatTime, money, round2, weekdayShort } from '../shared/format.ts'
 import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
 import { dashboard, jobMoney, jobPrice, payoutBreakdown, settlementReport, techStatement } from '../shared/selectors.ts'
+import { jobPayCode } from '../shared/jobNumber.ts'
 import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
@@ -862,13 +863,14 @@ export function SettlementPage() {
           <section key={tech.id} className="card stack" data-testid={`settlement-${tech.id}`}>
             <div className="between"><strong>{tech.name}</strong><span className="money">{money(statement.net)}</span></div>
             <div className="between"><span>Jobs</span><span data-testid={`jobs-${tech.id}`}>{breakdown.jobs}</span></div>
-            <div className="between"><span>Collected services</span><span className="money" data-testid={`collected-${tech.id}`}>{money(breakdown.collected)}</span></div>
+            <div className="between"><span>Services total</span><span className="money" data-testid={`collected-${tech.id}`}>{money(breakdown.collected)}</span></div>
             <p className="small muted">Service amount collected, excluding tips, card surcharge, and sales tax.</p>
             <div className="between"><span>Commission {rateLabel}</span><span className="money" data-testid={`commission-${tech.id}`}>{money(breakdown.commission)}</span></div>
             <div className="between"><span>Refunds adjustment</span><span className="money" data-testid={`refunds-${tech.id}`}>{money(breakdown.refunds)}</span></div>
-            <div className="between"><span>Card, tap, and Zelle tips (added)</span><span className="money" data-testid={`card-tips-${tech.id}`}>{money(breakdown.cardTips)}</span></div>
+            <p className="small muted">Refunded services already reduced the commission. They are not subtracted again.</p>
+            <div className="between"><span>Tips</span><span className="money" data-testid={`card-tips-${tech.id}`}>{money(breakdown.cardTips)}</span></div>
             <div className="between"><span>Cash tips (shown, not added)</span><span className="money" data-testid={`cash-tips-${tech.id}`}>{money(breakdown.cashTips)}</span></div>
-            <div className="between"><span>Cash held (subtracted)</span><span className="money" data-testid={`cash-held-${tech.id}`}>{money(breakdown.cashHeld)}</span></div>
+            <div className="between"><span>Cash held by tech</span><span className="money" data-testid={`cash-held-${tech.id}`}>{money(breakdown.cashHeld)}</span></div>
             {(breakdown.partner > 0 || breakdown.materials > 0) && (
               <>
                 {breakdown.partner > 0 && <div className="between"><span>Mister Brush partner share</span><span className="money" data-testid={`partner-${tech.id}`}>{money(breakdown.partner)}</span></div>}
@@ -880,16 +882,27 @@ export function SettlementPage() {
               <strong className="money payout-net" data-testid={`net-${tech.id}`}>{money(breakdown.net)}</strong>
             </div>
             <p className="small muted">{statement.net >= 0 ? 'The business owes this technician.' : 'This technician owes the business.'}</p>
+            <p className="small" data-testid={`payout-status-${tech.id}`}>Status: {(data.payoutWeeks ?? []).find((row) => row.techId === tech.id && row.weekStart === start)?.status ?? 'pending'}</p>
+            <p className="small muted">Pay date {formatDay(payoutDate, false)}. Net = commission + tips − cash held by tech.</p>
+            {session?.role === 'owner' || session?.role === 'office' ? (
+              <div className="chips">
+                <button className="btn secondary inline" type="button" data-testid={`approve-${tech.id}`} disabled={save.pending} onClick={() => void save.run(() => save.post('/api/payout-weeks', { techId: tech.id, weekStart: start, status: 'approved' }))}>Approve</button>
+                <button className="btn inline" type="button" data-testid={`mark-paid-${tech.id}`} disabled={save.pending} onClick={() => void save.run(() => save.post('/api/payout-weeks', { techId: tech.id, weekStart: start, status: 'paid' }))}>Mark paid</button>
+              </div>
+            ) : null}
             {statement.lines.map((line) => {
               const customer = data.customers.find((item) => item.id === line.customerId)
               return (
                 <article key={line.paymentId} className="stack">
-                  <div className="between"><span>{customer?.name}</span><span className="money">{money(line.commission)}</span></div>
-                  <p className="small muted">Job {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)} · {line.method === 'cash' ? 'cash' : line.method}</p>
+                  <div className="between"><span>{line.jobCode} · {customer?.name}</span><span className="money">{money(line.commission)}</span></div>
+                  <p className="small muted">{formatDay(line.date, false)} · services {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)} · {line.method === 'cash' ? 'cash' : line.method}</p>
                   <p className="small muted">{line.calculation}</p>
                 </article>
               )
             })}
+            {data.jobs.filter((job) => job.techId === tech.id && job.paymentUnknown && job.date >= start && job.date <= weekEnd).map((job) => (
+              <p key={job.id} className="small" data-testid={`unknown-${job.id}`}>{jobPayCode(job)} payment unknown. Not counted in this payout.</p>
+            ))}
             {session?.role === 'owner' && statement.cashHeld > 0 && (
               <form
                 className="stack"
@@ -907,6 +920,26 @@ export function SettlementPage() {
           </section>
         )
       })}
+      <div className="chips">
+        <button className="btn secondary inline" type="button" data-testid="payout-csv" onClick={() => {
+          void fetch(`/api/payouts.csv?start=${encodeURIComponent(start)}`, {
+            headers: {
+              ...(session?.role ? { 'x-demo-role': session.role } : {}),
+              ...(session?.token ? { authorization: `Bearer ${session.token}` } : {}),
+            },
+          }).then(async (res) => {
+            if (!res.ok) return
+            const blob = await res.blob()
+            const url = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = url
+            link.download = 'payout.csv'
+            link.click()
+            URL.revokeObjectURL(url)
+          })
+        }}>Download CSV</button>
+        <button className="btn secondary inline" type="button" data-testid="payout-print" onClick={() => window.print()}>Print stub</button>
+      </div>
       <div className="between">
         <button className="btn secondary inline" type="button" onClick={() => setStart(addDays(start, -7))}>Previous week</button>
         <strong>{weekdayShort(start)} {formatDay(start, false)} – {formatDay(report.end, false)}</strong>

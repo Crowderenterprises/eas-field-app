@@ -41,7 +41,7 @@ describe('owner who is also a technician', () => {
   test('Google sign-in sends an owner with a tech id to the office, and the view switch follows the role', async () => {
     assert.equal(signedInHome('owner'), '/office')
     assert.equal(signedInHome('office'), '/office')
-    assert.equal(signedInHome('technician'), '/today')
+    assert.equal(signedInHome('technician'), '/week')
     assert.equal(signedInHome('dispatcher'), '/office/dispatch')
     assert.equal(hasOfficeTechSwitch({ role: 'owner', techId: 'tech_crowder' }), true)
     assert.equal(hasOfficeTechSwitch({ role: 'office', techId: 'tech_desk' }), true)
@@ -53,7 +53,7 @@ describe('owner who is also a technician', () => {
     const app = readFileSync(path.join(root, 'src/App.tsx'), 'utf8')
     const callback = readFileSync(path.join(root, 'server/app.ts'), 'utf8')
     assert.match(ui, /hasOfficeTechSwitch\(session\) && <Link className="btn secondary inline" to="\/office" data-testid="office-view">Office view<\/Link>/)
-    assert.match(ui, /hasOfficeTechSwitch\(session\) && <Link className="btn secondary inline" to="\/today" data-testid="my-jobs">My jobs<\/Link>/)
+    assert.match(ui, /hasOfficeTechSwitch\(session\) && <Link className="btn secondary inline" to="\/week" data-testid="my-jobs">My jobs<\/Link>/)
     assert.match(app, /signedInHome\(session!\.role\)/)
     assert.equal(app.includes('techId'), false)
     assert.match(callback, /signedInHome\(result\.viewer\.role\)/)
@@ -113,7 +113,7 @@ describe('owner who is also a technician', () => {
       const people = [
         { email: 'owner.sample@example.com', name: 'Mr. Crowder', home: '/office', techId: 'tech_crowder' },
         { email: 'desk.sample@example.com', name: 'Office Desk', home: '/office', techId: '' },
-        { email: 'pat.sample@example.com', name: 'Pat Lee', home: '/today', techId: '' },
+        { email: 'pat.sample@example.com', name: 'Pat Lee', home: '/week', techId: '' },
         { email: 'naomi.sample@example.com', name: 'Naomi', home: '/office/dispatch', techId: '' },
       ]
       for (const person of people) {

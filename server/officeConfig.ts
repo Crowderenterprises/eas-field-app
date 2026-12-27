@@ -84,16 +84,27 @@ export function applyOfficeConfig(data: StoreData, env: NodeJS.ProcessEnv = proc
   }
 }
 
+/** Mr. Crowder's HighLevel user. The pilot has no OFFICE_CONFIG, so this mapping stays in the app. */
+export const CROWDER_HIGHLEVEL_USER_ID = 'IJQgtvjoavGcYSQ8efSD'
+
+const BUILTIN_HIGHLEVEL_USERS: Record<string, string> = {
+  [CROWDER_HIGHLEVEL_USER_ID]: OWNER_TECH_ID,
+}
+
 export function techIdForHighLevelUser(userId: string | undefined, env: NodeJS.ProcessEnv = process.env): string | null {
   const id = userId?.trim()
   if (!id) return null
   const config = readOfficeConfig(env)
   const match = config?.techs.find((tech) => tech.highlevelUserId?.trim() === id)
-  return match?.id ?? null
+  if (match?.id) return match.id
+  return BUILTIN_HIGHLEVEL_USERS[id] ?? null
 }
 
 export function highLevelUserIdForTech(techId: string | null | undefined, env: NodeJS.ProcessEnv = process.env): string {
   const id = techId?.trim()
   if (!id) return ''
-  return readOfficeConfig(env)?.techs.find((tech) => tech.id === id)?.highlevelUserId?.trim() ?? ''
+  const configured = readOfficeConfig(env)?.techs.find((tech) => tech.id === id)?.highlevelUserId?.trim() ?? ''
+  if (configured) return configured
+  const builtin = Object.entries(BUILTIN_HIGHLEVEL_USERS).find(([, tech]) => tech === id)
+  return builtin?.[0] ?? ''
 }

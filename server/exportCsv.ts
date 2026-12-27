@@ -1,4 +1,5 @@
-import { jobPrice } from '../shared/selectors.ts'
+import { jobPayCode } from '../shared/jobNumber.ts'
+import { jobPrice, payoutBreakdown, techStatement } from '../shared/selectors.ts'
 import type { StoreData } from '../shared/types.ts'
 
 function cell(value: string | number | null | undefined) {
@@ -37,6 +38,60 @@ export function invoicesCsv(data: StoreData) {
       invoice.method,
       invoice.createdAt,
     ]),
+  )
+}
+
+export function payoutsCsv(data: StoreData, week: { start: string; end: string; payoutDate?: string }, techId?: string) {
+  const techs = data.techs.filter((tech) => tech.active && (!techId || tech.id === techId))
+  const rows: Array<Array<string | number | null | undefined>> = []
+  for (const tech of techs) {
+    const breakdown = payoutBreakdown(data, tech.id, week)
+    const statement = techStatement(data, tech.id, week)
+    if (!breakdown || !statement) continue
+    const status = (data.payoutWeeks ?? []).find((row) => row.techId === tech.id && row.weekStart === week.start)?.status ?? 'pending'
+    rows.push([
+      tech.name,
+      week.start,
+      week.end,
+      week.payoutDate ?? '',
+      status,
+      breakdown.jobs,
+      breakdown.collected.toFixed(2),
+      breakdown.commission.toFixed(2),
+      breakdown.cardTips.toFixed(2),
+      breakdown.refunds.toFixed(2),
+      breakdown.cashHeld.toFixed(2),
+      breakdown.net.toFixed(2),
+      '',
+      '',
+      '',
+      '',
+    ])
+    for (const line of statement.lines) {
+      const job = data.jobs.find((entry) => entry.id === line.jobId)
+      rows.push([
+        tech.name,
+        week.start,
+        week.end,
+        week.payoutDate ?? '',
+        status,
+        '',
+        line.amount.toFixed(2),
+        line.commission.toFixed(2),
+        line.tip.toFixed(2),
+        '',
+        '',
+        '',
+        line.jobCode || (job ? jobPayCode(job) : line.jobId),
+        line.date,
+        data.customers.find((customer) => customer.id === line.customerId)?.name ?? '',
+        line.calculation,
+      ])
+    }
+  }
+  return table(
+    ['technician', 'weekStart', 'weekEnd', 'payDate', 'status', 'jobs', 'services', 'commission', 'tips', 'refunds', 'cashHeldByTech', 'net', 'job', 'jobDate', 'customer', 'calculation'],
+    rows,
   )
 }
 

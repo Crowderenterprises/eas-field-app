@@ -734,6 +734,49 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 @media (min-width: 861px) {
   .phone-only { display: none !important; }
 }
+.week-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.week-jump { display: grid; gap: 4px; font-size: 0.85rem; font-weight: 700; color: var(--muted); }
+.week-jump input { min-height: 44px; }
+.week-strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; touch-action: pan-y; }
+.week-day {
+  min-height: 72px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 2px;
+  padding: 6px 2px;
+  font-weight: 750;
+}
+.week-day.selected { background: var(--fill); color: var(--on-fill); border-color: var(--fill); }
+.week-dots { display: flex; gap: 2px; min-height: 8px; align-items: center; }
+.week-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; display: block; }
+.week-dots em { font-style: normal; font-size: 0.7rem; }
+.week-tech-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; }
+.week-grid { display: none; }
+.week-col { min-height: 120px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); padding: 6px; display: grid; align-content: start; gap: 6px; }
+.week-col.selected { outline: 2px solid var(--navy); }
+.week-col-head { font-weight: 800; color: var(--navy); min-height: 36px; }
+.week-block {
+  display: grid;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 8px;
+  border-left: 4px solid var(--line);
+  text-decoration: none;
+  color: var(--ink);
+  font-size: 0.78rem;
+}
+@media (min-width: 900px) {
+  .week-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+  .stage:has([data-testid="week-calendar"]) .phone,
+  .stage:has([data-testid="week-calendar"]) .tabbar {
+    width: min(1120px, calc(100vw - 40px));
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .tap-ring { animation: none; }
 }

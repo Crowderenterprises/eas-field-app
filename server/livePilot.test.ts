@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { scopeStore } from './access.ts'
-import { nyDateISO, pilotWeekBounds } from '../shared/format.ts'
+import { nyDateISO, pilotWeekBounds, techCalendarBounds } from '../shared/format.ts'
 import { applyImportedAppointments, BLOCKED_CALENDAR_ID, fetchUpcomingAppointments, IMPORT_CALENDARS } from './highlevelImport.ts'
 import { createLiveStore, createSeed } from './seed.ts'
 import { createApp } from './app.ts'
@@ -250,21 +250,27 @@ describe('live pilot', { concurrency: false }, () => {
     }
   })
 
-  test('sample off keeps a technician on this week and last week', () => {
+  test('sample off keeps a technician on last week, this week, and next week', () => {
     const previous = process.env.SAMPLE_DATA
     process.env.SAMPLE_DATA = 'off'
     try {
       const today = nyDateISO()
-      const bounds = pilotWeekBounds(today)
+      const bounds = techCalendarBounds(today)
       assert.equal(pilotWeekBounds('2026-12-26').start, '2026-12-14')
       assert.equal(pilotWeekBounds('2026-12-26').end, '2026-12-27')
+      assert.equal(techCalendarBounds('2026-12-26').start, '2026-12-14')
+      assert.equal(techCalendarBounds('2026-12-26').end, '2027-01-03')
       const data = createSeed(today)
       const mine = data.jobs.find((job) => job.techId === 'tech_devin')
       assert.ok(mine)
       const outside = { ...mine, id: 'job_old', date: '2020-01-06' }
-      data.jobs.push(outside)
+      const nextWeek = { ...mine, id: 'job_next', date: bounds.end }
+      const tooFar = { ...mine, id: 'job_far', date: '2027-06-01' }
+      data.jobs.push(outside, nextWeek, tooFar)
       const scoped = scopeStore(data, { role: 'technician', techId: 'tech_devin', name: 'Devin Brooks' })
       assert.equal(scoped.jobs.some((job) => job.id === 'job_old'), false)
+      assert.equal(scoped.jobs.some((job) => job.id === 'job_far'), false)
+      assert.equal(scoped.jobs.some((job) => job.id === 'job_next'), true)
       assert.equal(scoped.jobs.every((job) => job.techId === 'tech_devin' && job.date >= bounds.start && job.date <= bounds.end), true)
     } finally {
       if (previous == null) delete process.env.SAMPLE_DATA

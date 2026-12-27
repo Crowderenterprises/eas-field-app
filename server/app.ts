@@ -663,7 +663,7 @@ export function createApp(dataFile: string, existing?: Store) {
   }))
 
   app.post('/api/pay/:token/checkout', asyncRoute(async (req, res) => {
-    res.json(await store.startCheckout(req.params.token, req.body?.tip, publicOrigin(req)))
+    res.json(await store.startCheckout(req.params.token, req.body ?? {}, publicOrigin(req)))
   }))
 
   app.post('/api/pay/:token/checkout/complete', asyncRoute(async (req, res) => {
@@ -712,6 +712,17 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/payouts', asyncRoute(async (req, res) => {
     res.json(await store.addPayout(req.body ?? {}))
+  }))
+
+  app.post('/api/payout-weeks', asyncRoute(async (req, res) => {
+    res.json(await store.setPayoutWeek(req.body ?? {}))
+  }))
+
+  app.get('/api/payouts.csv', asyncRoute(async (req, res) => {
+    const csv = await store.payoutCsv(String(req.query.start ?? ''), String(req.query.techId ?? ''))
+    res.setHeader('content-type', 'text/csv; charset=utf-8')
+    res.setHeader('content-disposition', 'attachment; filename="payout.csv"')
+    res.send(csv)
   }))
 
   app.post('/api/settlements', asyncRoute(async (req, res) => {

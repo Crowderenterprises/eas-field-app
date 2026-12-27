@@ -330,6 +330,24 @@ function refreshImportedAddress(customer: Customer, contact: RemoteContact | und
   }
 }
 
+/**
+ * An office assignment stays until someone changes it in the app.
+ * HighLevel may replace it only when its assigned user changes to a user that maps to a known tech.
+ * An unmapped or missing HighLevel user does not clear the app assignment.
+ */
+function keptAssignment(
+  current: string | null,
+  link: { assignedUserId?: string } | undefined,
+  remoteAssigned: string,
+  mappedTech: string | null,
+): string | null {
+  const seen = link != null && Object.prototype.hasOwnProperty.call(link, 'assignedUserId')
+  const previous = link?.assignedUserId ?? ''
+  if (link) link.assignedUserId = remoteAssigned
+  if (mappedTech && (!current || (seen && previous !== remoteAssigned))) return mappedTech
+  return current
+}
+
 export function applyImportedAppointments(
   data: StoreData,
   events: RemoteEvent[],
@@ -357,8 +375,9 @@ export function applyImportedAppointments(
     } else if (window) {
       if (start.getTime() < window.startMs || start.getTime() > window.endMs) continue
     } else if (start.getTime() < now.getTime() - 60 * 60 * 1000) continue
-    const mapped = event.assignedUserId?.trim()
-      ? techIdForHighLevelUser(event.assignedUserId, env)
+    const remoteAssigned = event.assignedUserId?.trim() ?? ''
+    const mapped = remoteAssigned
+      ? techIdForHighLevelUser(remoteAssigned, env)
       : (data.techs.some((tech) => tech.id === OWNER_TECH_ID) ? OWNER_TECH_ID : (sampleDataOn(env) ? null : data.techs[0]?.id ?? null))
     const techId = mapped && data.techs.some((tech) => tech.id === mapped) ? mapped : null
     const end = when(event.endTime) ?? new Date(start.getTime() + 60 * 60 * 1000)
@@ -414,7 +433,7 @@ export function applyImportedAppointments(
       existing.start = startText
       existing.end = endText
       if (brush) existing.source = 'mister_brush'
-      existing.techId = techId
+      existing.techId = keptAssignment(existing.techId, existingLink, remoteAssigned, techId)
       const importedNotes = visitNote(event, contact)
       if (importedNotes && !existing.customerNotes) existing.customerNotes = importedNotes
       if (nextStatus === 'cancelled') existing.status = 'cancelled'
@@ -464,7 +483,7 @@ export function applyImportedAppointments(
       estimateRemoteStatus: '',
     }
     data.jobs.push(job)
-    data.crmLinks.push({ kind: 'appointment', localId: job.id, remoteId, updatedAt: now.toISOString() })
+    data.crmLinks.push({ kind: 'appointment', localId: job.id, remoteId, updatedAt: now.toISOString(), assignedUserId: remoteAssigned })
     created += 1
   }
   return { created, updated, cancelled }

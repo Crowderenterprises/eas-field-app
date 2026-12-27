@@ -71,6 +71,7 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.deepEqual([...STRIPE_PAYMENT_METHOD_ORDER], ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay'])
     assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('link' as never), false)
     assert.equal(stripeKeyKind(testKey), 'test')
+    assert.equal(stripeKeyKind('rkcs_test_not_a_real_secret'), 'test')
     assert.equal(publishableKeyKind(livePublishable), 'live')
     assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey }).mode, 'local')
     assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey, STRIPE_PUBLISHABLE_KEY: testPublishable }).mode, 'stripe_test')
@@ -119,6 +120,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
     }, async (input, init) => {
       url = String(input)
       auth = String(init?.headers && (init.headers as Record<string, string>).Authorization)
+      if (url === 'https://api.stripe.com/v1/customers') {
+        return new Response(JSON.stringify({ id: 'cus_test_once', livemode: false }), { status: 200 })
+      }
       raw = String(init?.body ?? '')
       return new Response(JSON.stringify({
         id: 'cs_test_demo',
@@ -141,7 +145,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal([...fields.entries()].some(([key, value]) => key.startsWith('excluded_payment_method_types') && (value === 'affirm' || value === 'klarna' || value === 'amazon_pay')), false)
     assert.equal([...fields.values()].includes('link'), false)
     assert.equal(fields.get('saved_payment_method_options[payment_method_save]'), 'disabled')
-    assert.equal([...fields.keys()].some((key) => key.includes('setup_future_usage') || key === 'customer' || key.startsWith('customer')), false)
+    assert.equal(fields.get('wallet_options[link][display]'), 'never')
+    assert.equal(fields.get('customer'), 'cus_test_once')
+    assert.equal([...fields.keys()].some((key) => key.includes('setup_future_usage')), false)
     assert.equal(fields.get('metadata[payToken]'), 'demo-ivy')
     assert.equal(fields.get('metadata[job_id]'), 'job_ivy')
     assert.equal(fields.get('metadata[eas_ref]'), 'EAS-1001')
@@ -306,6 +312,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
     const original = globalThis.fetch
     globalThis.fetch = async (input, init) => {
       const url = String(input)
+      if (url === 'https://api.stripe.com/v1/customers' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'cus_test_ivy', livemode: false }), { status: 200 })
+      }
       if (url === 'https://api.stripe.com/v1/checkout/sessions' && init?.method === 'POST') {
         return new Response(JSON.stringify({
           id: 'cs_test_ivy',
@@ -673,16 +682,15 @@ describe('stripe test checkout', { concurrency: false }, () => {
     }
   })
 
-  test('the pay page still shows card, Affirm, and Klarna when wallets are unavailable', () => {
-    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'stripePay.tsx'), 'utf8')
-    assert.match(source, /elements\.create\('payment'/)
-    assert.match(source, /payment\.mount\(mountRef\.current\)/)
-    assert.match(source, /setWallets\('unavailable'\)/)
-    assert.match(source, /Pay with a card\. Pay over time with Affirm or Klarna\./)
-    assert.match(source, /data-testid="payment-element"/)
-    assert.equal(source.includes('payment_method_domains'), false)
+  test('the customer pay page sends the shopper to Stripe Checkout', () => {
+    const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'flows.tsx'), 'utf8')
+    const payPage = source.slice(source.indexOf('export function PayPage'))
+    assert.match(payPage, /data-testid="pay-securely"/)
+    assert.match(payPage, /tipPercent: tipPct/)
+    assert.equal(payPage.includes('StripePay'), false)
+    assert.equal(payPage.includes('Review total'), false)
+    assert.equal(payPage.includes('payment-element'), false)
     assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('card'), true)
-    assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('affirm'), true)
-    assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('klarna'), true)
+    assert.equal(EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.includes('klarna' as never), false)
   })
 })

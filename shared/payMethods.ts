@@ -65,6 +65,7 @@ export const DROPPED_PAY_METHODS = ['ach', 'crypto', 'cash_app', 'link'] as cons
 /** Every customer payment is one-time. These fields keep Stripe from offering to save a card. */
 export const ONE_TIME_CHECKOUT_FIELDS = {
   'saved_payment_method_options[payment_method_save]': 'disabled',
+  'wallet_options[link][display]': 'never',
 } as const
 
 export const PAYMENT_ELEMENT_OPTIONS = {

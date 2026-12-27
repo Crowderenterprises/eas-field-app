@@ -342,7 +342,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         <div className="between"><span>Commission</span><span className="money" data-testid="settlement-commission">{money(earned)}</span></div>
         <div className="between"><span>Tips on card, tap, and Zelle</span><span className="money" data-testid="settlement-card-tips">{money(cardTips)}</span></div>
         <div className="between"><span>Cash tips</span><span className="money" data-testid="settlement-cash-tips">{money(cashTips)}</span></div>
-        <div className="between"><span>Cash held</span><span className="money" data-testid="settlement-cash-held">{money(cashHeld)}</span></div>
+        <div className="between"><span>Cash held by tech</span><span className="money" data-testid="settlement-cash-held">{money(cashHeld)}</span></div>
         <div className="between"><span>Cash handed in</span><span className="money">{money(handedIn)}</span></div>
         <p className="small muted">Cash tips stay with the technician. They are shown here and are not added or subtracted. Tips go 100% to this technician.</p>
         <details data-testid="how-calculated">
@@ -353,17 +353,42 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         <div className="between"><span>Sample payouts</span><span className="money">{money(statement.paidOut)}</span></div>
         <p className="small muted">{payModeLabel(statement.tech.payMode)}. A later pay-rule change does not rewrite a completed job.{techView ? '' : ' Mister Brush jobs pay commission on Express Air’s half only.'}</p>
       </section>
-      {statement.lines.map((line) => {
+      {(techView ? statement.lines : (weekStatement?.lines ?? [])).map((line) => {
         const customer = data.customers.find((item) => item.id === line.customerId)
         return (
           <article key={line.paymentId} className="card" data-testid={`job-line-${line.jobId}`}>
-            <div className="between"><strong>{customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
-            <p className="muted">{formatDay(line.date, false)} · job {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
+            <div className="between"><strong>{line.jobCode} · {customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
+            <p className="muted">{formatDay(line.date, false)} · services {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
             <p className="small muted">{line.calculation}</p>
           </article>
         )
       })}
-      {statement.lines.length === 0 && <p className="muted">No paid jobs for this tech yet.</p>}
+      {(techView ? statement.lines : (weekStatement?.lines ?? [])).length === 0 && <p className="muted">No paid jobs for this tech this week.</p>}
+      <button
+        className="btn secondary"
+        type="button"
+        data-testid="tech-payout-csv"
+        onClick={() => {
+          void fetch(`/api/payouts.csv?start=${encodeURIComponent(weekStart)}&techId=${encodeURIComponent(techId)}`, {
+            headers: {
+              ...(session?.role ? { 'x-demo-role': session.role } : {}),
+              ...(session?.techId ? { 'x-demo-tech': session.techId } : {}),
+              ...(session?.token ? { authorization: `Bearer ${session.token}` } : {}),
+            },
+          }).then(async (res) => {
+            if (!res.ok) return
+            const blob = await res.blob()
+            const url = URL.createObjectURL(blob)
+            const link = document.createElement('a')
+            link.href = url
+            link.download = 'payout.csv'
+            link.click()
+            URL.revokeObjectURL(url)
+          })
+        }}
+      >
+        Download CSV
+      </button>
       {allowPayout && (
         <form
           className="card stack"
@@ -694,7 +719,7 @@ export function Welcome() {
       const result = await post<{ token: string; viewer: { role: string; techId: string; name: string } }>('/api/auth/login', { username, password })
       const role = result.viewer.role === 'owner' || result.viewer.role === 'office' || result.viewer.role === 'dispatcher' ? result.viewer.role : 'technician'
       setSession({ role, techId: result.viewer.techId ?? '', name: result.viewer.name, token: result.token })
-      navigate(takeTapTestReturn() ?? (role === 'technician' ? '/today' : role === 'dispatcher' ? '/office/dispatch' : '/office'))
+      navigate(takeTapTestReturn() ?? (role === 'technician' ? '/week' : role === 'dispatcher' ? '/office/dispatch' : '/office'))
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not sign in.')
       setPending(false)
@@ -762,7 +787,7 @@ export function Welcome() {
                 data-testid={`welcome-${tech.id}`}
                 onClick={() => {
                   setSession({ role: 'technician', techId: tech.id, name: tech.name })
-                  navigate(takeTapTestReturn() ?? '/today')
+                  navigate(takeTapTestReturn() ?? '/week')
                 }}
               >
                 <span className="dot" style={{ background: tech.color }} />

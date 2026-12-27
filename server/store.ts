@@ -7,9 +7,10 @@ import { addDays, formatAddress, nyDateISO, round2 } from '../shared/format.ts'
 import { normalizePayoutWeekday, payoutDateForWeek, settlementWeek } from '../shared/payout.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
 import { isDroppedPayMethod } from '../shared/payMethods.ts'
+import { tipFromPercent, tipPercentOf } from '../shared/payTip.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
 import { techShortName } from '../shared/names.ts'
-import { isDnd, jobMoney, jobPrice, techStatement } from '../shared/selectors.ts'
+import { isDnd, jobMoney, jobPrice, payoutBreakdown, techStatement } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { payLinkSms } from '../shared/payLinkMessage.ts'
 import { reviewRequestPlan } from '../shared/reviewMessage.ts'
@@ -48,11 +49,11 @@ import type {
   StoreData,
   Tech,
 } from '../shared/types.ts'
-import { AccessError, authPlan, currentViewer, dispatchOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, dispatchOnly, financeOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
 import { crmDryRun } from './crmDryRun.ts'
-import { invoicesCsv, jobsCsv, paymentsCsv } from './exportCsv.ts'
+import { invoicesCsv, jobsCsv, paymentsCsv, payoutsCsv } from './exportCsv.ts'
 import { hashPassword, hashToken, newSessionToken, passwordMatches, passwordNeedsRehash } from './passwords.ts'
 import {
   confirmStripeTestIntent,
@@ -73,7 +74,7 @@ import {
   type MethodRead,
   type PayKind,
 } from './stripeCheckout.ts'
-import { openDatabase, readAppDocument, sanitizeDbError, withLockedDocument, writeAppDocument, type Db } from './postgres.ts'
+import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
 import { applyImportedAppointments, fetchHistoryAppointments, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn } from './highlevelImport.ts'
@@ -710,6 +711,10 @@ function ensureCollections(data: StoreData): boolean {
     data.cashHandoffs = []
     changed = true
   }
+  if (!Array.isArray(data.payoutWeeks)) {
+    data.payoutWeeks = []
+    changed = true
+  }
   if (sampleDataOn()) {
     for (const tech of data.techs) {
       if ((tech.id === 'tech_alicia' && tech.commissionRate === 0.28) || (tech.id === 'tech_devin' && tech.commissionRate === 0.25)) {
@@ -1023,6 +1028,7 @@ export class Store {
   private revokedSessions = new Set<string>()
   private backend: 'file' | 'postgres' | 'memory'
   private db: Db | null
+  private documentVersion = 0
 
   constructor(private file: string, options?: { data?: StoreData; backend?: 'file' | 'postgres' | 'memory'; db?: Db | null }) {
     this.backend = options?.backend ?? (pilotMemory() ? 'memory' : 'file')
@@ -1059,7 +1065,8 @@ export class Store {
     }
     const db = await openDatabase(url)
     try {
-      const loaded = await readAppDocument(db)
+      const record = await readAppRecord(db)
+      const loaded = record?.document ?? null
       if (!loaded) {
         const store = new Store(file, { backend: 'postgres', db })
         await store.persist(store.data)
@@ -1087,6 +1094,7 @@ export class Store {
       const zelleChanged = loaded.settings ? normalizeZelleSettings(loaded.settings) : false
       const shifted = shiftStore(loaded, nyDateISO())
       const store = new Store(file, { data: loaded, backend: 'postgres', db })
+      store.documentVersion = record?.version ?? 0
       if (added || zelleChanged || shifted) await store.persist(store.data)
       await store.backfillJobNumbers()
       await store.backfillPaidJobs()
@@ -1137,7 +1145,13 @@ export class Store {
     if (this.backend === 'memory') return
     if (this.backend === 'postgres') {
       if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+      if (this.documentVersion > 0) {
+        this.documentVersion = await writeAppDocumentIfVersion(this.db, data, this.documentVersion)
+        return
+      }
       await writeAppDocument(this.db, data)
+      const saved = await readAppRecord(this.db)
+      this.documentVersion = saved?.version ?? 1
       return
     }
     this.writeFile(data)
@@ -1147,7 +1161,7 @@ export class Store {
     const task = this.queue.then(async () => {
       if (this.backend === 'postgres') {
         if (!this.db) throw new Error('Could not use the database. The connection is missing.')
-        return withLockedDocument(this.db, async (loaded) => {
+        const result = await withLockedDocument(this.db, async (loaded) => {
           const data = loaded ?? this.data
           ensureCollections(data)
           if (sampleDataOn()) shiftStore(data, nyDateISO())
@@ -1155,6 +1169,9 @@ export class Store {
           this.data = data
           return { data, result }
         })
+        const saved = await readAppRecord(this.db)
+        if (saved) this.documentVersion = saved.version
+        return result
       }
       if (sampleDataOn()) shiftStore(this.data, nyDateISO())
       const result = await fn(this.data)
@@ -1175,10 +1192,11 @@ export class Store {
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
     const task = this.queue.then(async () => {
       if (this.backend === 'postgres' && this.db) {
-        const loaded = await readAppDocument(this.db)
+        const loaded = await readAppRecord(this.db)
         if (loaded) {
-          ensureCollections(loaded)
-          this.data = loaded
+          ensureCollections(loaded.document)
+          this.data = loaded.document
+          this.documentVersion = loaded.version
         }
       }
       if (sampleDataOn() && shiftStore(this.data, nyDateISO())) await this.persist(this.data)
@@ -1232,7 +1250,7 @@ export class Store {
             weekCashHeld: weekStatement?.cashHeld ?? 0,
             weekHandedIn: weekStatement?.handedIn ?? 0,
             weekNet: weekStatement?.net ?? 0,
-            lines: statement.lines.map((line) => ({
+            lines: (weekStatement?.lines ?? statement.lines).map((line) => ({
               ...line,
               techId,
               source: 'direct' as const,
@@ -2817,28 +2835,44 @@ export class Store {
     }
   }
 
-  async startCheckout(token: string, tipInput: unknown, origin: string) {
+  async startCheckout(token: string, body: Record<string, unknown> | unknown, origin: string) {
     const kind = stripeKeyKind(process.env.STRIPE_SECRET_KEY)
     const publishable = publishableKeyKind(process.env.STRIPE_PUBLISHABLE_KEY)
     if (stripeKeyRefused(kind) || stripeKeyRefused(publishable)) {
       throw new HttpError(400, 'This build only accepts a Stripe test key. No charge was made.')
     }
     if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) throw new HttpError(400, 'Could not build the return link.')
-    const tip = tipOf(tipInput)
+    const input = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+    let percent = 0
+    try {
+      percent = tipPercentOf(input.tipPercent)
+    } catch (err) {
+      throw new HttpError(400, err instanceof Error ? err.message : 'Choose a tip.')
+    }
     const view = await this.payView(token)
     if (!view.signed) throw new HttpError(400, SIGN_FIRST)
     if (view.changeOrderPending) throw new HttpError(400, CHANGE_ORDER_FIRST)
     if (!stripeModeReady()) throw new HttpError(503, stripePayCopy('Stripe test mode is not connected. Use the test buttons on this page.', 'Card payment is not connected. Use Zelle on this page.'))
     if (view.held) throw new HttpError(409, 'A payment is already waiting. This link is paused.')
     if (view.balance <= 0) return { alreadyPaid: true as const, view }
-    const lines = [{ name: 'Express Air Solutions', amountCents: Math.round(view.balance * 100) }]
-    if (tip > 0) lines.push({ name: 'Tip', amountCents: Math.round(tip * 100) })
+    const tip = tipFromPercent(view.balance, percent)
+    const tipCents = Math.round(tip * 100)
+    const balanceCents = Math.round(view.balance * 100)
+    const serviceLines = view.services
+      .map((line) => ({ name: line.name, amountCents: Math.round(line.price * 100) }))
+      .filter((line) => line.amountCents > 0)
+    const serviceCents = serviceLines.reduce((sum, line) => sum + line.amountCents, 0)
+    const lines = serviceCents === balanceCents && serviceLines.length > 0
+      ? serviceLines
+      : [{ name: view.jobCode || 'Express Air Solutions', amountCents: balanceCents }]
+    if (tipCents > 0) lines.push({ name: 'Tip', amountCents: tipCents })
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const started = await createStripeTestCheckout({
       secret,
       token,
       jobId: view.jobId,
       jobCode: view.jobCode,
+      tipCents,
       lines,
       successUrl: `${origin}/pay/${encodeURIComponent(token)}?checkout=success&session_id={CHECKOUT_SESSION_ID}`,
       cancelUrl: `${origin}/pay/${encodeURIComponent(token)}?checkout=cancel`,
@@ -3025,13 +3059,30 @@ export class Store {
     if (!token || !sessionOk || typeof amountCents !== 'number' || !Number.isInteger(amountCents)) {
       throw new HttpError(400, stripePayCopy('That Stripe test checkout could not be confirmed. Nothing was recorded as paid.', 'That checkout could not be confirmed. Nothing was recorded as paid.'))
     }
+    const view = await this.payView(token)
+    const tipCents = Number(session?.metadata?.tipCents ?? '0')
+    if (!Number.isInteger(tipCents) || tipCents < 0) {
+      throw new HttpError(400, stripePayCopy('That Stripe test checkout could not be confirmed. Nothing was recorded as paid.', 'That checkout could not be confirmed. Nothing was recorded as paid.'))
+    }
+    if (body.type !== 'checkout.session.async_payment_failed' && view.balance > 0) {
+      const allowedTips = [0, 10, 15, 20].map((percent) => Math.round(tipFromPercent(view.balance, percent) * 100))
+      const balanceCents = Math.round(view.balance * 100)
+      if (!allowedTips.includes(tipCents) || amountCents !== balanceCents + tipCents) {
+        throw new HttpError(400, 'That checkout amount does not match this job.')
+      }
+    }
+    let method: MethodRead | { method: PayKind; funding: CardFunding | 'non_card'; last4: string; brand: string; country?: string } = { method: 'card', funding: 'unknown', last4: '', brand: 'Card', country: '' }
+    if (stripeModeReady() && sessionId) {
+      const read = await readStripeTestCheckout({ secret: process.env.STRIPE_SECRET_KEY ?? '', sessionId, token })
+      if (read.ok) method = read
+    }
     if (body.type === 'checkout.session.async_payment_failed') {
-      return this.recordStripePayment(token, reference, amountCents, { method: 'ach', funding: 'non_card', last4: '', brand: 'US bank account' }, 'failed')
+      return this.recordStripePayment(token, reference, amountCents, method, 'failed')
     }
     if (body.type === 'checkout.session.completed' && session?.payment_status !== 'paid') {
-      return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card', country: '' }, 'pending')
+      return this.recordStripePayment(token, reference, amountCents, method, 'pending')
     }
-    return this.recordStripePayment(token, reference, amountCents, { method: 'card', funding: 'unknown', last4: '', brand: 'Card', country: '' }, 'succeeded')
+    return this.recordStripePayment(token, reference, amountCents, method, 'succeeded')
   }
 
   private inPersonEvent(type: string, object: {
@@ -3989,6 +4040,68 @@ export class Store {
       estimate.jobId = job.id
       data.activity.push({ id: uid('act'), jobId: job.id, text: 'Job created from a signed sample estimate.', createdAt: new Date().toISOString() })
       return clone(job)
+    })
+  }
+
+  async setPayoutWeek(input: { techId?: string; weekStart?: string; status?: string }) {
+    financeOnly()
+    officeOnly()
+    const techId = text(input.techId, 40)
+    const weekStart = text(input.weekStart, 10)
+    const status = text(input.status, 20)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) throw new HttpError(400, 'Pick a pay week.')
+    if (status !== 'approved' && status !== 'paid' && status !== 'pending') throw new HttpError(400, 'Pick pending, approved, or paid.')
+    return this.update((data) => {
+      must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      if (!Array.isArray(data.payoutWeeks)) data.payoutWeeks = []
+      const weekEnd = addDays(weekStart, 6)
+      const week = { start: weekStart, end: weekEnd, payoutDate: payoutDateForWeek(weekEnd, data.settings.payoutWeekday) }
+      const breakdown = payoutBreakdown(data, techId, week)
+      const amount = breakdown?.net ?? 0
+      const existing = data.payoutWeeks.find((row) => row.techId === techId && row.weekStart === weekStart)
+      const now = new Date().toISOString()
+      if (existing) {
+        existing.status = status
+        existing.amount = amount
+        existing.weekEnd = weekEnd
+        existing.updatedAt = now
+        existing.paidAt = status === 'paid' ? now : null
+        existing.note = status === 'paid' ? `Marked paid for the week of ${weekStart}.` : `Marked ${status} for the week of ${weekStart}.`
+        return clone(existing)
+      }
+      const row = {
+        id: uid('payweek'),
+        techId,
+        weekStart,
+        weekEnd,
+        status: status as 'pending' | 'approved' | 'paid',
+        amount,
+        updatedAt: now,
+        paidAt: status === 'paid' ? now : null,
+        note: status === 'paid' ? `Marked paid for the week of ${weekStart}.` : `Marked ${status} for the week of ${weekStart}.`,
+      }
+      data.payoutWeeks.push(row)
+      return clone(row)
+    })
+  }
+
+  payoutCsv(weekStartRaw: string, techIdRaw?: string) {
+    financeOnly()
+    const viewer = currentViewer()
+    const weekStart = text(weekStartRaw, 10)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) throw new HttpError(400, 'Pick a pay week.')
+    const requested = techIdRaw ? text(techIdRaw, 40) : ''
+    if (viewer?.role === 'technician' && requested && requested !== viewer.techId) {
+      throw new HttpError(403, 'A technician can download only their own payout.')
+    }
+    const techId = viewer?.role === 'technician' ? (viewer.techId ?? '') : requested
+    return this.read((data) => {
+      const weekEnd = addDays(weekStart, 6)
+      return payoutsCsv(data, {
+        start: weekStart,
+        end: weekEnd,
+        payoutDate: payoutDateForWeek(weekEnd, data.settings.payoutWeekday),
+      }, techId || undefined)
     })
   }
 

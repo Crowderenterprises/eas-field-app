@@ -12,6 +12,7 @@ import { techShortName } from '../shared/names.ts'
 import { PAYMENT_APP_STORE, PAYMENT_PLAY_STORE, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, stripeAppLinks, terminalIosUrl } from '../shared/stripeApps.ts'
 import { payPageFooter } from '../shared/payMethods.ts'
+import { payOverTimeCopy, tipFromPercent } from '../shared/payTip.ts'
 import { tapDescription, tapReference } from '../shared/tapPay.ts'
 
 function jobMemo(job: { id: string; jobNumber?: number | null }) {
@@ -25,7 +26,6 @@ import { InvoiceDocument, type InvoiceView } from './invoice.tsx'
 import { SendReviewButton } from './job.tsx'
 import { getTapToPayDriver } from './payments/tapToPay.ts'
 import { SignaturePad } from './signPad.tsx'
-import { StripePay } from './stripePay.tsx'
 import { CreditSurchargeConfirm, InvoiceNote, SurchargeNotice } from './surchargeNotice.tsx'
 import { DecimalInput } from './numberField.tsx'
 import { ActionError, Logo, PayChip, Receipt, usePage } from './ui.tsx'
@@ -224,7 +224,7 @@ function PaymentForStripeTap() {
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
   if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
-  const tip = round2(summary.balance * (tipPct / 100))
+  const tip = tipFromPercent(summary.balance, tipPct)
   const choice = cardChoice ?? 'unknown'
   const totals = tapLaunchTotals(summary.balance, tip, choice, data.surchargePlan)
   const reference = jobMemo(job)
@@ -530,7 +530,7 @@ export function TapFlow() {
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
   if (pendingChangeOrder(data, job.id)) return <div className="pad stack" data-testid="pay-change-order-lock"><strong>The customer needs to sign the change order first.</strong><Link className="btn" to={`/jobs/${job.id}/change-order`}>Get change order signature</Link></div>
-  const tip = customTip !== '' ? round2(Number(customTip) || 0) : round2(amount * (tipPct / 100))
+  const tip = customTip !== '' ? round2(Number(customTip) || 0) : tipFromPercent(summary.balance, tipPct)
   const surcharge = 0
   const total = round2(amount + surcharge + tip)
 
@@ -659,7 +659,7 @@ export function LinkFlow() {
 
   return (
     <div className="pad stack">
-      <p className="tiny">Payment link · Pay over time with Affirm or Klarna. Zelle stays available.</p>
+      <p className="tiny">Payment link. The customer can add a tip on the pay page. Zelle stays available.</p>
       {summary.balance >= (data.settings.payOverTimeMinimum ?? 500) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
       <p className="small muted">The customer opens this link. This app does not text or email them.</p>
       <SurchargeNotice visible={data.surchargePlan.disclosureVisible} />
@@ -917,7 +917,26 @@ export function PayPage() {
   }, [token, params, setParams])
 
   function tipAmount() {
-    return view ? round2(view.balance * (tipPct / 100)) : 0
+    return view ? tipFromPercent(view.balance, tipPct) : 0
+  }
+
+  async function startSecurePay() {
+    setPending(true)
+    setError(null)
+    try {
+      const started = await post<{ url?: string; alreadyPaid?: boolean; view?: PayView }>(`/api/pay/${token}/checkout`, { tipPercent: tipPct })
+      if (started.alreadyPaid && started.view) {
+        setView(started.view)
+        setDone(true)
+        void loadInvoice()
+        return
+      }
+      if (!started.url) throw new Error('Checkout did not start.')
+      window.location.assign(started.url)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Checkout did not start.')
+      setPending(false)
+    }
   }
 
   function cardTotals(nextFunding: CardFunding | 'non_card', method: PayChoice | 'stripe' | null = choice) {
@@ -977,7 +996,7 @@ export function PayPage() {
       <header className="pay-top">
         <Logo small />
         <p className="tiny" style={{ marginTop: 10 }}>{view.business}</p>
-        <p className="pay-amount" data-testid="pay-amount">{money(view.balance <= 0 || done ? (invoice?.total ?? view.paidAmount) : view.balance)}</p>
+        <p className="pay-amount" data-testid="pay-amount">{money(view.balance <= 0 || done ? (invoice?.total ?? view.paidAmount) : round2(view.balance + tipAmount()))}</p>
         <p className="contact-line">{view.customerName}</p>
         <SurchargeNotice visible={Boolean(view.disclosureVisible && view.balance > 0 && !done)} />
       </header>
@@ -1014,7 +1033,6 @@ export function PayPage() {
             <button className="btn" type="button" data-testid="save-signature" disabled={pending || !signName.trim() || !signData.startsWith('data:image/')} onClick={() => void sign()}>
               Save signature
             </button>
-            <button className="btn secondary" type="button" disabled>Pay over time with Affirm or Klarna</button>
             <button className="btn secondary" type="button" disabled>Zelle</button>
             {error && <p className="error">{error}</p>}
           </section>
@@ -1022,27 +1040,31 @@ export function PayPage() {
           <>
             <p className="muted">Signed by {view.signatureName}.</p>
             <InvoiceNote visible={view.disclosureVisible} />
+            <div className="card stack">
+              <strong>{view.customerName}</strong>
+              {view.services.map((line) => (
+                <div className="between" key={line.name}><span>{line.name}</span><span className="money">{money(line.price)}</span></div>
+              ))}
+              <div className="between"><span>Services</span><span className="money">{money(view.balance)}</span></div>
+            </div>
+            <div className="chips">
+              {TIPS.map((pct) => (
+                <button key={pct} className={tipPct === pct ? 'chip selected' : 'chip'} type="button" data-testid={`pay-tip-${pct}`} onClick={() => setTipPct(pct)}>{pct === 0 ? 'No tip' : `${pct}%`}</button>
+              ))}
+            </div>
+            <div className="between"><span>Tip</span><span className="money" data-testid="pay-tip-amount">{money(tipAmount())}</span></div>
+            <div className="between"><strong>Total</strong><strong className="money" data-testid="pay-total">{money(round2(view.balance + tipAmount()))}</strong></div>
             {(view.stripe?.mode === 'stripe_test' || view.stripe?.mode === 'stripe_live') && view.stripe.publishableKey ? (
-              <StripePay
-                token={token}
-                publishableKey={view.stripe.publishableKey}
-                tip={tipAmount()}
-                view={view}
-                onPaid={() => { setDone(true); void loadInvoice(); void api<PayView>(`/api/pay/${token}`).then(setView) }}
-                onProcessing={() => { setNotice('This payment is processing. The invoice is ready after it settles.'); void api<PayView>(`/api/pay/${token}`).then(setView) }}
-              />
+              <button className="btn" type="button" data-testid="pay-securely" disabled={pending} onClick={() => void startSecurePay()}>
+                Pay {money(round2(view.balance + tipAmount()))} securely
+              </button>
             ) : (
               <>
                 <button className="btn tap-launch" type="button" data-testid="express-pay" onClick={() => { setChoice('apple_pay'); setFunding(null) }}>Pay with Apple Pay / Google Pay</button>
                 <button className="btn" type="button" data-testid="choose-card" onClick={() => { setChoice('card'); setFunding(null) }}>Card</button>
               </>
             )}
-            <p data-testid="pay-methods-copy">Pay over time with Affirm or Klarna.</p>
-            <div className="chips">
-              {TIPS.map((pct) => (
-                <button key={pct} className={tipPct === pct ? 'chip selected' : 'chip'} type="button" onClick={() => setTipPct(pct)}>{pct === 0 ? 'No tip' : `${pct}% tip`}</button>
-              ))}
-            </div>
+            {payOverTimeCopy(round2(view.balance + tipAmount())) && <p data-testid="pay-methods-copy">{payOverTimeCopy(round2(view.balance + tipAmount()))}</p>}
             {choice && choice !== 'card' && choice !== 'stripe' && (
               <section className="card stack">
                 {(choice === 'apple_pay' || choice === 'google_pay' || choice === 'amazon_pay') && (
@@ -1125,14 +1147,6 @@ export function PayPage() {
                 </button>
               </details>
             )}
-            <div className="card stack">
-              <strong>{view.customerName}</strong>
-              {view.services.map((line) => (
-                <div className="between" key={line.name}><span>{line.name}</span><span className="money">{money(line.price)}</span></div>
-              ))}
-              <div className="between"><strong>Due now</strong><strong className="money">{money(view.balance)}</strong></div>
-              {view.payOverTime && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
-            </div>
             <p className="small muted" data-testid="pay-footer">
               {payPageFooter({ mode: view.stripe?.mode, publishableKey: view.stripe?.publishableKey })}
             </p>

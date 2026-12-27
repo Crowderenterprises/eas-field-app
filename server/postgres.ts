@@ -52,14 +52,34 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 }
 
 export async function readAppDocument(db: Db): Promise<StoreData | null> {
+  const record = await readAppRecord(db)
+  return record?.document ?? null
+}
+
+export async function readAppRecord(db: Db): Promise<{ document: StoreData; version: number } | null> {
   await migrate(db)
   const result = await db.query(SELECT_SQL, ['live'])
-  return (result.rows[0]?.document as StoreData | undefined) ?? null
+  const row = result.rows[0]
+  if (!row?.document) return null
+  return { document: row.document as StoreData, version: Number(row.version ?? 1) }
 }
 
 export async function writeAppDocument(db: Db, data: StoreData): Promise<void> {
   await migrate(db)
   await db.query(UPSERT_SQL, ['live', JSON.stringify(data)])
+}
+
+const VERSIONED_UPDATE_SQL = `
+UPDATE app_document
+SET document = $2::jsonb, version = version + 1, updated_at = now()
+WHERE id = $1 AND version = $3`
+
+/** Write only when the stored version still matches. A stale copy cannot replace a newer assignment. */
+export async function writeAppDocumentIfVersion(db: Db, data: StoreData, expectedVersion: number): Promise<number> {
+  await migrate(db)
+  const updated = await db.query(VERSIONED_UPDATE_SQL, ['live', JSON.stringify(data), expectedVersion])
+  if ((updated.rowCount ?? 0) < 1) throw new Error('The saved copy is out of date. Reload and try again.')
+  return expectedVersion + 1
 }
 
 export async function withLockedDocument<T>(
@@ -71,8 +91,14 @@ export async function withLockedDocument<T>(
   try {
     const locked = await db.query(LOCK_SQL, ['live'])
     const current = (locked.rows[0]?.document as StoreData | undefined) ?? null
+    const version = Number(locked.rows[0]?.version ?? 0)
     const next = await fn(current)
-    await db.query(UPSERT_SQL, ['live', JSON.stringify(next.data)])
+    if (!current) {
+      await db.query(UPSERT_SQL, ['live', JSON.stringify(next.data)])
+    } else {
+      const updated = await db.query(VERSIONED_UPDATE_SQL, ['live', JSON.stringify(next.data), version])
+      if ((updated.rowCount ?? 0) < 1) throw new Error('The saved copy is out of date. Reload and try again.')
+    }
     await db.query('COMMIT')
     return next.result
   } catch (error) {

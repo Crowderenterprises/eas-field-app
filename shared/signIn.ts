@@ -3,8 +3,8 @@ export function signedOutPath(mode: string | null | undefined): '/google-sign-in
 }
 
 /** Where a signed-in person lands. A tech id on an owner or office login does not change this. */
-export function signedInHome(role: string | null | undefined): '/today' | '/office/dispatch' | '/office' {
-  if (role === 'technician') return '/today'
+export function signedInHome(role: string | null | undefined): '/week' | '/office/dispatch' | '/office' {
+  if (role === 'technician') return '/week'
   if (role === 'dispatcher') return '/office/dispatch'
   return '/office'
 }

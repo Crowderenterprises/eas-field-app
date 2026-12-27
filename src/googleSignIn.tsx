@@ -64,7 +64,7 @@ export function GoogleNamePage() {
     try {
       const saved = await post<{ name: string }>('/api/auth/name', { name })
       if (session) setSession({ ...session, name: saved.name })
-      navigate(takeTapTestReturn() ?? '/today')
+      navigate(takeTapTestReturn() ?? '/week')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save that name.')
     }

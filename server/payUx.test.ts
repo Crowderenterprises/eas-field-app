@@ -64,7 +64,10 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
     assert.ok(jobBlock.indexOf('data-testid="job-tap"') < jobBlock.indexOf('data-testid="send-pay-link"'))
     assert.ok(jobBlock.indexOf('data-testid="send-pay-link"') < jobBlock.indexOf('data-testid="show-zelle-qr"'))
     const payPage = hub.slice(hub.indexOf('export function PayPage'))
-    assert.ok(payPage.indexOf('Pay with Apple Pay / Google Pay') < payPage.indexOf('data-testid="choose-card"'))
+    assert.match(payPage, /data-testid="pay-securely"/)
+    assert.match(payPage, /Pay \{money\(round2\(view\.balance \+ tipAmount\(\)\)\)\} securely/)
+    assert.equal(payPage.includes('Review total'), false)
+    assert.equal((payPage.match(/Pay over time with Affirm or Klarna/g) ?? []).length, 0)
     assert.equal(/cash/i.test(payPage), false)
   })
 

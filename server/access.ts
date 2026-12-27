@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createPublicKey, createVerify } from 'node:crypto'
 import type { Request } from 'express'
-import { nyDateISO, pilotWeekBounds } from '../shared/format.ts'
+import { nyDateISO, techCalendarBounds } from '../shared/format.ts'
 import type { StoreData } from '../shared/types.ts'
 import { stripHome } from '../shared/homePrivacy.ts'
 import { scopeDispatcher } from './dispatchScope.ts'
@@ -223,7 +223,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
       surchargeRefunds: data.surchargeRefunds ?? [],
     }
   }
-  const window = sampleDataOn() ? null : pilotWeekBounds(nyDateISO())
+  const window = sampleDataOn() ? null : techCalendarBounds(nyDateISO())
   const techId = viewer.techId
   const jobs = techId ? data.jobs.filter((job) => job.techId === techId && job.status !== 'cancelled' && (!window || (job.date >= window.start && job.date <= window.end))) : []
   const jobIds = new Set(jobs.map((job) => job.id))
@@ -244,6 +244,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     timeEntries: [],
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
     payouts: techId ? data.payouts.filter((payout) => payout.techId === techId) : [],
+    payoutWeeks: techId ? (data.payoutWeeks ?? []).filter((row) => row.techId === techId) : [],
     cashHandoffs: techId ? (data.cashHandoffs ?? []).filter((row) => row.techId === techId) : [],
     settlements: [],
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),

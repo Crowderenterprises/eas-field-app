@@ -1,4 +1,5 @@
 import { addDays, eachDate, moneyMul, nyDateISO, round2, weekdayShort, weekRange } from './format.ts'
+import { jobPayCode } from './jobNumber.ts'
 import { materialsTotal, payModeLabel } from './payRules.ts'
 import type { Job, JobMoney, Payment, PayMethod, PayMode, StoreData } from './types.ts'
 
@@ -49,6 +50,7 @@ export function isDnd(job: Job): boolean {
 export type StatementLine = {
   paymentId: string
   jobId: string
+  jobCode: string
   date: string
   customerId: string
   source: Job['source']
@@ -99,7 +101,7 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
   for (const payment of data.payments) {
     if (payment.status !== 'succeeded' || !inPayWeek(payment, week)) continue
     const job = data.jobs.find((j) => j.id === payment.jobId)
-    if (!job || job.techId !== techId) continue
+    if (!job || job.techId !== techId || job.paymentUnknown) continue
     if (job.source !== 'mister_brush') {
       const group = expressJobs.get(job.id) ?? []
       group.push(payment)
@@ -135,6 +137,7 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
     lines.push({
       paymentId: payment.id,
       jobId: job.id,
+      jobCode: jobPayCode(job),
       date: job.date,
       customerId: job.customerId,
       source: job.source,
@@ -178,6 +181,7 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
     lines.push({
       paymentId: last.id,
       jobId: job.id,
+      jobCode: jobPayCode(job),
       date: job.date,
       customerId: job.customerId,
       source: job.source,
@@ -208,7 +212,7 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
 
 export function cashLedger(data: StoreData, techId: string, earned: number, week?: PayWeek) {
   const tech = techRecord(data, techId)
-  const jobIds = new Set(data.jobs.filter((job) => job.techId === techId).map((job) => job.id))
+  const jobIds = new Set(data.jobs.filter((job) => job.techId === techId && !job.paymentUnknown).map((job) => job.id))
   const payments = data.payments.filter((payment) => payment.status === 'succeeded' && jobIds.has(payment.jobId) && inPayWeek(payment, week))
   const cashPayments = payments.filter((payment) => payment.method === 'cash')
   const cashCollected = round2(cashPayments.reduce((sum, payment) => sum + netService(payment), 0))
@@ -234,7 +238,7 @@ export function cashLedger(data: StoreData, techId: string, earned: number, week
 export function payoutBreakdown(data: StoreData, techId: string, week?: PayWeek) {
   const statement = techStatement(data, techId, week)
   if (!statement) return null
-  const expressJobIds = new Set(data.jobs.filter((job) => job.techId === techId && job.source !== 'mister_brush').map((job) => job.id))
+  const expressJobIds = new Set(data.jobs.filter((job) => job.techId === techId && job.source !== 'mister_brush' && !job.paymentUnknown).map((job) => job.id))
   const refunds = round2(data.payments
     .filter((payment) => payment.status === 'succeeded' && expressJobIds.has(payment.jobId) && inPayWeek(payment, week))
     .reduce((sum, payment) => sum + serviceRefund(payment), 0))

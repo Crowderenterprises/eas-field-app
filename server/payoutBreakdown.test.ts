@@ -122,11 +122,11 @@ describe('payout breakdown', () => {
   test('each technician breakdown sums to the existing net, and the grand total matches', () => {
     const page = readFileSync(path.join(root, 'src/office.tsx'), 'utf8')
     assert.match(page, /data-testid="payout-grand-total"/)
-    assert.match(page, /Collected services/)
+    assert.match(page, /Services total/)
     assert.match(page, /Refunds adjustment/)
-    assert.match(page, /Card, tap, and Zelle tips \(added\)/)
-    assert.match(page, /Cash tips \(shown, not added\)/)
-    assert.match(page, /Cash held \(subtracted\)/)
+    assert.match(page, /Cash held by tech/)
+    assert.match(page, /Mark paid/)
+    assert.match(page, /Download CSV/)
     assert.match(page, /Net payout/)
 
     const seed = createSeed('2026-12-27')
@@ -175,6 +175,19 @@ describe('payout breakdown', () => {
     assert.equal(brushBreak.partner, moneyMul(219, 0.5))
     assert.equal(brushBreak.commission, 32.85)
     assert.equal(brushBreak.net, 32.85)
+
+    const unknown = ledgerSeed()
+    const unknownJob = blankJob('job_unknown', 300)
+    unknownJob.paymentUnknown = true
+    unknown.jobs = [unknownJob, blankJob('job_known', 100)]
+    unknown.payments = [paid('pay_unknown', 'job_unknown', 'card', 300, 0), paid('pay_known', 'job_known', 'card', 100, 10)]
+    const unknownBreak = assertSumsToNet(unknown, 'tech_devin')
+    assert.equal(unknownBreak.jobs, 1)
+    assert.equal(unknownBreak.collected, 100)
+    assert.equal(unknownBreak.commission, 30)
+    assert.equal(unknownBreak.cardTips, 10)
+    assert.equal(unknownBreak.net, 40)
+    assert.equal(round2(unknownBreak.commission + unknownBreak.cardTips - unknownBreak.cashHeld), unknownBreak.net)
   })
 
   test('dispatcher and technician still see no payout finance', async () => {
@@ -194,6 +207,32 @@ describe('payout breakdown', () => {
       const techBody = await tech.json() as { payouts: { techId: string }[]; techs: { id: string }[] }
       assert.equal(techBody.payouts.every((row) => row.techId === 'tech_marcus'), true)
       assert.equal(techBody.techs.every((row) => row.id === 'tech_marcus'), true)
+
+      const dispatcherCsv = await fetch(`${base}/api/payouts.csv?start=2026-12-21`, { headers: { 'x-demo-role': 'dispatcher' } })
+      assert.equal(dispatcherCsv.status, 403)
+      const dispatcherMark = await fetch(`${base}/api/payout-weeks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'dispatcher' },
+        body: JSON.stringify({ techId: 'tech_marcus', weekStart: '2026-12-21', status: 'paid' }),
+      })
+      assert.equal(dispatcherMark.status, 403)
+
+      const techCsv = await fetch(`${base}/api/payouts.csv?start=2026-12-21&techId=tech_alicia`, { headers: { 'x-demo-role': 'technician', 'x-demo-tech': 'tech_marcus' } })
+      assert.equal(techCsv.status, 403)
+      const ownCsv = await fetch(`${base}/api/payouts.csv?start=2026-12-21`, { headers: { 'x-demo-role': 'technician', 'x-demo-tech': 'tech_marcus' } })
+      assert.equal(ownCsv.status, 200)
+      const ownText = await ownCsv.text()
+      assert.match(ownText, /Marcus Hale/)
+      assert.equal(ownText.includes('Alicia Nguyen'), false)
+
+      const marked = await fetch(`${base}/api/payout-weeks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'owner' },
+        body: JSON.stringify({ techId: 'tech_marcus', weekStart: '2026-12-21', status: 'paid' }),
+      })
+      assert.equal(marked.status, 200)
+      const markedBody = await marked.json() as { status: string; amount: number }
+      assert.equal(markedBody.status, 'paid')
 
       const owner = await fetch(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'owner' } })
       assert.equal(owner.status, 200)
