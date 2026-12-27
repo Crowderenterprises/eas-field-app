@@ -207,6 +207,7 @@ function WeekBlock({ job, office }: { job: Job; office: boolean }) {
       <strong>{techShortName(customer?.name, 'Customer')}</strong>
       <span>{customer?.neighborhood}</span>
       <span>{formatTime(job.start)}</span>
+      {office && !job.techId && <span>Unassigned</span>}
       {!hideBrush && job.source === 'mister_brush' && <span>Mister Brush</span>}
     </Link>
   )

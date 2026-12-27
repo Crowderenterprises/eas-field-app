@@ -48,7 +48,11 @@ import type {
   Settings,
   StoreData,
   Tech,
+  ClientErrorNote,
+  ErrorLogEntry,
+  ProblemReport,
 } from '../shared/types.ts'
+import { APP_VERSION } from '../shared/appVersion.ts'
 import { AccessError, authPlan, currentViewer, dispatchOnly, financeOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
@@ -77,7 +81,8 @@ import {
 import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
-import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchHistoryEvents, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer } from './highlevelImport.ts'
+import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchHistoryEvents, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer, pulledAppointmentIds, reconcileMissingWindowAppointments } from './highlevelImport.ts'
+import { OFFICE_PULL_MIN_GAP_MS, PULL_BACKOFF_MS } from './highlevelPull.ts'
 import { bootErrorMessage, bootErrorStatus, bootLog } from './bootLog.ts'
 import { settledOutsideApp } from '../shared/settledHistory.ts'
 import { applyOfficeConfig } from './officeConfig.ts'
@@ -143,9 +148,11 @@ function stripeKeyRefused(kind: ReturnType<typeof stripeKeyKind>) {
 
 export class HttpError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  extra?: Record<string, unknown>
+  constructor(status: number, message: string, extra?: Record<string, unknown>) {
     super(message)
     this.status = status
+    this.extra = extra
   }
 }
 
@@ -650,6 +657,14 @@ function ensureCollections(data: StoreData): boolean {
     data.tapTestLog = []
     changed = true
   }
+  if (!Array.isArray(data.problemReports)) {
+    data.problemReports = []
+    changed = true
+  }
+  if (!Array.isArray(data.errorLog)) {
+    data.errorLog = []
+    changed = true
+  }
   if (!Array.isArray(data.calendarOutbox)) {
     data.calendarOutbox = []
     changed = true
@@ -901,6 +916,25 @@ function requireTapTestAccess() {
   throw new AccessError(401, 'Sign in is required.')
 }
 
+function techMatches(data: StoreData, email: string, name: string) {
+  const needle = name.trim().toLowerCase()
+  const local = email.split('@')[0]?.replace(/[^a-z0-9]/g, '') ?? ''
+  const linked = new Set((data.googleAllowlist ?? []).filter((entry) => entry.email === email && entry.techId).map((entry) => entry.techId))
+  return data.techs
+    .filter((tech) => {
+      if (linked.has(tech.id)) return true
+      if (needle && tech.name.trim().toLowerCase() === needle) return true
+      if (local && tech.id === `tech_${local.slice(0, 24)}`) return true
+      return false
+    })
+    .map((tech) => ({
+      id: tech.id,
+      name: tech.name,
+      active: tech.active,
+      jobs: data.jobs.filter((job) => job.techId === tech.id).length,
+    }))
+}
+
 function audit(data: StoreData, action: AuditEntry['action'], detail: string) {
   if (!Array.isArray(data.auditLog)) data.auditLog = []
   const viewer = currentViewer()
@@ -1040,6 +1074,9 @@ export class Store {
   private backend: 'file' | 'postgres' | 'memory'
   private db: Db | null
   private documentVersion = 0
+  private pullInFlight: Promise<unknown> | null = null
+  private lastPullAt = 0
+  private pullBackoffUntil = 0
 
   constructor(private file: string, options?: { data?: StoreData; backend?: 'file' | 'postgres' | 'memory'; db?: Db | null }) {
     this.backend = options?.backend ?? (pilotMemory() ? 'memory' : 'file')
@@ -4917,14 +4954,23 @@ export class Store {
     }
   }
 
-  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string; commissionPercent?: number; homeAddress?: string }) {
+  async googleAllowMatches(emailInput: string, nameInput: string) {
+    ownerOnly()
+    await this.ensureAllowedUsers()
+    const email = text(emailInput, 120).toLowerCase()
+    const name = text(nameInput, 80)
+    return this.read((data) => ({ matches: techMatches(data, email, name) }))
+  }
+
+  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string; commissionPercent?: number; homeAddress?: string; reuseTechId?: string; createNew?: boolean }) {
     ownerOnly()
     await this.ensureAllowedUsers()
     const email = text(input.email, 120).toLowerCase()
     if (!email.includes('@') || email.includes(' ')) throw new HttpError(400, 'Enter the Google account email.')
     const role: Role = input.role === 'owner' ? 'owner' : input.role === 'office' ? 'office' : input.role === 'dispatcher' ? 'dispatcher' : 'technician'
     const name = text(input.name, 80)
-    let techId = role === 'technician' ? text(input.techId, 40) : null
+    let techId = role === 'technician' ? text(input.reuseTechId || input.techId, 40) : null
+    const createNew = input.createNew === true
     const commissionPercent = input.commissionPercent == null || input.commissionPercent === ('' as unknown) ? 30 : Number(input.commissionPercent)
     if (role === 'technician' && (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 80)) {
       throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
@@ -4937,7 +4983,13 @@ export class Store {
           if (!name) throw new HttpError(400, 'Enter the technician name.')
           const prior = data.googleAllowlist.find((entry) => entry.email === email)
           if (prior?.techId && data.techs.some((tech) => tech.id === prior.techId)) techId = prior.techId
-          else {
+          else if (!createNew) {
+            const matches = techMatches(data, email, name)
+            if (matches.length > 0) {
+              throw new HttpError(409, 'A technician with that email or name is already on the list. Reuse that record or create a new one.', { matches })
+            }
+          }
+          if (!techId) {
             techId = `tech_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 24) || 'new'}`
             if (data.techs.some((tech) => tech.id === techId)) techId = `${techId}_${uid('t').slice(-4)}`
           }
@@ -5027,6 +5079,152 @@ export class Store {
     return { email, removed: true, ...durable }
   }
 
+  async changeGoogleAllowEmail(fromInput: string, toInput: string) {
+    ownerOnly()
+    await this.ensureAllowedUsers()
+    const from = text(fromInput, 120).toLowerCase()
+    const to = text(toInput, 120).toLowerCase()
+    if (!to.includes('@') || to.includes(' ')) throw new HttpError(400, 'Enter the Google account email.')
+    if (ownerGoogleEmails().includes(from)) throw new HttpError(400, 'The owner email stays on. It comes from OWNER_GOOGLE_EMAILS.')
+    if (from === to) return { email: to, changed: false }
+    await this.update((data) => {
+      const entry = data.googleAllowlist.find((row) => row.email === from)
+      if (!entry) throw new HttpError(404, 'That Google account is not on the list.')
+      if (data.googleAllowlist.some((row) => row.email === to)) throw new HttpError(400, 'That Google email is already on the list.')
+      entry.email = to
+      const user = data.users.find((row) => row.username === from)
+      if (user) user.username = to
+      audit(data, 'user_change', `Google account ${from} changed to ${to}.`)
+    })
+    const durable = await this.persistAllowedUsers()
+    return { email: to, changed: true, ...durable }
+  }
+
+  async archiveTech(techIdInput: string) {
+    ownerOnly()
+    const techId = text(techIdInput, 40)
+    if (techId === OWNER_TECH_ID) throw new HttpError(400, 'The owner technician stays on the list.')
+    return this.update((data) => {
+      const tech = must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
+      const jobs = data.jobs.filter((job) => job.techId === techId).length
+      if (jobs > 0) throw new HttpError(400, 'Move this technician’s jobs to another record before archiving.')
+      if (data.googleAllowlist.some((entry) => entry.active && entry.techId === techId)) {
+        throw new HttpError(400, 'Remove the allowed user before archiving this technician.')
+      }
+      tech.active = false
+      audit(data, 'user_change', `Technician ${tech.name} archived.`)
+      return { techId, archived: true }
+    })
+  }
+
+  async mergeTechs(fromInput: string, toInput: string) {
+    ownerOnly()
+    const fromTechId = text(fromInput, 40)
+    const toTechId = text(toInput, 40)
+    if (!fromTechId || !toTechId || fromTechId === toTechId) throw new HttpError(400, 'Pick two different technician records.')
+    if (fromTechId === OWNER_TECH_ID) throw new HttpError(400, 'The owner technician stays on the list.')
+    return this.update((data) => {
+      const from = must(data.techs.find((entry) => entry.id === fromTechId), 'Technician not found.')
+      const to = must(data.techs.find((entry) => entry.id === toTechId), 'Pick the technician to keep.')
+      let moved = 0
+      for (const job of data.jobs) {
+        if (job.techId === fromTechId) {
+          job.techId = toTechId
+          moved += 1
+        }
+      }
+      for (const estimate of data.estimates) if (estimate.techId === fromTechId) estimate.techId = toTechId
+      for (const payout of data.payouts) if (payout.techId === fromTechId) payout.techId = toTechId
+      for (const handoff of data.cashHandoffs) if (handoff.techId === fromTechId) handoff.techId = toTechId
+      for (const entry of data.timeEntries) if (entry.techId === fromTechId) entry.techId = toTechId
+      for (const week of data.payoutWeeks ?? []) if (week.techId === fromTechId) week.techId = toTechId
+      for (const user of data.users) if (user.techId === fromTechId) user.techId = toTechId
+      for (const entry of data.googleAllowlist) if (entry.techId === fromTechId) entry.techId = toTechId
+      from.active = false
+      to.active = true
+      audit(data, 'user_change', `Merged ${from.name} into ${to.name} and moved ${moved} jobs.`)
+      return { fromTechId, toTechId, moved }
+    })
+  }
+
+  async saveProblemReport(input: { message?: string; page?: string; appVersion?: string; clientErrors?: ClientErrorNote[] }) {
+    const viewer = currentViewer()
+    if (!viewer && authPlan().mode !== 'demo') throw new AccessError(401, 'Sign in is required.')
+    const message = text(input.message, 1000)
+    if (!message) throw new HttpError(400, 'Describe the problem.')
+    const page = text(input.page, 200) || '/'
+    const appVersion = text(input.appVersion, 40) || APP_VERSION
+    const clientErrors = Array.isArray(input.clientErrors) ? input.clientErrors.slice(-20).map((row) => ({
+      at: text(row?.at, 40) || new Date().toISOString(),
+      message: text(row?.message, 300),
+      page: text(row?.page, 200),
+    })).filter((row) => row.message) : []
+    return this.update((data) => {
+      if (!Array.isArray(data.problemReports)) data.problemReports = []
+      const report: ProblemReport = {
+        id: uid('prob'),
+        at: new Date().toISOString(),
+        message,
+        userName: viewer?.name || 'Sample demo',
+        role: viewer?.role || 'demo',
+        userId: viewer?.userId ?? null,
+        page,
+        appVersion,
+        clientErrors,
+      }
+      data.problemReports.push(report)
+      if (data.problemReports.length > 200) data.problemReports = data.problemReports.slice(-200)
+      return { id: report.id, saved: true }
+    })
+  }
+
+  async listProblemReports() {
+    ownerOnly()
+    return this.read((data) => clone([...(data.problemReports ?? [])].reverse()))
+  }
+
+  async recordClientError(input: { message?: string; stack?: string; page?: string }) {
+    const message = text(input.message, 500)
+    if (!message) return { saved: false }
+    await this.appendError({
+      source: 'client',
+      message,
+      stack: text(input.stack, 2000),
+      page: text(input.page, 200),
+    })
+    return { saved: true }
+  }
+
+  async recordServerError(error: unknown, page: string) {
+    const message = error instanceof Error ? error.message : String(error)
+    const stack = error instanceof Error ? (error.stack ?? '') : ''
+    await this.appendError({ source: 'server', message: message.slice(0, 500), stack: stack.slice(0, 2000), page: page.slice(0, 200) })
+  }
+
+  async listErrorLog() {
+    ownerOnly()
+    return this.read((data) => clone([...(data.errorLog ?? [])].reverse()))
+  }
+
+  private async appendError(input: { source: 'client' | 'server'; message: string; stack: string; page: string }) {
+    const viewer = currentViewer()
+    await this.update((data) => {
+      if (!Array.isArray(data.errorLog)) data.errorLog = []
+      const entry: ErrorLogEntry = {
+        id: uid('err'),
+        at: new Date().toISOString(),
+        source: input.source,
+        message: input.message,
+        stack: input.stack,
+        page: input.page,
+        userName: viewer?.name || '',
+        role: viewer?.role || '',
+      }
+      data.errorLog.push(entry)
+      if (data.errorLog.length > 200) data.errorLog = data.errorLog.slice(-200)
+    })
+  }
+
   googleStart(redirectUri: string, state: string) {
     const plan = authPlan()
     if (plan.mode !== 'google' || !plan.ready) throw new AccessError(503, 'Google sign-in is not turned on.')
@@ -5038,6 +5236,24 @@ export class Store {
     if (!authPlan().ready) throw new AccessError(503, `Sign-in is not ready. Still needed: ${authPlan().missing.join(', ')}.`)
     await this.ensureAllowedUsers(fetchImpl)
     const profile = await finishGoogleLogin(code, redirectUri, process.env, fetchImpl)
+    const refused = await this.update((data) => {
+      const allowed = data.googleAllowlist.find((row) => row.email === profile.email && row.active)
+      if (allowed || ownerGoogleEmails().includes(profile.email)) return false
+      const dispatcherEmail = dispatcherGoogleEmail()
+      if (dispatcherEmail && profile.email === dispatcherEmail) return false
+      if (!Array.isArray(data.auditLog)) data.auditLog = []
+      data.auditLog.push({
+        id: uid('aud'),
+        at: new Date().toISOString(),
+        actor: profile.email,
+        role: 'signed-out',
+        action: 'sign_in_refused',
+        detail: `${profile.email} is not on the allowed list.`,
+        userId: null,
+      })
+      return true
+    })
+    if (refused) throw new AccessError(403, NOT_SET_UP, profile.email)
     return this.update((data) => {
       let entry = data.googleAllowlist.find((row) => row.email === profile.email && row.active)
       if (!entry && ownerGoogleEmails().includes(profile.email)) {
@@ -5254,15 +5470,66 @@ export class Store {
     })
   }
 
+  /**
+   * Start a HighLevel pull unless one is already running, the office gap has not passed, or a 429 backoff is active.
+   * A failed pull does not throw to the caller when `quiet` is set.
+   */
+  async pullHighLevelIfDue(
+    reason: string,
+    options: { minGapMs?: number; quiet?: boolean; fetchImpl?: typeof fetch } = {},
+  ) {
+    if (!highlevelImportOn()) return { ran: false as const, reason: 'off' as const }
+    if (this.pullInFlight) {
+      await this.pullInFlight.catch(() => undefined)
+      return { ran: false as const, reason: 'in-flight' as const }
+    }
+    const now = Date.now()
+    if (now < this.pullBackoffUntil) return { ran: false as const, reason: 'backoff' as const }
+    const minGap = options.minGapMs ?? 0
+    if (minGap > 0 && this.lastPullAt > 0 && now - this.lastPullAt < minGap) {
+      return { ran: false as const, reason: 'throttled' as const }
+    }
+    const task = this.importHighLevel(options.fetchImpl ?? globalThis.fetch)
+      .then((result) => {
+        this.lastPullAt = Date.now()
+        bootLog(reason, { status: 'ok', created: result.created, updated: result.updated, mode: result.mode })
+        return result
+      })
+      .catch((error: unknown) => {
+        this.lastPullAt = Date.now()
+        if (bootErrorStatus(error) === 429) this.pullBackoffUntil = Date.now() + PULL_BACKOFF_MS
+        bootLog(reason, { status: 'error', statusCode: bootErrorStatus(error), message: bootErrorMessage(error) })
+        throw error
+      })
+      .finally(() => {
+        if (this.pullInFlight === task) this.pullInFlight = null
+      })
+    this.pullInFlight = task
+    try {
+      const result = await task
+      return { ran: true as const, reason: 'pulled' as const, ...result }
+    } catch (error) {
+      if (options.quiet) return { ran: false as const, reason: 'error' as const }
+      throw error
+    }
+  }
+
+  async pullHighLevelForOffice(fetchImpl: typeof fetch = globalThis.fetch) {
+    return this.pullHighLevelIfDue('office-pull', { minGapMs: OFFICE_PULL_MIN_GAP_MS, quiet: true, fetchImpl })
+  }
+
   async importHighLevel(fetchImpl: typeof fetch = globalThis.fetch) {
-    if (!highlevelImportOn()) return { mode: 'off' as const, created: 0, updated: 0 }
+    if (!highlevelImportOn()) return { mode: 'off' as const, created: 0, updated: 0, cancelled: 0 }
     const pulled = await fetchUpcomingAppointments(process.env, fetchImpl)
     this.importing = true
-    let imported: { mode: 'imported'; created: number; updated: number }
+    let imported: { mode: 'imported'; created: number; updated: number; cancelled: number }
     try {
       imported = await this.update(async (data) => {
         const result = applyImportedAppointments(data, pulled.events, pulled.contacts)
         if (!sampleDataOn()) {
+          const missing = await reconcileMissingWindowAppointments(data, pulledAppointmentIds(pulled.events), process.env, fetchImpl)
+          result.updated += missing.updated
+          result.cancelled += missing.cancelled
           await loadCrmState(data, process.env, fetchImpl)
           restoreImportedCompletions(data)
           await rebuildPaymentsFromStripe(data, process.env, fetchImpl)
@@ -5285,6 +5552,26 @@ export class Store {
     await this.backfillImportedCompletions()
     void this.backfillCustomerLocations()
     return imported
+  }
+
+  async syncCrmNow(fetchImpl: typeof fetch = globalThis.fetch) {
+    officeOnly()
+    while (this.pullInFlight) await this.pullInFlight.catch(() => undefined)
+    const task = this.importHighLevel(fetchImpl)
+      .then((result) => {
+        this.lastPullAt = Date.now()
+        return result
+      })
+      .catch((error: unknown) => {
+        this.lastPullAt = Date.now()
+        if (bootErrorStatus(error) === 429) this.pullBackoffUntil = Date.now() + PULL_BACKOFF_MS
+        throw error
+      })
+      .finally(() => {
+        if (this.pullInFlight === task) this.pullInFlight = null
+      })
+    this.pullInFlight = task
+    return task
   }
 
   async importHighLevelHistory(fetchImpl: typeof fetch = globalThis.fetch) {

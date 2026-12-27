@@ -6,10 +6,13 @@ import '@fontsource/outfit/500.css'
 import '@fontsource/outfit/600.css'
 import '@fontsource/outfit/700.css'
 import { App } from './App.tsx'
+import { installClientErrorCapture } from './clientErrors.ts'
 import { DataProvider } from './data.tsx'
 import { SessionProvider } from './session.tsx'
 import { ThemeProvider } from './theme.tsx'
 import './styles.css'
+
+installClientErrorCapture()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('Missing root')

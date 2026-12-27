@@ -51,7 +51,7 @@ describe('document send and pilot store', { concurrency: false }, () => {
       assert.equal(existsSync(file), false)
       const window = pilotJobWindow(new Date('2026-12-26T17:00:00Z'))
       assert.equal(window.startDate, '2026-12-14')
-      assert.equal(window.endDate, '2026-12-27')
+      assert.equal(window.endDate, '2027-02-21')
     } finally {
       restore(previous)
     }

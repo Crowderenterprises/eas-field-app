@@ -219,6 +219,50 @@ type HistoryImport = {
   customers: number
 }
 
+type CrmSync = {
+  mode: string
+  created: number
+  updated: number
+  cancelled?: number
+}
+
+function CrmSyncNow() {
+  const { session } = useSession()
+  const { reload } = useData()
+  const save = useSave()
+  const [result, setResult] = useState<CrmSync | null>(null)
+  if (session?.role !== 'owner' && session?.role !== 'office') return null
+  return (
+    <section className="card stack" data-testid="crm-sync">
+      <h2>Sync CRM now</h2>
+      <p className="muted">Pulls HighLevel appointments from last week through the next 8 weeks. Safe to run again. Existing jobs are not duplicated, and office assignments stay.</p>
+      <button
+        className="btn"
+        type="button"
+        data-testid="sync-crm-now"
+        disabled={save.pending}
+        onClick={() => {
+          void save.run(() => post<CrmSync>('/api/office/crm-sync'), 'crm-sync').then(async (body) => {
+            if (!body) return
+            setResult(body)
+            await reload()
+          })
+        }}
+      >
+        Sync CRM now
+      </button>
+      <ActionError message={save.errorFor('crm-sync')} />
+      {result && (
+        <p data-testid="crm-sync-counts">
+          {result.mode === 'off'
+            ? 'HighLevel is not connected.'
+            : `${result.created} new jobs, ${result.updated} updated, ${result.cancelled ?? 0} cancelled.`}
+        </p>
+      )}
+    </section>
+  )
+}
+
 function CrmHistoryImport() {
   const { session } = useSession()
   const { reload } = useData()
@@ -260,6 +304,7 @@ export function CustomersPage() {
   usePage('Customers')
   return (
     <div className="stack" style={{ marginTop: 16 }}>
+      <CrmSyncNow />
       <CrmHistoryImport />
       <CustomerSearch />
     </div>

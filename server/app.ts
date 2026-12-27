@@ -112,6 +112,7 @@ function isOpenApi(req: Request) {
   if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
   if (req.method === 'POST' && req.path === '/api/estimates/signed') return true
   if (req.method === 'POST' && req.path === '/api/tap/return') return true
+  if (req.method === 'POST' && req.path === '/api/client-errors') return true
   return false
 }
 
@@ -338,7 +339,8 @@ export function createApp(dataFile: string, existing?: Store) {
       res.redirect(`${next}#token=${encodeURIComponent(result.token)}&role=${encodeURIComponent(result.viewer.role)}&techId=${encodeURIComponent(result.viewer.techId)}&name=${encodeURIComponent(result.viewer.name)}`)
     } catch (error) {
       if (error instanceof AccessError && error.status === 403) {
-        res.redirect('/account-not-setup')
+        const email = error.email ? `?email=${encodeURIComponent(error.email)}` : ''
+        res.redirect(`/account-not-setup${email}`)
         return
       }
       throw error
@@ -359,6 +361,38 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/auth/google/allowlist/remove', asyncRoute(async (req, res) => {
     res.json(await store.removeGoogleAllow(String(req.body?.email ?? '')))
+  }))
+
+  app.post('/api/auth/google/allowlist/email', asyncRoute(async (req, res) => {
+    res.json(await store.changeGoogleAllowEmail(String(req.body?.from ?? ''), String(req.body?.to ?? '')))
+  }))
+
+  app.get('/api/auth/google/allowlist/matches', asyncRoute(async (req, res) => {
+    res.json(await store.googleAllowMatches(String(req.query.email ?? ''), String(req.query.name ?? '')))
+  }))
+
+  app.post('/api/techs/:id/archive', asyncRoute(async (req, res) => {
+    res.json(await store.archiveTech(String(req.params.id ?? '')))
+  }))
+
+  app.post('/api/techs/merge', asyncRoute(async (req, res) => {
+    res.json(await store.mergeTechs(String(req.body?.fromTechId ?? ''), String(req.body?.toTechId ?? '')))
+  }))
+
+  app.post('/api/problem-reports', asyncRoute(async (req, res) => {
+    res.json(await store.saveProblemReport(req.body ?? {}))
+  }))
+
+  app.get('/api/problem-reports', asyncRoute(async (_req, res) => {
+    res.json(await store.listProblemReports())
+  }))
+
+  app.post('/api/client-errors', asyncRoute(async (req, res) => {
+    res.json(await store.recordClientError(req.body ?? {}))
+  }))
+
+  app.get('/api/error-log', asyncRoute(async (_req, res) => {
+    res.json(await store.listErrorLog())
   }))
 
   app.get('/api/pay-admin', asyncRoute(async (_req, res) => {
@@ -424,6 +458,8 @@ export function createApp(dataFile: string, existing?: Store) {
   })
 
   app.get('/api/bootstrap', asyncRoute(async (req, res) => {
+    const viewer = currentViewer()
+    if (viewer && isOfficeRole(viewer.role)) await store.pullHighLevelForOffice()
     res.json(await store.bootstrap(req.get('x-demo-role')))
   }))
 
@@ -451,6 +487,10 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/office/crm-history', asyncRoute(async (_req, res) => {
     res.json(await store.importHighLevelHistory())
+  }))
+
+  app.post('/api/office/crm-sync', asyncRoute(async (_req, res) => {
+    res.json(await store.syncCrmNow())
   }))
 
   app.get('/api/office/customers', asyncRoute(async (req, res) => {
@@ -751,10 +791,13 @@ export function createApp(dataFile: string, existing?: Store) {
     const viewer = currentViewer()
     const technician = viewer?.role === 'technician' || (!viewer && authPlan().mode === 'demo' && _req.get('x-demo-role') === 'technician')
     if (error instanceof HttpError || error instanceof AccessError) {
-      res.status(error.status).json({ error: technician ? scrubPartnerText(error.message) : error.message })
+      const body: Record<string, unknown> = { error: technician ? scrubPartnerText(error.message) : error.message }
+      if (error instanceof HttpError && error.extra) Object.assign(body, error.extra)
+      res.status(error.status).json(body)
       return
     }
     const message = error instanceof Error ? error.message : 'Something went wrong.'
+    void store.recordServerError(error, _req.path).catch(() => undefined)
     res.status(500).json({ error: technician ? scrubPartnerText(message) : message })
   })
 

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, post } from './api.ts'
 import { useSession } from './session.tsx'
 import { takeTapTestReturn } from './tapTestReturn.ts'
@@ -41,13 +41,16 @@ export function GoogleSignInPage() {
 
 export function AccountNotSetupPage() {
   usePage('Account not set up')
+  const [params] = useSearchParams()
+  const email = (params.get('email') ?? '').trim()
   return (
     <div className="welcome">
       <div className="welcome-inner stack">
         <Logo />
         <h1>Your account isn't set up yet — ask the office</h1>
-        <p className="muted">That Google account is not on the allowed list. Ask the office to add it, then sign in again.</p>
-        <a className="btn" href="/google-sign-in">Try another Google account</a>
+        {email ? <p data-testid="refused-email"><strong>{email}</strong></p> : null}
+        <p className="muted">{email ? `${email} isn't on the allowed list.` : "That Google account isn't on the allowed list."} Ask the office to add it, then sign in again.</p>
+        <a className="btn" href="/api/auth/google/start" data-testid="use-different-google">Use a different Google account</a>
       </div>
     </div>
   )

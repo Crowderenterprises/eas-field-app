@@ -3,7 +3,7 @@ import { techShortName } from '../shared/names.ts'
 import { jobPayCode } from '../shared/jobNumber.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, JobStatus, Payment, StoreData } from '../shared/types.ts'
-import { BLOCKED_CALENDAR_ID, IMPORT_CALENDARS } from './highlevelImport.ts'
+import { BLOCKED_CALENDAR_ID, calendarAllowed } from './highlevelImport.ts'
 import { highLevelUserIdForTech } from './officeConfig.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
@@ -113,7 +113,7 @@ export async function syncAppointmentAssignment(data: StoreData, job: Job, env: 
   const body = await current.json().catch(() => ({})) as { calendarId?: string; appointment?: { calendarId?: string }; event?: { calendarId?: string } }
   const calendarId = String(body.calendarId || body.appointment?.calendarId || body.event?.calendarId || '')
   if (!current.ok) throw new Error('The HighLevel appointment could not be read.')
-  if (!calendarId || calendarId === BLOCKED_CALENDAR_ID || !IMPORT_CALENDARS.some((entry) => entry.id === calendarId)) {
+  if (!calendarAllowed(calendarId, env)) {
     throw new Error('That appointment is not on an allowed calendar.')
   }
   const assignedUserId = highLevelUserIdForTech(job.techId, env)
@@ -142,7 +142,7 @@ export async function writeJobToHighLevel(data: StoreData, job: Job, env: NodeJS
     const current = await fetchImpl(`${API}/calendars/events/appointments/${encodeURIComponent(appointmentId)}`, { headers: headers(token) })
     const remote = await current.json().catch(() => ({})) as { calendarId?: string; appointment?: { calendarId?: string }; event?: { calendarId?: string } }
     const calendarId = String(remote.calendarId || remote.appointment?.calendarId || remote.event?.calendarId || '')
-    if (!current.ok || !calendarId || calendarId === BLOCKED_CALENDAR_ID || !IMPORT_CALENDARS.some((entry) => entry.id === calendarId)) {
+    if (!current.ok || !calendarAllowed(calendarId, env)) {
       log.push({ step: 'appointment', ok: false, detail: `${appointmentId} skipped` })
     } else {
       const assignedUserId = highLevelUserIdForTech(job.techId, env)

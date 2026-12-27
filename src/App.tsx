@@ -10,6 +10,7 @@ import { ChangeOrderSignPage, JobItemsPage, PublicChangeOrderPage } from './chan
 import { StaffInvoicePage } from './invoice.tsx'
 import { rememberTapTestReturn, TapTestPage } from './tapTest.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
+import { ErrorLogPage, ProblemReportsPage, ReportProblemPage } from './support.tsx'
 import { CustomersPage } from './customers.tsx'
 import { useSession } from './session.tsx'
 import { signedInHome, signedOutPath, sessionUsable } from '../shared/signIn.ts'
@@ -64,7 +65,7 @@ function OfficeLayout() {
   if (session?.role === 'technician') return <Navigate to="/week" replace />
   if (session?.role === 'dispatcher') {
     const path = location.pathname
-    const allowed = path === '/office/dispatch' || path === '/office/route' || path === '/office/customers' || path.startsWith('/office/jobs/')
+    const allowed = path === '/office/dispatch' || path === '/office/route' || path === '/office/customers' || path === '/office/report-problem' || path.startsWith('/office/jobs/')
     if (!allowed) return <Navigate to="/office/dispatch" replace />
   }
   return (
@@ -120,6 +121,7 @@ export function App() {
             <Route path="/route" element={<RoutePage />} />
             <Route path="/money" element={<MoneyPage />} />
             <Route path="/more" element={<MorePage />} />
+            <Route path="/report-problem" element={<ReportProblemPage />} />
             <Route path="/prices" element={<div className="pad"><PriceList editing={false} /></div>} />
           </Route>
           <Route element={<OfficeLayout />}>
@@ -141,6 +143,9 @@ export function App() {
             <Route path="/office/calendar" element={<CalendarDryRunPage />} />
             <Route path="/office/users" element={<UsersPage />} />
             <Route path="/office/audit" element={<AuditPage />} />
+            <Route path="/office/report-problem" element={<ReportProblemPage office />} />
+            <Route path="/office/problems" element={<ProblemReportsPage />} />
+            <Route path="/office/errors" element={<ErrorLogPage />} />
             <Route path="/office/export" element={<ExportPage />} />
             <Route path="/office/admin" element={<AdminPage />} />
             <Route path="/office/techs/:id" element={<TechBalance />} />

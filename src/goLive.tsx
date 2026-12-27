@@ -320,7 +320,7 @@ export function AuditPage() {
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Audit log</h1>
-      <p className="muted">Payments, price changes, Zelle confirmations, and login changes.</p>
+      <p className="muted">Payments, price changes, Zelle confirmations, login changes, and refused Google sign-ins.</p>
       {error && <p className="error">{error}</p>}
       {rows?.length === 0 && <p>Nothing recorded yet.</p>}
       {[...(rows ?? [])].reverse().map((row) => (

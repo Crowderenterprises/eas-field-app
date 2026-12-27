@@ -47,6 +47,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
         <strong className="show-time">{formatWindow(job.start, job.end)}</strong>
         <span className={`chip show-${chip.replaceAll(' ', '-').toLowerCase()}`} data-testid={`show-chip-${job.id}`}>{chip}</span>
       </div>
+      {session?.role !== 'technician' && !job.techId && <span className="chip" data-testid={`unassigned-${job.id}`}>Unassigned</span>}
       <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
       <p>{address}</p>
       {legLabel && <p className="small" data-testid={`leg-${job.id}`}>{legLabel}</p>}

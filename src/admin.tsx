@@ -161,8 +161,11 @@ function ZipRotation({ techs, moves, onSaved, onError }: { techs: Tech[]; moves:
   )
 }
 
+type AllowRow = { id: string; email: string; role: string; name: string; active: boolean; locked?: boolean; techId?: string | null }
+type TechMatch = { id: string; name: string; active: boolean; jobs: number }
+
 export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () => void }) {
-  const { reload } = useData()
+  const { data, reload } = useData()
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('technician')
   const [name, setName] = useState('')
@@ -172,10 +175,23 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   const [json, setJson] = useState('')
-  const [rows, setRows] = useState<{ id: string; email: string; role: string; name: string; active: boolean; locked?: boolean }[]>([])
+  const [toast, setToast] = useState('')
+  const [rows, setRows] = useState<AllowRow[]>([])
+  const [busyEmail, setBusyEmail] = useState('')
+  const [adding, setAdding] = useState(false)
+  const [edits, setEdits] = useState<Record<string, string>>({})
+  const [matches, setMatches] = useState<TechMatch[]>([])
+  const [mergeFrom, setMergeFrom] = useState('')
+  const [mergeTo, setMergeTo] = useState('')
+  const [techBusy, setTechBusy] = useState('')
+
+  function showToast(message: string) {
+    setToast(message)
+    window.setTimeout(() => setToast((current) => current === message ? '' : current), 2400)
+  }
 
   async function load() {
-    const body = await api<{ users: typeof rows; note: string; allowedUsersJson: string }>('/api/auth/google/allowlist')
+    const body = await api<{ users: AllowRow[]; note: string; allowedUsersJson: string }>('/api/auth/google/allowlist')
     setRows(body.users)
     setNote(body.note)
     setJson(body.allowedUsersJson)
@@ -185,39 +201,115 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
     load().catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not load the allowed users.'))
   }, [])
 
-  return (
-    <form className="card stack" data-testid="allowed-users" onSubmit={(event) => {
-      event.preventDefault()
-      void post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist', {
+  async function addUser(extra: { reuseTechId?: string; createNew?: boolean } = {}) {
+    if (adding) return
+    setAdding(true)
+    setError('')
+    try {
+      const saved = await post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist', {
         email,
         role,
         name,
         techId: role === 'technician' && techId ? techId : null,
+        reuseTechId: extra.reuseTechId,
+        createNew: extra.createNew === true,
         commissionPercent: role === 'technician' ? Number(commission) : undefined,
         homeAddress: role === 'technician' ? homeAddress : undefined,
-      }).then((saved) => {
-        setEmail('')
-        setName('')
-        setHomeAddress('')
-        setNote(saved.note ?? '')
-        setJson(saved.allowedUsersJson ?? '')
-        onSaved?.()
-        return reload().then(() => load())
-      }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not add that Google account.'))
+      })
+      setEmail('')
+      setName('')
+      setHomeAddress('')
+      setMatches([])
+      setNote(saved.note ?? '')
+      setJson(saved.allowedUsersJson ?? '')
+      showToast('User saved.')
+      onSaved?.()
+      await reload().then(() => load())
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not add that Google account.'
+      setError(message)
+      if (role === 'technician' && !extra.reuseTechId && !extra.createNew) {
+        const found = await api<{ matches: TechMatch[] }>(`/api/auth/google/allowlist/matches?email=${encodeURIComponent(email)}&name=${encodeURIComponent(name)}`).catch(() => ({ matches: [] }))
+        setMatches(found.matches)
+      }
+    } finally {
+      setAdding(false)
+    }
+  }
+
+  async function removeUser(row: AllowRow) {
+    if (busyEmail) return
+    setBusyEmail(row.email)
+    setError('')
+    setRows((current) => current.map((item) => item.email === row.email ? { ...item, active: false } : item))
+    try {
+      const saved = await post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist/remove', { email: row.email })
+      setNote(saved.note ?? '')
+      setJson(saved.allowedUsersJson ?? '')
+      showToast(`${row.email} removed.`)
+      await reload().then(() => load())
+    } catch (err) {
+      setRows((current) => current.map((item) => item.email === row.email ? { ...item, active: true } : item))
+      setError(err instanceof Error ? err.message : 'Could not remove that Google account.')
+    } finally {
+      setBusyEmail('')
+    }
+  }
+
+  async function saveEmail(row: AllowRow) {
+    const next = (edits[row.email] ?? row.email).trim().toLowerCase()
+    if (!next || next === row.email || busyEmail) return
+    setBusyEmail(row.email)
+    setError('')
+    try {
+      await post('/api/auth/google/allowlist/email', { from: row.email, to: next })
+      showToast('Email updated.')
+      setEdits((current) => {
+        const copy = { ...current }
+        delete copy[row.email]
+        return copy
+      })
+      await reload().then(() => load())
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not change that email.')
+    } finally {
+      setBusyEmail('')
+    }
+  }
+
+  const roster = data?.techs ?? techs
+  const unused = roster.filter((tech) => !tech.active || !(data?.jobs ?? []).some((job) => job.techId === tech.id))
+
+  return (
+    <form className="card stack" data-testid="allowed-users" onSubmit={(event) => {
+      event.preventDefault()
+      void addUser()
     }}>
       <h2>Allowed users</h2>
       <p className="muted">Add a Google email and a role. A technician needs a name. Commission starts at 30% and the home address is optional. The owner email comes from the server and cannot be removed. Naomi’s dispatcher email stays blank until it is known.</p>
-      {rows.filter((row) => row.active).map((row) => (
-        <div key={row.id} className="between">
-          <span>{row.email} · {row.role}{row.name ? ` · ${row.name}` : ''}{row.locked ? ' · owner' : ''}</span>
+      {rows.map((row) => (
+        <div key={row.id} className={row.active ? 'stack allow-row' : 'stack allow-row disabled'} data-testid={`allow-${row.email}`}>
+          <div className="between">
+            <span>{row.email} · {row.role}{row.name ? ` · ${row.name}` : ''}{row.locked ? ' · owner' : ''}{row.active ? '' : ' · disabled'}</span>
+            {!row.locked && row.active && (
+              <button className="btn secondary" type="button" data-testid={`remove-${row.email}`} disabled={busyEmail === row.email} onClick={() => void removeUser(row)}>
+                {busyEmail === row.email ? 'Removing…' : 'Remove'}
+              </button>
+            )}
+          </div>
           {!row.locked && (
-            <button className="btn secondary" type="button" onClick={() => {
-              void post<{ note?: string; allowedUsersJson?: string }>('/api/auth/google/allowlist/remove', { email: row.email }).then((saved) => {
-                setNote(saved.note ?? '')
-                setJson(saved.allowedUsersJson ?? '')
-                return reload().then(() => load())
-              }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not remove that Google account.'))
-            }}>Remove</button>
+            <div className="between">
+              <input
+                aria-label={`Email for ${row.email}`}
+                value={edits[row.email] ?? row.email}
+                autoCapitalize="none"
+                disabled={busyEmail === row.email}
+                onChange={(event) => setEdits((current) => ({ ...current, [row.email]: event.target.value }))}
+              />
+              <button className="btn secondary" type="button" disabled={busyEmail === row.email || (edits[row.email] ?? row.email).trim().toLowerCase() === row.email} onClick={() => void saveEmail(row)}>
+                {busyEmail === row.email ? 'Saving…' : 'Save email'}
+              </button>
+            </div>
           )}
         </div>
       ))}
@@ -234,19 +326,77 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
             <input value={commission} inputMode="decimal" onChange={(event) => setCommission(event.target.value)} />
           </label>
           <input placeholder="Home address (optional)" value={homeAddress} onChange={(event) => setHomeAddress(event.target.value)} />
-          {techs.length > 0 && (
+          {roster.length > 0 && (
             <select value={techId} onChange={(event) => setTechId(event.target.value)}>
               <option value="">New technician</option>
-              {techs.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
+              {roster.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}{tech.active ? '' : ' (archived)'}</option>)}
             </select>
           )}
         </>
       )}
       {role !== 'technician' && <input placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} />}
+      {matches.length > 0 && (
+        <div className="stack" data-testid="reuse-tech">
+          <p>That email or name matches a technician already on file. Reuse that record?</p>
+          {matches.map((match) => (
+            <button key={match.id} className="btn secondary" type="button" disabled={adding} onClick={() => void addUser({ reuseTechId: match.id })}>
+              Reuse {match.name}{match.active ? '' : ' (archived)'} · {match.jobs} jobs
+            </button>
+          ))}
+          <button className="btn secondary" type="button" disabled={adding} onClick={() => void addUser({ createNew: true })}>Create a new technician</button>
+        </div>
+      )}
       {error && <p className="error">{error}</p>}
       {note && <p className="small muted">{note}</p>}
       {json && <label className="field">ALLOWED_USERS<textarea readOnly value={json} rows={4} /></label>}
-      <button className="btn secondary" type="submit">Add user</button>
+      <button className="btn secondary" type="submit" disabled={adding}>{adding ? 'Saving…' : 'Add user'}</button>
+      <h3>Technician records</h3>
+      <p className="muted">Archive an unused duplicate, or merge it into the record to keep. Merging moves its jobs.</p>
+      {roster.map((tech) => {
+        const jobs = (data?.jobs ?? []).filter((job) => job.techId === tech.id).length
+        return (
+          <div key={tech.id} className="between">
+            <span>{tech.name} · {jobs} jobs{tech.active ? '' : ' · archived'}</span>
+            {tech.active && jobs === 0 && (
+              <button className="btn secondary" type="button" disabled={techBusy === tech.id} onClick={() => {
+                if (techBusy) return
+                setTechBusy(tech.id)
+                void post(`/api/techs/${tech.id}/archive`).then(async () => {
+                  showToast(`${tech.name} archived.`)
+                  await reload().then(() => load())
+                }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not archive that technician.')).finally(() => setTechBusy(''))
+              }}>{techBusy === tech.id ? 'Archiving…' : 'Archive'}</button>
+            )}
+          </div>
+        )
+      })}
+      {unused.length > 0 && (
+        <div className="stack">
+          <label className="field">Duplicate to merge
+            <select value={mergeFrom} onChange={(event) => setMergeFrom(event.target.value)}>
+              <option value="">Choose</option>
+              {roster.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
+            </select>
+          </label>
+          <label className="field">Keep this technician
+            <select value={mergeTo} onChange={(event) => setMergeTo(event.target.value)}>
+              <option value="">Choose</option>
+              {roster.filter((tech) => tech.active).map((tech) => <option key={tech.id} value={tech.id}>{tech.name}</option>)}
+            </select>
+          </label>
+          <button className="btn secondary" type="button" disabled={!mergeFrom || !mergeTo || Boolean(techBusy)} onClick={() => {
+            if (techBusy) return
+            setTechBusy('merge')
+            void post<{ moved: number }>('/api/techs/merge', { fromTechId: mergeFrom, toTechId: mergeTo }).then(async (saved) => {
+              showToast(`Merged and moved ${saved.moved} jobs.`)
+              setMergeFrom('')
+              setMergeTo('')
+              await reload().then(() => load())
+            }).catch((err: unknown) => setError(err instanceof Error ? err.message : 'Could not merge those technicians.')).finally(() => setTechBusy(''))
+          }}>{techBusy === 'merge' ? 'Merging…' : 'Merge technicians'}</button>
+        </div>
+      )}
+      {toast && <div className="toast" role="status" data-testid="allow-toast">{toast}</div>}
     </form>
   )
 }

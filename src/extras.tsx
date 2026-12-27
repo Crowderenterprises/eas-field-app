@@ -429,6 +429,7 @@ export function MorePage() {
         <strong>Appearance</strong>
         <ThemeSwitch />
       </section>
+      <Link className="card" to="/report-problem" data-testid="report-problem">Report a problem</Link>
       <Link className="card" to="/money">My money</Link>
       <Link className="card" to="/prices">Price list</Link>
       {session?.role !== 'technician' && <Link className="card" to="/office">Open the office board</Link>}

@@ -34,9 +34,11 @@ export function financeOnly() {
 
 export class AccessError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  email?: string
+  constructor(status: number, message: string, email?: string) {
     super(message)
     this.status = status
+    this.email = email
   }
 }
 

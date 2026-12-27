@@ -414,7 +414,7 @@ export type AuditEntry = {
   at: string
   actor: string
   role: string
-  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test' | 'assign' | 'tech_home' | 'tech_name'
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test' | 'assign' | 'tech_home' | 'tech_name' | 'sign_in_refused'
   detail: string
   userId: string | null
 }
@@ -516,6 +516,35 @@ export type TapTestRecord = {
   actor: string
 }
 
+export type ClientErrorNote = {
+  at: string
+  message: string
+  page: string
+}
+
+export type ProblemReport = {
+  id: string
+  at: string
+  message: string
+  userName: string
+  role: string
+  userId: string | null
+  page: string
+  appVersion: string
+  clientErrors: ClientErrorNote[]
+}
+
+export type ErrorLogEntry = {
+  id: string
+  at: string
+  source: 'client' | 'server'
+  message: string
+  stack: string
+  page: string
+  userName: string
+  role: string
+}
+
 export type StoreData = {
   anchorDate: string
   settings: Settings
@@ -554,6 +583,8 @@ export type StoreData = {
   documentSends: DocumentSend[]
   changeOrders: ChangeOrder[]
   tapTestLog?: TapTestRecord[]
+  problemReports?: ProblemReport[]
+  errorLog?: ErrorLogEntry[]
 }
 
 export type JobMoney = {

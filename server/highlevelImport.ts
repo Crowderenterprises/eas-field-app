@@ -1,4 +1,4 @@
-import { nyDateISO, nyDateTime, pilotWeekBounds, timestampNY } from '../shared/format.ts'
+import { addDays, nyDateISO, nyDateTime, timestampNY, weekRange } from '../shared/format.ts'
 import { nextJobNumber } from '../shared/jobNumber.ts'
 import { PLACEHOLDER_COORDS } from '../shared/routeMap.ts'
 import type { CatalogItem, Customer, Job, JobStatus, StoreData } from '../shared/types.ts'
@@ -21,6 +21,28 @@ export const IMPORT_CALENDARS = [
   { id: 'r3rZ6Zr0bDJHxKNk2vcH', name: '$99 Inspection', catalogId: 'cat_inspect', price: 99, misterBrush: false },
   { id: 'wEAEErenKMTa4CU0Z6ae', name: 'Mister Brush', catalogId: 'cat_sweep', price: null as number | null, misterBrush: true },
 ] as const
+
+export type ImportCalendar = (typeof IMPORT_CALENDARS)[number]
+
+/** Calendars the pull reads. HIGHLEVEL_CALENDAR_IDS can narrow the default list. The personal calendar is never included. */
+export function importCalendars(env: NodeJS.ProcessEnv = process.env): ImportCalendar[] {
+  const raw = env.HIGHLEVEL_CALENDAR_IDS?.trim() ?? ''
+  const wanted = raw
+    ? new Set(raw.split(/[,\s]+/).map((id) => id.trim()).filter(Boolean))
+    : null
+  return IMPORT_CALENDARS.filter((calendar) => String(calendar.id) !== BLOCKED_CALENDAR_ID && (!wanted || wanted.has(calendar.id)))
+}
+
+/** New HighLevel bookings land unassigned unless HL_NEW_JOBS_UNASSIGNED is off. */
+export function newJobsUnassigned(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.HL_NEW_JOBS_UNASSIGNED ?? 'on').trim().toLowerCase()
+  return raw !== 'off' && raw !== '0' && raw !== 'false'
+}
+
+export function calendarAllowed(calendarId: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (!calendarId || calendarId === BLOCKED_CALENDAR_ID) return false
+  return importCalendars(env).some((calendar) => calendar.id === calendarId)
+}
 
 export function highlevelImportOn(env: NodeJS.ProcessEnv = process.env) {
   return Boolean(env.HIGHLEVEL_TOKEN?.trim() && env.HIGHLEVEL_LOCATION_ID?.trim())
@@ -148,8 +170,8 @@ export function appointmentCancelled(status: string | undefined): boolean {
   return value === 'cancelled' || value === 'canceled' || value === 'noshow' || value === 'invalid'
 }
 
-export function historyJobStatus(event: { appointmentStatus?: string }, start: Date, now = new Date()): JobStatus {
-  if (appointmentCancelled(event.appointmentStatus)) return 'cancelled'
+export function historyJobStatus(event: { appointmentStatus?: string; deleted?: boolean }, start: Date, now = new Date()): JobStatus {
+  if (event.deleted || appointmentCancelled(event.appointmentStatus)) return 'cancelled'
   const status = String(event.appointmentStatus ?? '').trim().toLowerCase()
   if (status === 'showed' || status === 'completed') return 'completed'
   if (start.getTime() < now.getTime()) return 'completed'
@@ -175,9 +197,10 @@ async function pullCalendarEvents(
   end: number,
   fetchImpl: FetchLike,
   requested: string[],
+  allowedIds: Set<string>,
   strict = false,
 ): Promise<RemoteEvent[]> {
-  if (calendarId === BLOCKED_CALENDAR_ID) return []
+  if (calendarId === BLOCKED_CALENDAR_ID || !allowedIds.has(calendarId)) return []
   const url = `${API}/calendars/events?locationId=${encodeURIComponent(location)}&calendarId=${encodeURIComponent(calendarId)}&startTime=${start}&endTime=${end}`
   if (url.includes(BLOCKED_CALENDAR_ID)) throw new Error('Blocked calendar must not be requested.')
   requested.push(url)
@@ -192,9 +215,7 @@ async function pullCalendarEvents(
   const events: RemoteEvent[] = []
   for (const event of body.events ?? body.appointments ?? []) {
     const id = event.calendarId || calendarId
-    if (id === BLOCKED_CALENDAR_ID) continue
-    if (!IMPORT_CALENDARS.some((entry) => entry.id === id)) continue
-    if (event.deleted) continue
+    if (id === BLOCKED_CALENDAR_ID || !allowedIds.has(id)) continue
     events.push({ ...event, calendarId: id })
   }
   return events
@@ -220,14 +241,17 @@ async function loadContacts(events: RemoteEvent[], token: string, fetchImpl: Fet
   return contacts
 }
 
+/** Last week stays in the pull for late edits. The pull also reads the next 8 weeks. */
 export function pilotJobWindow(now = new Date()) {
-  const bounds = pilotWeekBounds(nyDateISO(now))
-  const startDate = bounds.start
+  const today = nyDateISO(now)
+  const thisWeek = weekRange(today)
+  const startDate = addDays(thisWeek.start, -7)
+  const endDate = addDays(thisWeek.end, 8 * 7)
   return {
     startDate,
-    endDate: bounds.end,
+    endDate,
     startMs: Date.parse(timestampNY(startDate, 0, 0)),
-    endMs: Date.parse(timestampNY(bounds.end, 23, 59)) + 59_999,
+    endMs: Date.parse(timestampNY(endDate, 23, 59)) + 59_999,
   }
 }
 
@@ -238,15 +262,27 @@ export async function fetchUpcomingAppointments(
 ): Promise<{ events: RemoteEvent[]; contacts: Map<string, RemoteContact>; requested: string[] }> {
   const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
   const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
+  const calendars = importCalendars(env)
+  const allowedIds = new Set(calendars.map((calendar) => calendar.id))
   const window = sampleDataOn(env) ? null : pilotJobWindow(now)
   const start = window ? window.startMs : now.getTime()
   const end = window ? window.endMs : start + 60 * 24 * 60 * 60 * 1000
   const requested: string[] = []
+  const seen = new Set<string>()
   const events: RemoteEvent[] = []
-  for (const calendar of IMPORT_CALENDARS) {
-    events.push(...await pullCalendarEvents(calendar.id, location, token, start, end, fetchImpl, requested))
+  const ranges = window ? monthChunks(start, end) : [{ start, end }]
+  for (const range of ranges) {
+    for (const calendar of calendars) {
+      const page = await pullCalendarEvents(calendar.id, location, token, range.start, range.end, fetchImpl, requested, allowedIds)
+      for (const event of page) {
+        const id = String(event.id ?? '')
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        events.push(event)
+      }
+    }
   }
-  const contacts = await loadContacts(events, token, fetchImpl, requested)
+  const contacts = await loadContacts(events.filter((event) => !event.deleted), token, fetchImpl, requested)
   return { events, contacts, requested }
 }
 
@@ -258,14 +294,16 @@ export async function fetchHistoryEvents(
 ): Promise<{ events: RemoteEvent[]; requested: string[] }> {
   const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
   const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
+  const calendars = importCalendars(env)
+  const allowedIds = new Set(calendars.map((calendar) => calendar.id))
   const start = Date.parse(timestampNY(HISTORY_START, 0, 0))
   const end = Date.parse(timestampNY(nyDateISO(now), 23, 59)) + 59_999
   const requested: string[] = []
   const seen = new Set<string>()
   const events: RemoteEvent[] = []
   for (const chunk of monthChunks(start, end)) {
-    for (const calendar of IMPORT_CALENDARS) {
-      const page = await pullCalendarEvents(calendar.id, location, token, chunk.start, chunk.end, fetchImpl, requested, true)
+    for (const calendar of calendars) {
+      const page = await pullCalendarEvents(calendar.id, location, token, chunk.start, chunk.end, fetchImpl, requested, allowedIds, true)
       for (const event of page) {
         const id = String(event.id ?? '')
         if (!id || seen.has(id)) continue
@@ -446,12 +484,25 @@ export function applyImportedAppointments(
   const window = history || sampleDataOn(env) ? null : pilotJobWindow(now)
   const historyStart = Date.parse(timestampNY(HISTORY_START, 0, 0))
   const historyEnd = Date.parse(timestampNY(nyDateISO(now), 23, 59)) + 59_999
+  const calendars = importCalendars(env)
   for (const event of events) {
     const remoteId = safeId(String(event.id ?? ''))
-    const calendar = IMPORT_CALENDARS.find((entry) => entry.id === event.calendarId)
+    const calendar = calendars.find((entry) => entry.id === event.calendarId)
     if (!remoteId || !calendar || event.calendarId === BLOCKED_CALENDAR_ID) continue
     const start = when(event.startTime)
-    if (!start) continue
+    if (!start) {
+      if (event.deleted) {
+        const link = data.crmLinks.find((entry) => entry.kind === 'appointment' && entry.remoteId === remoteId)
+        const job = link ? data.jobs.find((entry) => entry.id === link.localId) : undefined
+        if (job && job.status !== 'cancelled') {
+          job.status = 'cancelled'
+          job.updatedAt = now.toISOString()
+          cancelled += 1
+          updated += 1
+        }
+      }
+      continue
+    }
     if (history) {
       if (start.getTime() < historyStart || start.getTime() > historyEnd) continue
     } else if (window) {
@@ -461,7 +512,8 @@ export function applyImportedAppointments(
     const mapped = remoteAssigned
       ? techIdForHighLevelUser(remoteAssigned, env)
       : (data.techs.some((tech) => tech.id === OWNER_TECH_ID) ? OWNER_TECH_ID : (sampleDataOn(env) ? null : data.techs[0]?.id ?? null))
-    const techId = mapped && data.techs.some((tech) => tech.id === mapped) ? mapped : null
+    const mappedTech = mapped && data.techs.some((tech) => tech.id === mapped) ? mapped : null
+    const techId = !history && newJobsUnassigned(env) ? null : mappedTech
     const end = when(event.endTime) ?? new Date(start.getTime() + 60 * 60 * 1000)
     const contactId = String(event.contactId ?? '')
     const contact = contacts.get(contactId)
@@ -505,7 +557,7 @@ export function applyImportedAppointments(
     const endText = hhmm(end)
     const nextStatus: JobStatus = history
       ? historyJobStatus(event, start, now)
-      : appointmentCancelled(event.appointmentStatus)
+      : event.deleted || appointmentCancelled(event.appointmentStatus)
         ? 'cancelled'
         : (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled')
     if (nextStatus === 'cancelled') cancelled += 1
@@ -528,7 +580,8 @@ export function applyImportedAppointments(
         existing.source = 'mister_brush'
         changed = true
       }
-      const nextTech = keptAssignment(existing.techId, existingLink, remoteAssigned, techId)
+      const kept = keptAssignment(existing.techId, existingLink, remoteAssigned, mappedTech)
+      const nextTech = !history && newJobsUnassigned(env) && !existing.techId ? null : kept
       if (existing.techId !== nextTech) {
         existing.techId = nextTech
         changed = true
@@ -554,6 +607,9 @@ export function applyImportedAppointments(
         }
       } else if (!history && (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed') && existing.status !== 'completed') {
         existing.status = 'completed'
+        changed = true
+      } else if (!history && nextStatus === 'scheduled' && existing.status === 'cancelled' && !existing.arrivedAt && !existing.completedAt) {
+        existing.status = 'scheduled'
         changed = true
       }
       if (changed) {
@@ -602,4 +658,103 @@ export function applyImportedAppointments(
     created += 1
   }
   return { created, updated, cancelled }
+}
+
+type AppointmentRead = {
+  id?: string
+  calendarId?: string
+  startTime?: string | number
+  endTime?: string | number
+  appointmentStatus?: string
+  deleted?: boolean
+  assignedUserId?: string
+}
+
+/**
+ * A linked job inside the pull window that the calendar list did not return is read again by appointment id.
+ * A reschedule outside the window moves the job. A cancel or delete marks it cancelled. App-only jobs are left alone.
+ */
+export async function reconcileMissingWindowAppointments(
+  data: StoreData,
+  seenRemoteIds: Set<string>,
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+  now = new Date(),
+): Promise<{ updated: number; cancelled: number }> {
+  if (sampleDataOn(env)) return { updated: 0, cancelled: 0 }
+  const window = pilotJobWindow(now)
+  const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  if (!token) return { updated: 0, cancelled: 0 }
+  let updated = 0
+  let cancelled = 0
+  for (const link of data.crmLinks ?? []) {
+    if (link.kind !== 'appointment' || seenRemoteIds.has(link.remoteId)) continue
+    const job = data.jobs.find((entry) => entry.id === link.localId)
+    if (!job || job.date < window.startDate || job.date > window.endDate) continue
+    const url = `${API}/calendars/events/appointments/${encodeURIComponent(link.remoteId)}`
+    const response = await highLevelFetch(fetchImpl, url, { headers: headers(token) }, `appointment ${link.remoteId}`)
+    if (response.status === 404) {
+      if (job.status !== 'cancelled') {
+        job.status = 'cancelled'
+        job.updatedAt = now.toISOString()
+        cancelled += 1
+        updated += 1
+      }
+      continue
+    }
+    if (!response.ok) {
+      const failure = await highLevelFailure(response, 'HighLevel appointment')
+      throw failure
+    }
+    const body = await response.json().catch(() => ({})) as AppointmentRead & { appointment?: AppointmentRead; event?: AppointmentRead }
+    const remote = body.appointment ?? body.event ?? body
+    const calendarId = String(remote.calendarId ?? '')
+    if (calendarId && !calendarAllowed(calendarId, env)) continue
+    if (remote.deleted || appointmentCancelled(remote.appointmentStatus)) {
+      if (job.status !== 'cancelled') {
+        job.status = 'cancelled'
+        job.updatedAt = now.toISOString()
+        cancelled += 1
+        updated += 1
+      }
+      continue
+    }
+    const start = when(remote.startTime)
+    if (!start) continue
+    const end = when(remote.endTime) ?? new Date(start.getTime() + 60 * 60 * 1000)
+    const date = nyDateTime(start).date
+    const startText = hhmm(start)
+    const endText = hhmm(end)
+    let changed = false
+    if (job.date !== date) {
+      job.date = date
+      changed = true
+    }
+    if (job.start !== startText) {
+      job.start = startText
+      changed = true
+    }
+    if (job.end !== endText) {
+      job.end = endText
+      changed = true
+    }
+    if (job.status === 'cancelled' && !job.arrivedAt && !job.completedAt) {
+      job.status = 'scheduled'
+      changed = true
+    }
+    if (changed) {
+      job.updatedAt = now.toISOString()
+      updated += 1
+    }
+  }
+  return { updated, cancelled }
+}
+
+export function pulledAppointmentIds(events: { id?: string }[]): Set<string> {
+  const ids = new Set<string>()
+  for (const event of events) {
+    const id = safeId(String(event.id ?? ''))
+    if (id) ids.add(id)
+  }
+  return ids
 }

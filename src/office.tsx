@@ -167,6 +167,7 @@ export function Dispatch() {
           )
         })}
       </div>
+      {dispatcher && <Link className="card" to="/office/report-problem" data-testid="report-problem">Report a problem</Link>}
       {dispatcher && <SignOutCard />}
     </div>
   )
@@ -1086,7 +1087,10 @@ export function SettingsPage() {
         <Link className="btn secondary" to="/office/crm">CRM dry-run</Link>
         <Link className="btn secondary" to="/office/calendar">Calendar dry-run</Link>
         <Link className="btn secondary" to="/office/users">Logins</Link>
+        <Link className="btn secondary" to="/office/report-problem" data-testid="report-problem">Report a problem</Link>
         {session?.role === 'owner' && <Link className="btn secondary" to="/office/audit">Audit log</Link>}
+        {session?.role === 'owner' && <Link className="btn secondary" to="/office/problems">Problem reports</Link>}
+        {session?.role === 'owner' && <Link className="btn secondary" to="/office/errors">Error log</Link>}
         {session?.role === 'owner' && <Link className="btn secondary" to="/office/export">Export CSV</Link>}
       </section>
       <section className="card stack">

@@ -149,6 +149,7 @@ export function JobCard({ job }: { job: Job }) {
         {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
         {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
         {session?.role !== 'technician' && tech && <span className="chip">{techShortName(tech.name)}</span>}
+        {session?.role !== 'technician' && !job.techId && <span className="chip" data-testid={`unassigned-${job.id}`}>Unassigned</span>}
       </div>
     </Link>
   )
