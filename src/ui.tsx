@@ -220,7 +220,7 @@ export function WhoButton() {
                 <span className="muted"> Office · dispatch, team, and money</span>
               </span>
             </button>
-            {data.techs.filter((tech) => tech.active).map((tech) => (
+            {data.techs.filter((tech) => tech.active && (session?.role !== 'technician' || tech.id === session.techId)).map((tech) => (
               <button
                 key={tech.id}
                 className="choice"

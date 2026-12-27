@@ -137,7 +137,7 @@ export function JobCard({ job }: { job: Job }) {
         <StatusChip status={job.status} />
         <PayChip state={summary.state} />
         {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
-        {tech && <span className="chip">{tech.name.split(' ')[0]}</span>}
+        {session?.role !== 'technician' && tech && <span className="chip">{tech.name.split(' ')[0]}</span>}
       </div>
     </Link>
   )

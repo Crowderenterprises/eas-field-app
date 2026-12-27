@@ -28,23 +28,25 @@ export function RoutePage() {
   usePage('Route')
   const { data } = useData()
   const { session } = useSession()
-  const [techId, setTechId] = useState(session?.role === 'technician' ? session.techId : 'all')
+  const technician = session?.role === 'technician'
+  const [techId, setTechId] = useState(technician ? session.techId : 'all')
   const [selectedId, setSelectedId] = useState('')
   const [legs, setLegs] = useState<Record<string, string>>({})
+  const routeTech = technician ? session.techId : techId
   const stops = data.jobs
-    .filter((job) => job.date === data.today && (techId === 'all' || job.techId === techId))
+    .filter((job) => job.date === data.today && (routeTech === 'all' || job.techId === routeTech))
     .sort((a, b) => a.start.localeCompare(b.start))
 
   return (
     <div className="pad stack">
-      <div className="chips">
-        {session?.role !== 'technician' && (
-          <button type="button" className="chip" onClick={() => setTechId('all')}>All</button>
-        )}
-        {data.techs.map((tech) => (
-          <button key={tech.id} type="button" className={techId === tech.id ? 'chip selected' : 'chip'} onClick={() => setTechId(tech.id)}>{tech.name.split(' ')[0]}</button>
-        ))}
-      </div>
+      {!technician && (
+        <div className="chips" data-testid="route-tech-switch">
+          <button type="button" className={techId === 'all' ? 'chip selected' : 'chip'} onClick={() => setTechId('all')}>All</button>
+          {data.techs.map((tech) => (
+            <button key={tech.id} type="button" className={techId === tech.id ? 'chip selected' : 'chip'} onClick={() => setTechId(tech.id)}>{tech.name.split(' ')[0]}</button>
+          ))}
+        </div>
+      )}
       {stops.length === 0 ? (
         <div className="card"><h2>No stops today.</h2><p className="muted">When jobs are on the board, they show up here in appointment order.</p></div>
       ) : (

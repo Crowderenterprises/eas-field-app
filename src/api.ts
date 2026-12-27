@@ -1,7 +1,7 @@
 function savedSession() {
   try {
     const raw = localStorage.getItem('eas-demo-session-v1')
-    return raw ? JSON.parse(raw) as { token?: string; role?: string } : null
+    return raw ? JSON.parse(raw) as { token?: string; role?: string; techId?: string } : null
   } catch {
     return null
   }
@@ -13,6 +13,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const token = session?.token ?? ''
   if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`)
   if (session?.role && !headers.has('x-demo-role')) headers.set('x-demo-role', session.role)
+  if (session?.role === 'technician' && session.techId && !headers.has('x-demo-tech')) headers.set('x-demo-tech', session.techId)
   const res = await fetch(path, { ...init, headers })
   const text = await res.text()
   const body = text ? (JSON.parse(text) as { error?: string }) : {}

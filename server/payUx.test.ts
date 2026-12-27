@@ -200,7 +200,7 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
       assert.match(String(unsignedSend.body.error), /sign the estimate first/)
       const unsignedZelle = await j(`${base}/api/jobs/job_helen/payments/zelle-received`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician', 'x-demo-tech': 'tech_devin' },
         body: JSON.stringify({ amount: 478 }),
       })
       assert.equal(unsignedZelle.status, 403)
@@ -234,13 +234,13 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
 
       const techConfirm = await j(`${base}/api/jobs/job_helen/payments/zelle-received`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician', 'x-demo-tech': 'tech_devin' },
         body: JSON.stringify({ amount: 478 }),
       })
       assert.equal(techConfirm.status, 403)
       const pending = await j(`${base}/api/jobs/job_helen/payments/zelle`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician', 'x-demo-tech': 'tech_devin' },
         body: JSON.stringify({ amount: 478 }),
       })
       assert.equal(pending.status, 200)

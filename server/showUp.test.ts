@@ -116,7 +116,7 @@ describe('showing up', () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-start-items-'))
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
-    const tech = { 'content-type': 'application/json', 'x-demo-role': 'technician' }
+    const tech = { 'content-type': 'application/json', 'x-demo-role': 'technician', 'x-demo-tech': 'tech_marcus' }
     const office = { 'content-type': 'application/json', 'x-demo-role': 'office' }
     try {
       const boot = await j(`${base}/api/bootstrap`)

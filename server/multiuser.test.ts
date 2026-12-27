@@ -124,8 +124,9 @@ describe('multi-user go-live prep', { concurrency: false }, () => {
       assert.ok(jobs.length > 0)
       assert.ok(jobs.every((job) => job.techId === 'tech_marcus'))
       assert.equal(jobs.some((job) => job.id === 'job_camila'), false)
-      const techs = boot.body.techs as { id: string; commissionRate: number }[]
-      assert.equal(techs.find((tech) => tech.id === 'tech_alicia')?.commissionRate, 0)
+      const techs = boot.body.techs as { id: string; name: string }[]
+      assert.deepEqual(techs.map((tech) => tech.id), ['tech_marcus'])
+      assert.equal(JSON.stringify(boot.body).includes('Alicia'), false)
       assert.equal((boot.body.auditLog as unknown[]).length, 0)
     })
   })

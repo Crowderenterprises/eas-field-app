@@ -46,7 +46,8 @@ describe('technician views hide the partner arrangement', { concurrency: false }
     const { port, close } = await listen(path.join(dir, 'store.json'))
     const base = `http://127.0.0.1:${port}`
     try {
-      const tech = await j(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'technician' } })
+      const techHeaders = { 'x-demo-role': 'technician', 'x-demo-tech': 'tech_alicia' }
+      const tech = await j(`${base}/api/bootstrap`, { headers: techHeaders })
       assert.equal(tech.status, 200)
       assert.equal(partner.test(tech.text), false)
       const camila = (tech.body.jobs as { id: string; source: string; doNotMessage?: boolean; officeNotes: string }[]).find((job) => job.id === 'job_camila')
@@ -60,6 +61,8 @@ describe('technician views hide the partner arrangement', { concurrency: false }
       assert.equal(linaLine?.calculation.includes('109.50'), false)
       assert.match(linaLine?.calculation ?? '', /^Commission /)
       assert.ok(Array.isArray(tech.body.techPay))
+      assert.equal((tech.body.jobs as { techId: string }[]).every((job) => job.techId === 'tech_alicia'), true)
+      assert.equal((tech.body.techs as { id: string }[]).some((entry) => entry.id === 'tech_marcus'), false)
 
       const office = await j(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'office' } })
       assert.equal(office.status, 200)
@@ -71,7 +74,7 @@ describe('technician views hide the partner arrangement', { concurrency: false }
 
       const blocked = await j(`${base}/api/reviews`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician', 'x-demo-tech': 'tech_alicia' },
         body: JSON.stringify({ jobId: 'job_lina' }),
       })
       assert.equal(blocked.status, 403)
@@ -86,7 +89,7 @@ describe('technician views hide the partner arrangement', { concurrency: false }
       assert.equal(officeSkip.status, 200)
       assert.equal(officeSkip.body.detail, 'Not sent (Mister Brush/DND)')
 
-      const techAgain = await j(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'technician' } })
+      const techAgain = await j(`${base}/api/bootstrap`, { headers: techHeaders })
       assert.equal(partner.test(techAgain.text), false)
       const officeAgain = await j(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'office' } })
       assert.match(officeAgain.text, /Not sent \(Mister Brush\/DND\)/)

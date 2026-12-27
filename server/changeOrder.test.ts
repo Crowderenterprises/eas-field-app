@@ -30,7 +30,7 @@ async function j(url: string, init?: RequestInit) {
 }
 
 function post(url: string, body: unknown, role?: string) {
-  return j(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(role ? { 'x-demo-role': role } : {}) }, body: JSON.stringify(body) })
+  return j(url, { method: 'POST', headers: { 'content-type': 'application/json', ...(role ? { 'x-demo-role': role, 'x-demo-tech': 'tech_devin' } : {}) }, body: JSON.stringify(body) })
 }
 
 async function officeConfirmZelle(base: string, jobId: string, amount: number) {

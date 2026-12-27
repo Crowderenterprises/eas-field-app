@@ -29,6 +29,7 @@ const Ctx = createContext<DataValue | null>(null)
 export function DataProvider({ children }: { children: ReactNode }) {
   const { ready, session } = useSession()
   const token = session?.token ?? ''
+  const identity = `${session?.role ?? ''}:${session?.techId ?? ''}:${token}`
   const [data, setData] = useState<Bootstrap | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -49,7 +50,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     if (!ready) return
     setLoading(true)
     void reload()
-  }, [ready, token, reload])
+  }, [ready, identity, reload])
 
   const value = useMemo(() => ({ data, loading, error, reload }), [data, loading, error, reload])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

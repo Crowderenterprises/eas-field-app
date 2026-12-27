@@ -11,7 +11,7 @@ npm run build
 npm start
 ```
 
-Open http://localhost:3000. Pick Office or a technician on the welcome screen. The sample week stays centered on today (America/New_York).
+Open http://localhost:3000. Pick Office or a technician on the welcome screen. A technician sees only their own jobs, route, customers, estimates, payments, and pay. The office can switch between technicians and see every route. The sample week stays centered on today (America/New_York).
 
 `npm run dev` runs the API and Vite together. Vite is on port 5173 and proxies `/api`.
 

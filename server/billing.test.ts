@@ -182,7 +182,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
 
       const tech = await j(`${base}/api/payments/${pending?.id}/resolve`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician' },
+        headers: { 'content-type': 'application/json', 'x-demo-role': 'technician', 'x-demo-tech': 'tech_marcus' },
         body: JSON.stringify({ action: 'confirm' }),
       })
       assert.equal(tech.status, 403)

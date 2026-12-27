@@ -880,7 +880,7 @@ export class Store {
       const viewer = currentViewer()
       const source = viewer ? scopeStore(data, viewer) : data
       const technician = viewer?.role === 'technician' || (!viewer && demoRole === 'technician')
-      const techIds = viewer?.role === 'technician' && viewer.techId ? [viewer.techId] : source.techs.map((tech) => tech.id)
+      const techIds = technician ? (viewer?.techId ? [viewer.techId] : []) : source.techs.map((tech) => tech.id)
       const techPay = technician
         ? techIds.flatMap((techId) => {
           const statement = techStatement(source, techId)
@@ -3091,9 +3091,15 @@ export class Store {
       if (viewer?.role === 'technician' && !techId) techId = viewer.techId
       if (techId) must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
       ownEstimate(techId)
+      if (viewer?.role === 'technician') {
+        const mine = data.jobs.some((job) => job.customerId === customerId && job.techId === viewer.techId)
+          || data.estimates.some((estimate) => estimate.customerId === customerId && estimate.techId === viewer.techId)
+        if (!mine) throw new AccessError(403, 'That customer is assigned to someone else.')
+      }
       const jobId = text(input.jobId, 40) || null
       if (jobId) {
         const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+        ownJob(data, job.id)
         if (job.customerId !== customerId) throw new HttpError(400, 'That job is for a different customer.')
       }
       if (input.id) {
@@ -3145,8 +3151,9 @@ export class Store {
       estimate.signatureName = signatureName
       estimate.signatureDataUrl = signatureDataUrl
       estimate.signedAt = new Date().toISOString()
-      const job = estimate.jobId ? data.jobs.find((entry) => entry.id === estimate.jobId) : data.jobs.find((entry) => entry.customerId === estimate.customerId)
+      const job = estimate.jobId ? data.jobs.find((entry) => entry.id === estimate.jobId) : data.jobs.find((entry) => entry.customerId === estimate.customerId && entry.techId === estimate.techId)
       if (job) {
+        ownJob(data, job.id)
         job.paySignName = signatureName
         job.paySignDataUrl = signatureDataUrl
         job.paySignedAt = estimate.signedAt

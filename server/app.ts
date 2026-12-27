@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import express, { type NextFunction, type Request, type Response } from 'express'
-import { AccessError, authPlan, bearerToken, currentViewer, isOfficeRole, rejectPassword, runAs, verifyAccessToken } from './access.ts'
+import { AccessError, authPlan, bearerToken, currentViewer, isOfficeRole, rejectPassword, runAs, verifyAccessToken, type Viewer } from './access.ts'
 import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
@@ -56,6 +56,15 @@ function cookieValue(req: Request, name: string) {
     if (key === name) return decodeURIComponent(rest.join('='))
   }
   return ''
+}
+
+function demoViewer(req: Request): Viewer | null {
+  const role = req.get('x-demo-role')
+  if (role === 'owner' || role === 'office') return { role, techId: null, name: role === 'owner' ? 'Owner' : 'Office' }
+  if (role !== 'technician') return null
+  const techId = (req.get('x-demo-tech') ?? '').trim()
+  if (!/^tech_[a-z0-9_]{1,40}$/.test(techId)) return { role: 'technician', techId: null, name: 'Technician' }
+  return { role: 'technician', techId, name: 'Technician' }
 }
 
 function requireOfficeZelleConfirm(req: Request) {
@@ -114,8 +123,12 @@ export function createApp(dataFile: string, existing?: Store) {
       next(new AccessError(503, 'Sign-in not configured'))
       return
     }
-    if (!req.path.startsWith('/api') || plan.mode === 'demo' || isOpenApi(req)) {
+    if (!req.path.startsWith('/api') || isOpenApi(req)) {
       runAs(null, () => next())
+      return
+    }
+    if (plan.mode === 'demo') {
+      runAs(demoViewer(req), () => next())
       return
     }
     const token = bearerToken(req)

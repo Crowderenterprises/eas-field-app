@@ -164,6 +164,7 @@ export function ownerOnly() {
 export function ownJob(data: StoreData, jobId: string) {
   const viewer = currentViewer()
   if (!viewer || isOfficeRole(viewer.role)) return
+  if (!viewer.techId) throw new AccessError(403, 'That job is assigned to someone else.')
   const job = data.jobs.find((entry) => entry.id === jobId)
   if (job && job.techId !== viewer.techId) throw new AccessError(403, 'That job is assigned to someone else.')
 }
@@ -193,18 +194,17 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     }
   }
   const window = sampleDataOn() ? null : pilotWeekBounds(nyDateISO())
-  const jobs = data.jobs.filter((job) => job.techId === viewer.techId && (!window || (job.date >= window.start && job.date <= window.end)))
+  const techId = viewer.techId
+  const jobs = techId ? data.jobs.filter((job) => job.techId === techId && (!window || (job.date >= window.start && job.date <= window.end))) : []
   const jobIds = new Set(jobs.map((job) => job.id))
-  const estimates = data.estimates.filter((estimate) => estimate.techId === viewer.techId)
+  const estimates = techId ? data.estimates.filter((estimate) => estimate.techId === techId) : []
   const customerIds = new Set<string>([
     ...jobs.map((job) => job.customerId),
     ...estimates.map((estimate) => estimate.customerId),
   ])
   return {
     ...data,
-    techs: data.techs.map((tech) => (
-      tech.id === viewer.techId ? tech : { ...tech, phone: '', commissionRate: 0 }
-    )),
+    techs: techId ? data.techs.filter((tech) => tech.id === techId) : [],
     customers: data.customers.filter((customer) => customerIds.has(customer.id)),
     jobs,
     payments: data.payments.filter((payment) => jobIds.has(payment.jobId)),
@@ -213,7 +213,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     estimates,
     timeEntries: [],
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
-    payouts: data.payouts.filter((payout) => payout.techId === viewer.techId),
+    payouts: techId ? data.payouts.filter((payout) => payout.techId === techId) : [],
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
     changeOrders: (data.changeOrders ?? []).filter((order) => jobIds.has(order.jobId)),
@@ -227,7 +227,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     users: [],
     sessions: [],
     googleAllowlist: [],
-    payRuleLog: (data.payRuleLog ?? []).filter((entry) => entry.techId === viewer.techId),
+    payRuleLog: techId ? (data.payRuleLog ?? []).filter((entry) => entry.techId === techId) : [],
     zipMoves: [],
     crmLinks: [],
     processedWebhooks: [],

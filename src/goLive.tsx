@@ -337,10 +337,11 @@ export function ExportPage() {
     setError('')
     try {
       const raw = localStorage.getItem('eas-demo-session-v1')
-      const sessionSaved = raw ? JSON.parse(raw) as { token?: string; role?: string } : null
+      const sessionSaved = raw ? JSON.parse(raw) as { token?: string; role?: string; techId?: string } : null
       const headers = new Headers()
       if (sessionSaved?.token) headers.set('authorization', `Bearer ${sessionSaved.token}`)
       if (sessionSaved?.role) headers.set('x-demo-role', sessionSaved.role)
+      if (sessionSaved?.role === 'technician' && sessionSaved.techId) headers.set('x-demo-tech', sessionSaved.techId)
       const res = await fetch(`/api/export/${kind}`, { headers })
       if (!res.ok) throw new Error('Could not export that file.')
       const blob = await res.blob()
