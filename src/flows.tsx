@@ -15,10 +15,12 @@ import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { InvoiceDocument, type InvoiceView } from './invoice.tsx'
+import { SendReviewButton } from './job.tsx'
 import { getTapToPayDriver } from './payments/tapToPay.ts'
 import { SignaturePad } from './signPad.tsx'
 import { StripePay } from './stripePay.tsx'
 import { CreditSurchargeConfirm, InvoiceNote, SurchargeNotice } from './surchargeNotice.tsx'
+import { DecimalInput } from './numberField.tsx'
 import { Logo, PayChip, Receipt, usePage } from './ui.tsx'
 
 function useJob() {
@@ -46,11 +48,13 @@ function SignatureLock({ jobId }: { jobId: string }) {
 }
 
 export function PayHub() {
-  usePage('Payment', true)
+  usePage('Take payment', true)
   const { job, customer, summary, data } = useJob()
+  const { session } = useSession()
   const [params] = useSearchParams()
   const save = useSave()
   const [linkNote, setLinkNote] = useState('')
+  const office = session?.role === 'owner' || session?.role === 'office'
   if (!job || !customer || !summary) return <div className="pad">Job not found.</div>
   const onSite = data.settings.collectOnSite
   const latest = [...data.payments].reverse().find((payment) => payment.jobId === job.id && payment.status === 'succeeded')
@@ -79,9 +83,6 @@ export function PayHub() {
       {data.invoices.filter((invoice) => invoice.jobId === job.id).map((invoice) => (
         <Link key={invoice.id} className="btn secondary" to={`/invoices/${invoice.id}`}>Open invoice</Link>
       ))}
-      {job.status === 'completed' && job.source !== 'mister_brush' && (
-        <a className="btn secondary" href={data.settings.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
-      )}
       {summary.state === 'paid' && latest && (
         <Receipt
           name={customer.name}
@@ -102,7 +103,7 @@ export function PayHub() {
         <section className="card stack" data-testid="paid-send-invoice">
           <strong>Payment received</strong>
           <p>Preview the paid invoice with photos, then press Send. Nothing is sent until you do.</p>
-          <Link className="btn" to={`/jobs/${job.id}/send?kind=invoice`}>Send invoice with photos</Link>
+          <Link className="btn" to={`/jobs/${job.id}/send?kind=invoice`}>Send invoice and photos</Link>
         </section>
       )}
       {summary.balance > 0 && !pending && !jobSigned(data, job) && (
@@ -114,8 +115,9 @@ export function PayHub() {
       )}
       {summary.balance > 0 && !pending && jobSigned(data, job) && (
         <section className="stack" data-testid="pay-hub-actions">
+          <Link className="btn tap-launch" to={`/jobs/${job.id}/tap-stripe`} data-testid="tap-pay-hub">Tap to Pay</Link>
           <button
-            className="btn tap-launch"
+            className="btn"
             type="button"
             data-testid="send-pay-link-hub"
             disabled={save.pending || isDnd(job)}
@@ -125,15 +127,40 @@ export function PayHub() {
               })
             }}
           >
-            Send pay link
+            Send payment link
           </button>
           {linkNote && <p className="small" data-testid="pay-link-note">{linkNote}</p>}
-          <Link className="btn" to={`/jobs/${job.id}/tap-stripe`}>Tap to Pay</Link>
-          <Link className="btn secondary" to={`/jobs/${job.id}/zelle-qr`}>Show Zelle QR</Link>
-          <Link className="btn secondary" to={`/jobs/${job.id}/zelle`}>Customer sent Zelle</Link>
+          <section className="card stack" data-testid="take-payment-zelle">
+            <ZellePanel
+              name={data.settings.zelleName || 'CROWDER AIR SOLUTIONS LLC'}
+              tag={data.settings.zelleContact || 'expressairsolutions'}
+              amount={due}
+              memo={tapReference(job.id)}
+              disclosureVisible={data.surchargePlan.disclosureVisible}
+              audience="tech"
+            />
+            <button
+              className="btn secondary pay-small"
+              type="button"
+              data-testid="send-zelle"
+              disabled={save.pending || isDnd(job)}
+              onClick={() => {
+                void save.run(() => save.post<{ detail: string }>(`/api/jobs/${job.id}/zelle/send`, {})).then((result) => {
+                  if (result) setLinkNote(result.detail)
+                })
+              }}
+            >
+              Send Zelle
+            </button>
+          </section>
+          <Link className="btn secondary pay-small" to={`/jobs/${job.id}/zelle`} data-testid="zelle-pending-link">Customer sent Zelle</Link>
+          {office && (
+            <Link className="btn secondary pay-small" to={`/jobs/${job.id}/tap-stripe`} data-testid="office-paid-hub">It’s paid</Link>
+          )}
           <p className="small muted">{onSite ? 'Card payments mark the job paid when Stripe confirms them.' : PAYMENT_POLICY}</p>
         </section>
       )}
+      {job.status === 'completed' && <SendReviewButton jobId={job.id} />}
     </div>
   )
 }
@@ -146,7 +173,7 @@ function PendingCard({ payment }: { payment: Payment }) {
   const save = useSave()
   return (
     <section className="card stack">
-      <strong>Waiting for the office to confirm the Zelle.</strong>
+      <strong>Zelle sent, waiting for the office to confirm</strong>
       <p>{money(payment.amount + payment.tip)} · {payment.reference}</p>
       <p className="muted">The job stays unpaid until the office confirms the deposit.</p>
       {save.error && <p className="error">{save.error}</p>}
@@ -513,7 +540,7 @@ export function TapFlow() {
       {step === 'amount' && (
         <>
           <label className="field">Amount
-            <input inputMode="decimal" value={amount} onChange={(event) => setAmount(Number(event.target.value))} />
+            <DecimalInput value={amount} onCommit={setAmount} />
           </label>
           <p className="muted">Balance is {money(summary.balance)}.</p>
           <div className="chips">
@@ -677,7 +704,7 @@ export function ZelleFlow() {
   if (summary.state === 'pending') {
     return (
       <div className="pad stack" data-testid="zelle-waiting">
-        <h2>Waiting for the office to confirm the Zelle.</h2>
+        <h2>Zelle sent, waiting for the office to confirm</h2>
         <p>The job stays unpaid until the office confirms the deposit.</p>
         <Link className="btn secondary" to={`/jobs/${job.id}`}>Back to the job</Link>
       </div>
@@ -737,7 +764,6 @@ const LATER_METHODS: { method: PayChoice; label: string }[] = [
   { method: 'affirm', label: 'Affirm (test)' },
   { method: 'klarna', label: 'Klarna (test)' },
   { method: 'amazon_pay', label: 'Amazon Pay (test)' },
-  { method: 'link', label: 'Link (test)' },
 ]
 
 export function PayPage() {
@@ -1007,6 +1033,7 @@ export function PayPage() {
                   amount={round2(view.balance + tipAmount())}
                   memo={view.jobCode || view.zelle.memo}
                   disclosureVisible={view.disclosureVisible}
+                  audience="customer"
                 />
                 <button className="btn" type="button" disabled={pending} data-testid="pay-zelle-sent" onClick={() => void pay('zelle', 'succeeded')}>
                   I sent this with Zelle
@@ -1023,7 +1050,7 @@ export function PayPage() {
             </div>
             <p className="small muted">
               {(view.stripe?.mode === 'stripe_test' || view.stripe?.mode === 'stripe_live')
-                ? 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, and Link are offered in that order. A live card is not charged. Checks are not accepted.'
+                ? 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. A live card is not charged. Checks are not accepted.'
                 : 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved. Checks are not accepted.'}
             </p>
             {notice && <p>{notice}</p>}
@@ -1086,19 +1113,34 @@ function CopyValue({ label, value, testId }: { label: string; value: string; tes
   )
 }
 
-export function ZellePanel({ name, tag, amount, memo, disclosureVisible }: { name: string; tag: string; amount: number; memo: string; disclosureVisible?: boolean }) {
+export function ZellePanel({ name, tag, amount, memo, disclosureVisible, audience }: { name: string; tag: string; amount: number; memo: string; disclosureVisible?: boolean; audience: 'tech' | 'customer' }) {
+  const qr = <img className="zelle-qr" src="/zelle-qr.png" width={680} height={680} alt={`Zelle code for ${name}, tag ${tag}`} data-testid="zelle-qr" />
+  if (audience === 'tech') {
+    return (
+      <section className="zelle-pay" data-testid="tech-zelle-view">
+        {disclosureVisible && <p className="tiny">No card surcharge on Zelle</p>}
+        {qr}
+        <dl className="zelle-details" data-testid="zelle-details">
+          <div><dt>Tag</dt><dd data-testid="zelle-tag">{tag}</dd></div>
+          <div><dt>Payee</dt><dd data-testid="zelle-name">{name}</dd></div>
+          <div><dt>Amount</dt><dd className="money" data-testid="zelle-amount">{money(amount)}</dd></div>
+          <div><dt>Memo</dt><dd data-testid="zelle-memo">{memo}</dd></div>
+        </dl>
+      </section>
+    )
+  }
   return (
-    <section className="zelle-pay">
+    <section className="zelle-pay" data-testid="customer-zelle-view">
       {disclosureVisible && <p className="tiny">No card surcharge on Zelle</p>}
-      <strong className="zelle-name" data-testid="zelle-name">{name}</strong>
-      <p className="zelle-tag">
-        <span className="tiny">Zelle tag</span>
-        <span data-testid="zelle-tag">{tag}</span>
-      </p>
-      <img className="zelle-qr" src="/zelle-qr.png" width={680} height={680} alt={`Zelle code for ${name}, tag ${tag}`} data-testid="zelle-qr" />
-      <p>Amount <strong className="money" data-testid="zelle-amount">{money(amount)}</strong></p>
-      <p>Memo <strong data-testid="zelle-memo">{memo}</strong></p>
-      <p className="zelle-steps">Open your bank app → Zelle → scan the QR or paste the tag.</p>
+      <ol className="zelle-steps" data-testid="zelle-steps">
+        <li>Open your bank app and choose Zelle.</li>
+        <li>Send to: <span data-testid="zelle-tag">{tag}</span></li>
+        <li>Check the name says <span data-testid="zelle-name">{name}</span>.</li>
+        <li>Amount: <strong className="money" data-testid="zelle-amount">{money(amount)}</strong></li>
+        <li>Memo: <strong data-testid="zelle-memo">{memo}</strong></li>
+      </ol>
+      {qr}
+      <p className="zelle-scan">Or scan this QR code in your bank app.</p>
       <CopyValue label="tag" value={tag} testId="copy-zelle-tag" />
       <CopyValue label="amount" value={amount.toFixed(2)} testId="copy-zelle-amount" />
       <CopyValue label="memo" value={memo} testId="copy-zelle-memo" />
@@ -1113,7 +1155,7 @@ export function ZelleQrPage() {
   if (!jobSigned(data, job)) return <SignatureLock jobId={job.id} />
   return (
     <div className="zelle-full" data-testid="zelle-fullscreen">
-      <ZellePanel name="CROWDER AIR SOLUTIONS LLC" tag="expressairsolutions" amount={summary.balance} memo={tapReference(job.id)} disclosureVisible={data.surchargePlan.disclosureVisible} />
+      <ZellePanel name="CROWDER AIR SOLUTIONS LLC" tag="expressairsolutions" amount={summary.balance} memo={tapReference(job.id)} disclosureVisible={data.surchargePlan.disclosureVisible} audience="tech" />
       <Link className="btn secondary" to={`/jobs/${job.id}`}>Close</Link>
     </div>
   )

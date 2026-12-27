@@ -271,6 +271,14 @@ function makeJob(input: JobInput): Job {
     recordedByUserId: null,
     updatedAt: timestampNY(input.date, 6, 30),
     payTerms: null,
+    onMyWaySentAt: null,
+    onMyWayTexted: false,
+    arrivedAt: input.status === 'started' || input.status === 'completed' ? timestampNY(input.date, 8, 5) : null,
+    estimateSignToken: '',
+    estimateSignUrl: '',
+    estimateRemoteId: '',
+    estimateRemoteNumber: '',
+    estimateRemoteStatus: '',
   }
 }
 
@@ -490,12 +498,7 @@ export function createSeed(today: string): StoreData {
       },
     ],
     estimates,
-    timeEntries: [
-      { id: 'time_marcus_today', techId: 'tech_marcus', inAt: timestampNY(today, 7, 42), outAt: null },
-      { id: 'time_alicia_today', techId: 'tech_alicia', inAt: timestampNY(today, 7, 55), outAt: null },
-      { id: 'time_marcus_yest', techId: 'tech_marcus', inAt: timestampNY(yesterday, 7, 40), outAt: timestampNY(yesterday, 16, 5) },
-      { id: 'time_devin_yest', techId: 'tech_devin', inAt: timestampNY(yesterday, 8, 2), outAt: timestampNY(yesterday, 15, 30) },
-    ],
+    timeEntries: [],
     reviews: [
       {
         id: 'rev_owen',

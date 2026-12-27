@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { ZELLE } from '../shared/brand.ts'
-import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
 import { createApp } from './app.ts'
 import { createStripeTestCheckout, publishableKeyKind, readStripeTestCheckout, stripeKeyKind, stripePlan } from './stripeCheckout.ts'
 
@@ -45,8 +45,12 @@ describe('stripe test checkout', { concurrency: false }, () => {
   test('a live key is refused and a missing key stays local', async () => {
     assert.equal(stripeKeyKind(''), 'missing')
     assert.equal(stripeKeyKind(liveKey), 'live')
-    assert.deepEqual([...STRIPE_PAYMENT_METHOD_ORDER], ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay', 'link'])
-    assert.deepEqual([...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES], ['us_bank_account', 'crypto', 'cashapp'])
+    assert.deepEqual([...STRIPE_PAYMENT_METHOD_ORDER], ['card', 'apple_pay', 'google_pay', 'affirm', 'klarna', 'amazon_pay'])
+    assert.deepEqual([...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES], ['us_bank_account', 'crypto', 'cashapp', 'link'])
+    assert.equal(PAYMENT_ELEMENT_OPTIONS.wallets.link, 'never')
+    assert.equal(PAYMENT_ELEMENT_OPTIONS.terms.card, 'never')
+    assert.equal(EXPRESS_CHECKOUT_WALLETS.link, 'never')
+    assert.equal(PAYMENT_ELEMENT_OPTIONS.paymentMethodOrder.includes('link' as never), false)
     assert.equal(stripeKeyKind(testKey), 'test')
     assert.equal(publishableKeyKind(livePublishable), 'live')
     assert.equal(stripePlan({ STRIPE_SECRET_KEY: testKey }).mode, 'local')
@@ -115,6 +119,9 @@ describe('stripe test checkout', { concurrency: false }, () => {
     assert.equal(fields.get('excluded_payment_method_types[0]'), 'us_bank_account')
     assert.equal(fields.get('excluded_payment_method_types[1]'), 'crypto')
     assert.equal(fields.get('excluded_payment_method_types[2]'), 'cashapp')
+    assert.equal(fields.get('excluded_payment_method_types[3]'), 'link')
+    assert.equal(fields.get('saved_payment_method_options[payment_method_save]'), 'disabled')
+    assert.equal([...fields.keys()].some((key) => key.includes('setup_future_usage') || key === 'customer' || key.startsWith('customer')), false)
     assert.equal(fields.get('metadata[payToken]'), 'demo-ivy')
     assert.match(fields.get('success_url') ?? '', /\{CHECKOUT_SESSION_ID\}/)
     const badHost = await createStripeTestCheckout({
@@ -434,6 +441,8 @@ describe('stripe test checkout', { concurrency: false }, () => {
       assert.equal(intents.some((raw) => new URLSearchParams(raw).get('automatic_payment_methods[enabled]') === 'true'), true)
       assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[0]') === 'us_bank_account'), true)
       assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[2]') === 'cashapp'), true)
+      assert.equal(intents.every((raw) => new URLSearchParams(raw).get('excluded_payment_method_types[3]') === 'link'), true)
+      assert.equal(intents.every((raw) => [...new URLSearchParams(raw).keys()].some((key) => key.includes('setup_future_usage') || key === 'customer' || key.startsWith('customer[') || key === 'save_payment_method')), false)
       assert.equal(JSON.stringify(credit.body).includes(testKey), false)
     } finally {
       globalThis.fetch = original

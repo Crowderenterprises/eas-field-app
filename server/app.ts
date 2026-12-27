@@ -73,6 +73,7 @@ function isOpenApi(req: Request) {
   if (req.method === 'POST' && (req.path === '/api/auth/session' || req.path === '/api/auth/login')) return true
   if (req.method === 'GET' && (req.path === '/api/auth/google/start' || req.path === '/api/auth/google/callback')) return true
   if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
+  if (req.method === 'POST' && req.path === '/api/estimates/signed') return true
   if (req.method === 'POST' && req.path === '/api/tap/return') return true
   return false
 }
@@ -127,6 +128,10 @@ export function createApp(dataFile: string, existing?: Store) {
       return
     }
     verifyAccessToken(token).then((viewer) => runAs(viewer, () => next())).catch(next)
+  })
+
+  app.get('/zelle-qr.png', (_req, res) => {
+    res.sendFile(path.join(root, 'public', 'zelle-qr.png'))
   })
 
   app.get('/api/health', (_req, res) => {
@@ -267,11 +272,11 @@ export function createApp(dataFile: string, existing?: Store) {
   }))
 
   app.post('/api/jobs/:id/lines', asyncRoute(async (req, res) => {
-    res.json(await store.updateJobLines(req.params.id, req.body?.lines))
+    res.json(await store.updateJobLines(req.params.id, req.body?.lines, req.get('x-demo-role')))
   }))
 
   app.post('/api/jobs/:id/items', asyncRoute(async (req, res) => {
-    res.json(await store.saveJobItems(String(req.params.id), req.body?.lines))
+    res.json(await store.saveJobItems(String(req.params.id), req.body?.lines, req.get('x-demo-role')))
   }))
 
   app.post('/api/jobs/:id/change-orders/:orderId/sign', asyncRoute(async (req, res) => {
@@ -355,6 +360,14 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.setStatus(req.params.id, req.body?.status))
   }))
 
+  app.post('/api/jobs/:id/on-my-way', asyncRoute(async (req, res) => {
+    res.json(await store.markOnMyWay(req.params.id, { resend: req.body?.resend === true }))
+  }))
+
+  app.post('/api/jobs/:id/arrived', asyncRoute(async (req, res) => {
+    res.json(await store.markArrived(req.params.id))
+  }))
+
   app.post('/api/jobs/:id/checklist', asyncRoute(async (req, res) => {
     res.json(await store.setCheck(req.params.id, String(req.body?.lineId ?? ''), String(req.body?.itemId ?? ''), Boolean(req.body?.done)))
   }))
@@ -370,6 +383,33 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/document/send', asyncRoute(async (req, res) => {
     res.json(await store.sendCustomerDocument(req.params.id, req.body ?? {}))
+  }))
+
+  app.post('/api/jobs/:id/estimate-status', asyncRoute(async (req, res) => {
+    res.json(await store.refreshEstimateSignature(String(req.params.id)))
+  }))
+
+  app.post('/api/estimates/signed', asyncRoute(async (req, res) => {
+    const expected = process.env.EAS_ESTIMATES_WEBHOOK_TOKEN?.trim() ?? ''
+    const header = req.get('authorization') ?? ''
+    const token = header.toLowerCase().startsWith('bearer ') ? header.slice(7).trim() : ''
+    if (!expected || token !== expected) {
+      res.status(401).json({ error: 'Unauthorized' })
+      return
+    }
+    if (req.body?.event && req.body.event !== 'estimate.signed') {
+      res.status(400).json({ error: 'That event is not an estimate signature.' })
+      return
+    }
+    const signPage = String(req.body?.signPageUrl ?? '')
+    const signToken = signPage.split('/e/')[1] ?? ''
+    res.json(await store.applySignedEstimate({
+      contactId: String(req.body?.contactId ?? ''),
+      estimateNumber: String(req.body?.estimateNumber ?? ''),
+      signerName: String(req.body?.signerName ?? ''),
+      signedAt: String(req.body?.signedAt ?? ''),
+      token: signToken,
+    }))
   }))
 
   app.post('/api/jobs/:id/payments/tap', asyncRoute(async (req, res) => {
@@ -415,6 +455,10 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/pay-link/send', asyncRoute(async (req, res) => {
     res.json(await store.sendPayLink(req.params.id, publicOrigin(req)))
+  }))
+
+  app.post('/api/jobs/:id/zelle/send', asyncRoute(async (req, res) => {
+    res.json(await store.sendZelle(req.params.id, publicOrigin(req)))
   }))
 
   app.post('/api/payments/:id/refund', asyncRoute(async (req, res) => {
@@ -479,16 +523,12 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.payToken(req.params.token, req.body ?? {}))
   }))
 
-  app.post('/api/clock', asyncRoute(async (req, res) => {
-    res.json(await store.clock(String(req.body?.techId ?? ''), req.body?.action === 'out' ? 'out' : 'in'))
-  }))
-
   app.post('/api/messages', asyncRoute(async (req, res) => {
     res.json(await store.addMessage(req.body ?? {}))
   }))
 
   app.post('/api/reviews', asyncRoute(async (req, res) => {
-    res.json(await store.addReview(String(req.body?.jobId ?? ''), req.body?.channel, String(req.body?.preview ?? '')))
+    res.json(await store.sendReview(String(req.body?.jobId ?? '')))
   }))
 
   app.post('/api/estimates', asyncRoute(async (req, res) => {

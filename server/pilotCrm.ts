@@ -1,9 +1,10 @@
-import { INVOICE_NOTE_DRAFT, disclosureVisible, invoicePaidLines, receiptLines } from '../shared/billing.ts'
+import { disclosureVisible, receiptLines } from '../shared/billing.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, JobStatus, Payment, StoreData } from '../shared/types.ts'
 import { BLOCKED_CALENDAR_ID } from './highlevelImport.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
+import { buildJobDocument } from './highlevelSend.ts'
 import { buildPdf, documentName, jpegFromDataUrl } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
 
@@ -147,54 +148,26 @@ export async function fileJobDocuments(data: StoreData, env: NodeJS.ProcessEnv, 
     if (!job) continue
     const customer = data.customers.find((entry) => entry.id === estimate.customerId)
     if (!customer) continue
-    const number = estimate.id.replace(/^est_/, '').slice(-8) || '1'
-    const lines = [`Estimate ${number}`, customer.name, ...estimate.lines.map((line) => `${line.name} $${line.price.toFixed(2)}`), estimate.note].filter(Boolean)
-    await fileOne(data, job, `estimate:${estimate.id}`, documentName('Estimate', customer.name, number), buildPdf(lines), 'application/pdf', env, fetchImpl, log)
+    const built = await buildJobDocument(data, job, 'estimate', estimate)
+    await fileOne(data, job, `estimate:${estimate.id}`, built.fileName.replace(/_SIGNED\.pdf$/, '.pdf'), built.pdf, 'application/pdf', env, fetchImpl, log)
     if (estimate.status === 'signed') {
-      await fileOne(data, job, `estimate-signed:${estimate.id}`, documentName('Estimate', customer.name, number, '_SIGNED'), buildPdf([...lines, `Signed by ${estimate.signatureName}`]), 'application/pdf', env, fetchImpl, log)
+      const signedDoc = await buildJobDocument(data, job, 'estimate', estimate)
+      await fileOne(data, job, `estimate-signed:${estimate.id}`, signedDoc.fileName.endsWith('_SIGNED.pdf') ? signedDoc.fileName : signedDoc.fileName.replace(/\.pdf$/, '_SIGNED.pdf'), signedDoc.pdf, 'application/pdf', env, fetchImpl, log)
     }
   }
   for (const job of data.jobs) {
     const customer = data.customers.find((entry) => entry.id === job.customerId)
     if (!customer || !contactIdFor(data, job)) continue
     const photos = data.photos.filter((photo) => photo.jobId === job.id)
-    const photoPages = photos.flatMap((photo) => {
-      const jpeg = jpegFromDataUrl(photo.dataUrl)
-      return jpeg ? [{ label: `${photo.label} ${photo.kind.toUpperCase()}`, jpeg }] : []
-    })
     const money = jobMoney(data, job)
     const invoiceNo = `INV-${job.id.replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase()}`
     const orders = (data.changeOrders ?? []).filter((order) => order.jobId === job.id)
-    const paidRows = data.payments.filter((payment) => payment.jobId === job.id && payment.status === 'succeeded')
-    const lines = [
-      money.state === 'paid' ? `Invoice ${invoiceNo} PAID` : `Invoice ${invoiceNo}`,
-      customer.name,
-      'Original items',
-      ...(job.originalLines?.length ? job.originalLines : job.lines).map((line) => `${line.name} $${line.price.toFixed(2)}`),
-      ...orders.flatMap((order) => [
-        `Change order CO${order.number} ${order.status}`,
-        ...order.added.map((row) => `Added ${row.name} $${row.price.toFixed(2)}`),
-        ...order.removed.map((row) => `Removed ${row.name} $${row.price.toFixed(2)}`),
-        ...order.changed.map((row) => `Changed ${row.name} ${row.detail}`),
-        `New total $${order.newTotal.toFixed(2)}`,
-      ]),
-      ...paidRows.map((payment) => `Payment received $${payment.amount.toFixed(2)} ${payment.method}`),
-      ...(money.state !== 'paid' && disclosureVisible() ? [INVOICE_NOTE_DRAFT] : []),
-      ...(() => {
-        const paidRow = paidRows[0]
-        const surcharge = paidRow ? Math.max(0, paidRow.surcharge - (paidRow.surchargeRefunded ?? 0)) : 0
-        if (money.state === 'paid' && surcharge > 0 && disclosureVisible() && paidRow) {
-          return invoicePaidLines(paidRow.amount, surcharge, paidRow.amount + surcharge + paidRow.tip)
-        }
-        return [`Total $${money.price.toFixed(2)}`]
-      })(),
-      money.state === 'paid' ? 'PAID' : 'UNPAID',
-    ]
+    const invoiceDoc = await buildJobDocument(data, job, 'invoice')
     if (job.status === 'completed' || money.state === 'paid') {
-      await fileOne(data, job, `invoice:${job.id}`, documentName('Invoice', customer.name, invoiceNo), buildPdf(lines, photoPages), 'application/pdf', env, fetchImpl, log)
+      await fileOne(data, job, `invoice:${job.id}`, invoiceDoc.fileName.replace(/_PAID\.pdf$/, '.pdf'), invoiceDoc.pdf, 'application/pdf', env, fetchImpl, log)
     }
     if (money.state === 'paid') {
-      await fileOne(data, job, `invoice-paid:${job.id}`, documentName('Invoice', customer.name, invoiceNo, '_PAID'), buildPdf([...lines, 'PAID'], photoPages), 'application/pdf', env, fetchImpl, log)
+      await fileOne(data, job, `invoice-paid:${job.id}`, invoiceDoc.fileName, invoiceDoc.pdf, 'application/pdf', env, fetchImpl, log)
       const paid = data.payments.find((payment) => payment.jobId === job.id && payment.status === 'succeeded')
       const receiptSurcharge = paid ? Math.max(0, paid.surcharge - (paid.surchargeRefunded ?? 0)) : 0
       const receiptLinesForPdf = paid && receiptSurcharge > 0 && disclosureVisible()
@@ -203,19 +176,9 @@ export async function fileJobDocuments(data: StoreData, env: NodeJS.ProcessEnv, 
       await fileOne(data, job, `receipt:${job.id}`, documentName('Receipt', customer.name, invoiceNo), buildPdf(receiptLinesForPdf), 'application/pdf', env, fetchImpl, log)
     }
     const estimate = data.estimates.find((entry) => entry.jobId === job.id) ?? data.estimates.find((entry) => entry.customerId === job.customerId)
-    const estimateNo = estimate?.id.replace(/^est_/, '').slice(-8) || job.id.replace(/[^A-Za-z0-9]/g, '').slice(-8) || '1'
     for (const order of orders) {
-      const coLines = [
-        `Change order CO${order.number}`,
-        customer.name,
-        ...order.added.map((row) => `Added ${row.name} $${row.price.toFixed(2)}`),
-        ...order.removed.map((row) => `Removed ${row.name} $${row.price.toFixed(2)}`),
-        ...order.changed.map((row) => `Changed ${row.name} ${row.detail}`),
-        `Previous total $${order.previousTotal.toFixed(2)}`,
-        `New total $${order.newTotal.toFixed(2)}`,
-        order.status === 'signed' ? `Signed by ${order.signatureName}` : 'Waiting for signature',
-      ]
-      await fileOne(data, job, `change-order:${order.id}:${order.status}`, documentName('Estimate', customer.name, estimateNo, `_CO${order.number}`), buildPdf(coLines), 'application/pdf', env, fetchImpl, log)
+      const changeDoc = await buildJobDocument(data, job, 'change_order', estimate, order.id)
+      await fileOne(data, job, `change-order:${order.id}:${order.status}`, changeDoc.fileName, changeDoc.pdf, 'application/pdf', env, fetchImpl, log)
     }
     for (const photo of photos) {
       const bytes = jpegFromDataUrl(photo.dataUrl) ?? Buffer.from(photo.dataUrl.split(',')[1] ?? '', 'base64')

@@ -35,6 +35,8 @@ type RemoteEvent = {
   title?: string
   appointmentStatus?: string
   assignedUserId?: string
+  notes?: string
+  description?: string
 }
 
 type RemoteContact = {
@@ -50,6 +52,14 @@ type RemoteContact = {
   postalCode?: string
   tags?: unknown
   dnd?: boolean
+  notes?: string
+}
+
+function visitNote(event: RemoteEvent, contact: RemoteContact | undefined): string {
+  const parts = [event.notes, event.description, contact?.notes]
+    .map((part) => String(part ?? '').trim())
+    .filter(Boolean)
+  return [...new Set(parts)].join(' · ').slice(0, 500)
 }
 
 function headers(token: string) {
@@ -226,6 +236,8 @@ export function applyImportedAppointments(
       existing.end = endText
       if (brush) existing.source = 'mister_brush'
       existing.techId = techId
+      const importedNotes = visitNote(event, contact)
+      if (importedNotes && !existing.customerNotes) existing.customerNotes = importedNotes
       if (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed') existing.status = 'completed'
       existing.updatedAt = now.toISOString()
       updated += 1
@@ -241,7 +253,7 @@ export function applyImportedAppointments(
       status: event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled',
       source: brush ? 'mister_brush' : 'direct',
       lines: [lineFor(data.catalog, calendar.catalogId, calendar.price, jobId)],
-      customerNotes: '',
+      customerNotes: visitNote(event, contact),
       officeNotes: brush ? 'Mister Brush - do not text' : `Imported from ${calendar.name}.`,
       createdAt: now.toISOString(),
       paySignName: '',
@@ -253,6 +265,14 @@ export function applyImportedAppointments(
       recordedByUserId: null,
       updatedAt: now.toISOString(),
       payTerms: null,
+      onMyWaySentAt: null,
+      onMyWayTexted: false,
+      arrivedAt: null,
+      estimateSignToken: '',
+      estimateSignUrl: '',
+      estimateRemoteId: '',
+      estimateRemoteNumber: '',
+      estimateRemoteStatus: '',
     }
     data.jobs.push(job)
     data.crmLinks.push({ kind: 'appointment', localId: job.id, remoteId, updatedAt: now.toISOString() })

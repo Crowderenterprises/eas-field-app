@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
-import { directionLinks, elapsedLabel, formatAddress, formatDay, formatTime, formatWhen, money, nyDateISO } from '../shared/format.ts'
+import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, money } from '../shared/format.ts'
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
-import { isDnd, jobMoney, openShift, techStatement } from '../shared/selectors.ts'
+import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
 import type { CatalogItem, Job } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -12,6 +12,7 @@ import { useSession } from './session.tsx'
 import { takeTapTestReturn } from './tapTest.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
+import { DecimalInput } from './numberField.tsx'
 import { ContactLine, Logo, PayChip, usePage } from './ui.tsx'
 
 function recordId(value: unknown): string {
@@ -100,49 +101,6 @@ function DayMap({ jobs }: { jobs: Job[] }) {
   )
 }
 
-export function ClockPage() {
-  usePage('Clock')
-  const { data } = useData()
-  const { session } = useSession()
-  const save = useSave()
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 30000)
-    return () => window.clearInterval(timer)
-  }, [])
-  if (session?.role !== 'technician') {
-    return <div className="pad stack"><h1>Clock is for a technician.</h1><p className="muted">Switch to Marcus, Alicia, or Devin to clock in.</p></div>
-  }
-  const shift = openShift(data, session.techId)
-  const history = data.timeEntries.filter((entry) => entry.techId === session.techId).slice().reverse()
-  return (
-    <div className="pad stack">
-      <section className="card stack">
-        <p className="tiny">{session.name}</p>
-        <h2>{shift ? 'On the clock' : 'Off the clock'}</h2>
-        <p className="money" style={{ fontSize: '2rem', fontWeight: 750 }}>{shift ? elapsedLabel(shift.inAt, null, now) : '0h 00m'}</p>
-        {save.error && <p className="error">{save.error}</p>}
-        <button
-          className="btn"
-          type="button"
-          data-testid="clock-action"
-          disabled={save.pending}
-          onClick={() => save.run(() => save.post('/api/clock', { techId: session.techId, action: shift ? 'out' : 'in' }))}
-        >
-          {shift ? 'Clock out' : 'Clock in'}
-        </button>
-      </section>
-      <h2>Recent</h2>
-      {history.map((entry) => (
-        <div key={entry.id} className="between card">
-          <span>{formatDay(nyDateISO(new Date(entry.inAt)))}</span>
-          <span>{elapsedLabel(entry.inAt, entry.outAt, now)}</span>
-        </div>
-      ))}
-    </div>
-  )
-}
-
 export function MoneyPage() {
   usePage('Money')
   const { session } = useSession()
@@ -204,7 +162,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         >
           <h2>Record a sample payout</h2>
           <p className="muted">Not a real transfer.</p>
-          <input inputMode="decimal" value={amount} onChange={(event) => setAmount(Number(event.target.value))} />
+          <DecimalInput value={amount} onCommit={setAmount} />
           {save.error && <p className="error">{save.error}</p>}
           <button className="btn" type="submit" disabled={save.pending}>Record payout</button>
         </form>
@@ -316,7 +274,7 @@ export function EstimatePage() {
         {lines.map((line, index) => (
           <div key={`${line.name}-${index}`} className="between">
             <span>{line.name}</span>
-            <input style={{ maxWidth: 110 }} inputMode="decimal" value={line.price} disabled={existing?.status === 'signed'} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, price: Number(event.target.value) } : item))} />
+            <DecimalInput value={line.price} disabled={existing?.status === 'signed'} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price } : item))} />
           </div>
         ))}
         {existing?.status !== 'signed' && (
@@ -413,7 +371,7 @@ export function PriceList({ editing }: { editing: boolean }) {
   usePage(editing ? 'Catalog' : 'Prices', !editing)
   const { data } = useData()
   const save = useSave()
-  const [draft, setDraft] = useState({ name: '', category: 'Air', price: 149, checklist: 'Walk the job\nBefore and after photos' })
+  const [draft, setDraft] = useState({ name: '', category: 'Air', price: 149 })
   const groups = useMemo(() => {
     const map = new Map<string, CatalogItem[]>()
     const ordered = [...data.catalog].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name))
@@ -437,15 +395,14 @@ export function PriceList({ editing }: { editing: boolean }) {
               <div className="between">
                 <strong>{item.name}</strong>
                 {editing ? (
-                  <input
-                    style={{ maxWidth: 110 }}
-                    inputMode="decimal"
-                    defaultValue={item.price}
-                    onBlur={(event) => {
-                      const price = Number(event.target.value)
-                      if (price !== item.price) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, price }))
-                    }}
-                  />
+                  <div style={{ maxWidth: 110 }}>
+                    <DecimalInput
+                      value={item.price}
+                      onCommit={(price) => {
+                        if (price !== item.price) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, price }))
+                      }}
+                    />
+                  </div>
                 ) : <span className="money">{money(item.price)}</span>}
               </div>
               <p className="muted">{item.sample ? 'Sample · ' : ''}{item.active === false ? 'Inactive · ' : ''}{item.category} · {item.unit || 'job'} · sort {item.sortOrder ?? 0} · {item.description}</p>
@@ -480,17 +437,13 @@ export function PriceList({ editing }: { editing: boolean }) {
           className="card stack"
           onSubmit={(event) => {
             event.preventDefault()
-            void save.run(() => save.post('/api/catalog', {
-              ...draft,
-              checklist: draft.checklist.split('\n').map((line) => line.trim()).filter(Boolean),
-            }))
+            void save.run(() => save.post('/api/catalog', { ...draft, checklist: [] }))
           }}
         >
           <h2>Add a sample service</h2>
           <input placeholder="Name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
           <input placeholder="Category" value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })} />
-          <input inputMode="decimal" value={draft.price} onChange={(event) => setDraft({ ...draft, price: Number(event.target.value) })} />
-          <textarea value={draft.checklist} onChange={(event) => setDraft({ ...draft, checklist: event.target.value })} />
+          <DecimalInput value={draft.price} onCommit={(price) => setDraft({ ...draft, price })} />
           {save.error && <p className="error">{save.error}</p>}
           <button className="btn" type="submit" disabled={save.pending}>Add service</button>
         </form>

@@ -10,6 +10,9 @@ import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shar
 import { isDnd, jobMoney, jobPrice } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { payLinkSms } from '../shared/payLinkMessage.ts'
+import { reviewRequestPlan } from '../shared/reviewMessage.ts'
+import { zelleQrUrl, zelleReceivedMessage, zelleSendMessage } from '../shared/zelleMessage.ts'
+import { onMyWayAlreadyHandled, onMyWaySms, smsSendAllowed } from '../shared/showUp.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
 import { terminalIosUrl } from '../shared/stripeApps.ts'
@@ -37,7 +40,7 @@ import type {
   StoreData,
   Tech,
 } from '../shared/types.ts'
-import { AccessError, authPlan, currentViewer, officeOnly, ownerOnly, ownEstimate, ownJob, ownTech, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, officeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, queueCrm } from './crm.ts'
 import { crmDryRun } from './crmDryRun.ts'
@@ -69,6 +72,7 @@ import { applyOfficeConfig } from './officeConfig.ts'
 import { loadCrmState, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
+import { readRemoteEstimate } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
 import { finishGoogleLogin, googleAllowedEmails, googleStartUrl } from './googleAuth.ts'
 import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
@@ -136,12 +140,55 @@ const SIGN_FIRST = 'The customer needs to sign the estimate first.'
 
 function signedJob(job: Job, data?: StoreData): boolean {
   if (job.paySignedAt && job.paySignName) return true
+  if (job.estimateRemoteStatus === 'approved') return true
   if (!data) return false
   return data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId))
 }
 
 function requireSigned(job: Job, data?: StoreData) {
   if (!signedJob(job, data)) throw new HttpError(400, SIGN_FIRST)
+}
+
+function channelsLabel(channels: Array<'sms' | 'email'>): string {
+  const text = channels.includes('sms')
+  const email = channels.includes('email')
+  if (text && email) return 'text and email'
+  if (email) return 'email'
+  if (text) return 'text'
+  return ''
+}
+
+async function notifyZelleReceived(data: StoreData, job: Job, amount: number) {
+  if (sampleDataOn() || !highlevelSendOn() || isDnd(job)) return
+  const customer = data.customers.find((entry) => entry.id === job.customerId)
+  if (!customer) return
+  const phone = customer.phone?.trim() ?? ''
+  const email = customer.email?.trim() ?? ''
+  const canText = phone.replace(/\D/g, '').length >= 10
+  const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+  if (!canText && !canEmail) return
+  const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+  const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  if (!contactId || !token) return
+  const message = zelleReceivedMessage({ customerName: customer.name, amount })
+  await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+    body: JSON.stringify(canText ? {
+      type: 'SMS',
+      contactId,
+      message,
+      fromNumber: '+14704704078',
+      toNumber: phone,
+    } : {
+      type: 'Email',
+      contactId,
+      emailFrom: BRAND.email,
+      emailTo: email,
+      subject: 'We received your Zelle payment',
+      html: `<p>${message}</p>`,
+    }),
+  })
 }
 
 function stampSigned(job: Job) {
@@ -166,10 +213,34 @@ function historyEntry(detail: string) {
   }
 }
 
+function requireStartedForTech(job: Job, demoRole?: string | null) {
+  const viewer = currentViewer()
+  const technician = viewer?.role === 'technician' || (!viewer && demoRole === 'technician')
+  if (technician && job.status !== 'started' && job.status !== 'completed') {
+    throw new HttpError(403, 'Start the job before adding items.')
+  }
+}
+
 function syncDraftEstimate(data: StoreData, job: Job) {
   const estimate = data.estimates.find((entry) => entry.jobId === job.id && entry.status !== 'signed')
     ?? data.estimates.find((entry) => entry.customerId === job.customerId && entry.jobId == null && entry.status !== 'signed')
-  if (!estimate) return
+  if (!estimate) {
+    if (job.lines.length === 0) return
+    data.estimates.push({
+      id: uid('est'),
+      customerId: job.customerId,
+      techId: job.techId,
+      status: 'draft',
+      lines: job.lines.map((line) => ({ id: line.id, name: line.name, price: line.price })),
+      note: '',
+      signatureName: '',
+      signatureDataUrl: '',
+      signedAt: null,
+      createdAt: new Date().toISOString(),
+      jobId: job.id,
+    })
+    return
+  }
   estimate.lines = job.lines.map((line) => ({ id: line.id, name: line.name, price: line.price }))
   estimate.jobId = job.id
 }
@@ -202,7 +273,7 @@ function methodLabel(method: PayMethod): string {
   return 'Card (test)'
 }
 
-const LINK_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay', 'zelle', 'affirm', 'klarna', 'amazon_pay', 'link']
+const LINK_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay', 'zelle', 'affirm', 'klarna', 'amazon_pay']
 const CARD_METHODS: PayMethod[] = ['card', 'apple_pay', 'google_pay']
 
 function fundingOf(value: unknown): CardFunding {
@@ -388,6 +459,10 @@ function ensureCollections(data: StoreData): boolean {
     data.changeOrders = []
     changed = true
   }
+  if (!Array.isArray(data.timeEntries)) {
+    data.timeEntries = []
+    changed = true
+  }
   for (const item of [
     { id: 'cat_uv', name: 'UV light', category: 'Add-ons/Materials', description: 'UV light supply and install at the coil. Sample price.', price: 249, checklist: ['Confirm the coil access', 'Install the UV light', 'Show the customer', 'Photos'] },
     { id: 'cat_coil', name: 'AC coil cleaning', category: 'Air', description: 'Clean the indoor coil. Sample price.', price: 159, checklist: ['Open the coil access', 'Clean the coil', 'Check the drain', 'Photos'] },
@@ -426,6 +501,26 @@ function ensureCollections(data: StoreData): boolean {
       job.paySignName = ''
       job.paySignDataUrl = ''
       job.paySignedAt = null
+      changed = true
+    }
+    if (job.onMyWaySentAt === undefined) {
+      job.onMyWaySentAt = null
+      changed = true
+    }
+    if (typeof job.onMyWayTexted !== 'boolean') {
+      job.onMyWayTexted = false
+      changed = true
+    }
+    if (job.arrivedAt === undefined) {
+      job.arrivedAt = null
+      changed = true
+    }
+    if (typeof job.estimateSignToken !== 'string') {
+      job.estimateSignToken = ''
+      job.estimateSignUrl = ''
+      job.estimateRemoteId = ''
+      job.estimateRemoteNumber = ''
+      job.estimateRemoteStatus = ''
       changed = true
     }
   }
@@ -1046,6 +1141,14 @@ export class Store {
       recordedByUserId: existing?.recordedByUserId ?? actorStamp().recordedByUserId,
       updatedAt: new Date().toISOString(),
       payTerms: existing?.payTerms ?? null,
+      onMyWaySentAt: existing?.onMyWaySentAt ?? null,
+      onMyWayTexted: existing?.onMyWayTexted ?? false,
+      arrivedAt: existing?.arrivedAt ?? null,
+      estimateSignToken: existing?.estimateSignToken ?? '',
+      estimateSignUrl: existing?.estimateSignUrl ?? '',
+      estimateRemoteId: existing?.estimateRemoteId ?? '',
+      estimateRemoteNumber: existing?.estimateRemoteNumber ?? '',
+      estimateRemoteStatus: existing?.estimateRemoteStatus ?? '',
     }
   }
 
@@ -1091,6 +1194,97 @@ export class Store {
       for (const estimate of data.estimates) if (estimate.jobId === id) estimate.jobId = null
       data.activity.push({ id: uid('act'), jobId: null, text: `Removed sample job ${job.id}.`, createdAt: new Date().toISOString() })
       return { ok: true as const }
+    })
+  }
+
+  async markOnMyWay(id: string, input: { resend?: boolean } = {}) {
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
+      const resend = input.resend === true
+      if (onMyWayAlreadyHandled(job.onMyWaySentAt, resend)) {
+        return { job: clone(job), texted: job.onMyWayTexted, detail: job.onMyWayTexted ? 'Text already sent.' : 'Not texted', duplicate: true }
+      }
+      const customer = data.customers.find((entry) => entry.id === job.customerId)
+      const tech = data.techs.find((entry) => entry.id === job.techId)
+      const viewerName = currentViewer()?.name ?? ''
+      const message = onMyWaySms({
+        customerName: customer?.name ?? '',
+        techName: tech?.name || viewerName,
+      })
+      const phone = customer?.phone?.trim() ?? ''
+      const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      const allowed = smsSendAllowed({
+        sampleDataOn: sampleDataOn(),
+        highlevelSend: highlevelSendOn(),
+        contactId,
+        phone,
+        dnd: isDnd(job),
+      })
+      let texted = false
+      let detail = 'Not texted'
+      if (allowed) {
+        const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+        if (token) {
+          const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+            body: JSON.stringify({
+              type: 'SMS',
+              contactId,
+              message,
+              fromNumber: '+14704704078',
+              toNumber: phone,
+            }),
+          })
+          texted = response.ok
+          detail = texted ? 'On my way text sent from (470) 470-4078.' : 'Not texted'
+        }
+      }
+      const at = new Date().toISOString()
+      job.status = 'on_my_way'
+      job.onMyWaySentAt = at
+      job.onMyWayTexted = texted
+      job.updatedAt = at
+      Object.assign(job, actorStamp())
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: texted ? `On my way. Text sent. ${message}` : 'On my way. Not texted.',
+        createdAt: at,
+      })
+      await queueCrm(data, {
+        kind: 'note_added',
+        jobId: id,
+        summary: texted ? `On my way. Customer texted: ${message}` : 'On my way. Not texted.',
+        customerContact: customerContactFor(job),
+      })
+      return { job: clone(job), texted, detail, duplicate: false, message }
+    })
+  }
+
+  async markArrived(id: string) {
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
+      const at = new Date().toISOString()
+      job.status = 'started'
+      job.arrivedAt = job.arrivedAt ?? at
+      job.updatedAt = at
+      Object.assign(job, actorStamp())
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: `Job started at ${at}.`,
+        createdAt: at,
+      })
+      await queueCrm(data, {
+        kind: 'note_added',
+        jobId: id,
+        summary: `Job started at ${at}.`,
+        customerContact: customerContactFor(job),
+      })
+      return { job: clone(job), arrivedAt: job.arrivedAt }
     })
   }
 
@@ -1206,6 +1400,104 @@ export class Store {
     })
   }
 
+  async sendZelle(id: string, origin: string) {
+    if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(origin)) throw new HttpError(400, 'Could not build the Zelle QR link.')
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      ownJob(data, id)
+      requireSigned(job, data)
+      if (isDnd(job)) throw new HttpError(400, 'Mister Brush jobs are do-not-disturb. No text is sent to this customer.')
+      if (data.payments.some((payment) => payment.jobId === id && payment.status === 'pending')) {
+        throw new HttpError(400, 'A Zelle payment is already waiting on the office.')
+      }
+      const balance = jobMoney(data, job).balance
+      if (balance <= 0) throw new HttpError(400, 'This job is already paid.')
+      const customer = data.customers.find((entry) => entry.id === job.customerId)
+      const phone = customer?.phone?.trim() ?? ''
+      const email = customer?.email?.trim() ?? ''
+      const canText = phone.replace(/\D/g, '').length >= 10
+      const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+      const message = zelleSendMessage({
+        customerName: customer?.name ?? '',
+        amount: balance,
+        jobId: job.id,
+        zelleTag: data.settings.zelleContact,
+        zelleName: data.settings.zelleName,
+      })
+      const qr = zelleQrUrl(origin)
+      let texted = false
+      let emailed = false
+      let detail = canEmail ? 'Zelle instructions are ready. Nothing was emailed.' : 'Zelle instructions are ready. Nothing was texted.'
+      if (!sampleDataOn() && highlevelSendOn() && (canText || canEmail)) {
+        const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+        const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+        if (contactId && token) {
+          const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+            body: JSON.stringify(canText ? {
+              type: 'SMS',
+              contactId,
+              message,
+              attachments: [qr],
+              fromNumber: '+14704704078',
+              toNumber: phone,
+            } : {
+              type: 'Email',
+              contactId,
+              emailFrom: BRAND.email,
+              emailTo: email,
+              subject: 'Your Express Air Solutions Zelle payment',
+              html: `<p>${message.replaceAll('\n', '<br>')}</p><p><img src="${qr}" alt="Zelle QR code"></p>`,
+              attachments: [qr],
+            }),
+          })
+          if (canText) {
+            texted = response.ok
+            detail = texted ? 'Zelle instructions texted from (470) 470-4078.' : 'The Zelle instructions were not texted. Nothing was sent.'
+          } else {
+            emailed = response.ok
+            detail = emailed ? 'Zelle instructions emailed from support@expressairsolutions.com.' : 'The Zelle instructions were not emailed. Nothing was sent.'
+          }
+        }
+      }
+      const sent = texted || emailed
+      if (sent) {
+        const payment = {
+          id: uid('pay'),
+          jobId: id,
+          method: 'zelle' as const,
+          status: 'pending' as const,
+          amount: balance,
+          tip: 0,
+          surcharge: 0,
+          surchargePercent: 0,
+          reference: `TEST-ZELLE-${uid('x').slice(-4).toUpperCase()}`,
+          brand: 'Zelle',
+          last4: '',
+          createdAt: new Date().toISOString(),
+          confirmedAt: null,
+          ...actorStamp(),
+        }
+        data.payments.push(payment)
+        audit(data, 'payment', `Zelle ${payment.reference} sent and marked waiting for $${payment.amount.toFixed(2)}.`)
+        await queueCrm(data, {
+          kind: 'payment_recorded',
+          jobId: id,
+          summary: `Zelle sent, waiting for the office to confirm $${payment.amount.toFixed(2)}.`,
+          customerContact: customerContactFor(job),
+        })
+      }
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: sent ? 'Zelle sent, waiting for the office to confirm.' : detail,
+        createdAt: new Date().toISOString(),
+      })
+      return { texted, emailed, detail, waiting: sent, message, qrUrl: qr, money: jobMoney(data, job) }
+    })
+  }
+
   async recordZelle(id: string, input: { amount?: number; tip?: number }) {
     const tip = tipOf(input.tip)
     return this.update(async (data) => {
@@ -1285,6 +1577,7 @@ export class Store {
       }
       const saved = pending ?? payment
       issueInvoice(data, saved)
+      await notifyZelleReceived(data, job, saved.amount)
       audit(data, 'payment', `Office confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id}.`)
       data.activity.push({
         id: uid('act'),
@@ -1321,35 +1614,52 @@ export class Store {
       const url = `${origin}/pay/${link.token}`
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const phone = customer?.phone?.trim() ?? ''
+      const email = customer?.email?.trim() ?? ''
+      const canText = phone.replace(/\D/g, '').length >= 10
+      const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
       let texted = false
-      let detail = 'Pay link is ready. Nothing was texted.'
-      if (!sampleDataOn() && highlevelSendOn() && phone.replace(/\D/g, '').length >= 10) {
+      let emailed = false
+      let detail = canEmail ? 'Pay link is ready. Nothing was emailed.' : 'Pay link is ready. Nothing was texted.'
+      if (!sampleDataOn() && highlevelSendOn() && (canText || canEmail)) {
         const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
         const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
         if (contactId && token) {
+          const message = payLinkSms({
+            customerName: customer?.name ?? '',
+            amount: balance,
+            url,
+            jobId: job.id,
+            zelleTag: data.settings.zelleContact,
+            zelleName: data.settings.zelleName,
+          })
           const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-            body: JSON.stringify({
+            body: JSON.stringify(canText ? {
               type: 'SMS',
               contactId,
-              message: payLinkSms({
-                customerName: customer?.name ?? '',
-                amount: balance,
-                url,
-                jobId: job.id,
-                zelleTag: data.settings.zelleContact,
-                zelleName: data.settings.zelleName,
-              }),
+              message,
               fromNumber: '+14704704078',
               toNumber: phone,
+            } : {
+              type: 'Email',
+              contactId,
+              emailFrom: BRAND.email,
+              emailTo: email,
+              subject: 'Your Express Air Solutions payment link',
+              html: `<p>${message.replaceAll('\n', '<br>')}</p>`,
             }),
           })
-          texted = response.ok
-          detail = texted ? 'Pay link texted from (470) 470-4078.' : 'The pay link was not texted. Nothing was sent.'
+          if (canText) {
+            texted = response.ok
+            detail = texted ? 'Pay link texted from (470) 470-4078.' : 'The pay link was not texted. Nothing was sent.'
+          } else {
+            emailed = response.ok
+            detail = emailed ? 'Pay link emailed from support@expressairsolutions.com.' : 'The pay link was not emailed. Nothing was sent.'
+          }
         }
       }
-      link.sentVia = 'sms'
+      link.sentVia = emailed ? 'email' : 'sms'
       link.sentAt = new Date().toISOString()
       data.activity.push({
         id: uid('act'),
@@ -1357,7 +1667,7 @@ export class Store {
         text: detail,
         createdAt: link.sentAt,
       })
-      return { link: clone(link), url, texted, detail }
+      return { link: clone(link), url, texted, emailed, detail }
     })
   }
 
@@ -1379,6 +1689,7 @@ export class Store {
         })
         const job = data.jobs.find((entry) => entry.id === payment.jobId)
         issueInvoice(data, payment)
+        if (job) await notifyZelleReceived(data, job, payment.amount)
         audit(data, 'zelle_confirm', `Zelle ${payment.reference} confirmed for $${payment.amount.toFixed(2)}.`)
         await queueCrm(data, {
           kind: 'payment_recorded',
@@ -2590,23 +2901,6 @@ export class Store {
     })
   }
 
-  async clock(techId: string, action: 'in' | 'out') {
-    ownTech(techId)
-    return this.update((data) => {
-      must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
-      const open = data.timeEntries.find((entry) => entry.techId === techId && entry.outAt === null)
-      if (action === 'in') {
-        if (open) return clone(open)
-        const entry = { id: uid('time'), techId, inAt: new Date().toISOString(), outAt: null }
-        data.timeEntries.push(entry)
-        return clone(entry)
-      }
-      if (!open) throw new HttpError(400, 'Not clocked in.')
-      open.outAt = new Date().toISOString()
-      return clone(open)
-    })
-  }
-
   async addMessage(input: { jobId?: string; authorName?: string; authorRole?: Role; body?: string }) {
     const body = text(input.body, 1000)
     if (!body) throw new HttpError(400, 'Write a note first.')
@@ -2633,22 +2927,129 @@ export class Store {
     })
   }
 
-  async addReview(jobId: string, channel: 'sms' | 'email', preview: string) {
-    if (channel !== 'sms' && channel !== 'email') throw new HttpError(400, 'Choose text or email.')
-    return this.update((data) => {
+  async addReview(jobId: string, _channel?: 'sms' | 'email', _preview?: string) {
+    return this.sendReview(jobId)
+  }
+
+  async sendReview(jobId: string) {
+    return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, jobId)
-      if (isDnd(job)) throw new HttpError(400, 'Mister Brush jobs are do-not-disturb. No review request is sent.')
       if (job.status !== 'completed') throw new HttpError(400, 'Finish the job before asking for a review.')
-      const review = { id: uid('rev'), jobId, channel, preview, createdAt: new Date().toISOString() }
-      data.reviews.push(review)
+      const prior = data.reviews.find((entry) => entry.jobId === jobId && entry.sent)
+      if (prior) {
+        const channels = prior.channels ?? (prior.channel === 'both' ? ['sms', 'email'] : [prior.channel === 'email' ? 'email' : 'sms'])
+        return {
+          sent: true,
+          duplicate: true,
+          channels,
+          detail: `Review request sent ✓ ${channelsLabel(channels)}`,
+        }
+      }
+      const customer = data.customers.find((entry) => entry.id === job.customerId)
+      let phone = customer?.phone?.trim() ?? ''
+      let email = customer?.email?.trim() ?? ''
+      let tags: string[] = []
+      let dnd = false
+      const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+      const armed = !sampleDataOn() && highlevelSendOn() && Boolean(contactId && token)
+      if (armed) {
+        const contactRes = await fetch(`https://services.leadconnectorhq.com/contacts/${encodeURIComponent(contactId)}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
+        })
+        const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
+        const contact = contactBody.contact ?? contactBody
+        if (typeof contact.phone === 'string') phone = contact.phone
+        if (typeof contact.email === 'string') email = contact.email
+        tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
+        dnd = contact.dnd === true
+      }
+      const plan = reviewRequestPlan({
+        customerName: customer?.name ?? '',
+        phone,
+        email,
+        misterBrush: isDnd(job),
+        dnd,
+        tags,
+      })
+      if (plan.skip === 'dnd') {
+        data.activity.push({
+          id: uid('act'),
+          jobId,
+          text: 'Not sent (Mister Brush/DND)',
+          createdAt: new Date().toISOString(),
+        })
+        return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: 'Not sent (Mister Brush/DND)' }
+      }
+      if (plan.skip === 'neither') {
+        return { sent: false, duplicate: false, channels: [] as Array<'sms' | 'email'>, detail: 'Not sent. No phone or email.' }
+      }
+      const channels: Array<'sms' | 'email'> = []
+      if (armed) {
+        if (plan.sms) {
+          const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+            body: JSON.stringify({
+              type: 'SMS',
+              contactId,
+              message: plan.message,
+              fromNumber: '+14704704078',
+              toNumber: phone,
+            }),
+          })
+          if (response.ok) channels.push('sms')
+        }
+        if (plan.email) {
+          const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+            body: JSON.stringify({
+              type: 'Email',
+              contactId,
+              emailFrom: BRAND.email,
+              emailTo: email,
+              subject: plan.subject,
+              html: `<p>${plan.message}</p>`,
+            }),
+          })
+          if (response.ok) channels.push('email')
+        }
+      }
+      if (channels.length === 0) {
+        data.activity.push({
+          id: uid('act'),
+          jobId,
+          text: 'Review request not sent.',
+          createdAt: new Date().toISOString(),
+        })
+        return { sent: false, duplicate: false, channels, detail: 'Not sent' }
+      }
+      const channel = channels.length === 2 ? 'both' as const : channels[0] === 'email' ? 'email' as const : 'sms' as const
+      data.reviews.push({
+        id: uid('rev'),
+        jobId,
+        channel,
+        channels,
+        sent: true,
+        preview: plan.message,
+        createdAt: new Date().toISOString(),
+      })
+      const detail = `Review request sent ✓ ${channelsLabel(channels)}`
       data.activity.push({
         id: uid('act'),
         jobId,
-        text: 'Review request recorded in the demo. Nothing was sent.',
+        text: detail,
         createdAt: new Date().toISOString(),
       })
-      return clone(review)
+      await queueCrm(data, {
+        kind: 'note_added',
+        jobId,
+        summary: detail,
+        customerContact: customerContactFor(job),
+      })
+      return { sent: true, duplicate: false, channels, detail }
     })
   }
 
@@ -2662,6 +3063,11 @@ export class Store {
       if (viewer?.role === 'technician' && !techId) techId = viewer.techId
       if (techId) must(data.techs.find((entry) => entry.id === techId), 'Technician not found.')
       ownEstimate(techId)
+      const jobId = text(input.jobId, 40) || null
+      if (jobId) {
+        const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+        if (job.customerId !== customerId) throw new HttpError(400, 'That job is for a different customer.')
+      }
       if (input.id) {
         const estimate = must(data.estimates.find((entry) => entry.id === input.id), 'Estimate not found.')
         ownEstimate(estimate.techId)
@@ -2669,6 +3075,7 @@ export class Store {
         estimate.lines = lines
         estimate.note = text(input.note, 400)
         estimate.techId = techId
+        if (jobId) estimate.jobId = jobId
         return clone(estimate)
       }
       const estimate: Estimate = {
@@ -2682,7 +3089,7 @@ export class Store {
         signatureDataUrl: '',
         signedAt: null,
         createdAt: new Date().toISOString(),
-        jobId: null,
+        jobId,
       }
       data.estimates.push(estimate)
       return clone(estimate)
@@ -2771,6 +3178,14 @@ export class Store {
         ...actorStamp(),
         updatedAt: new Date().toISOString(),
         payTerms: null,
+        onMyWaySentAt: null,
+        onMyWayTexted: false,
+        arrivedAt: null,
+        estimateSignToken: '',
+        estimateSignUrl: '',
+        estimateRemoteId: '',
+        estimateRemoteNumber: '',
+        estimateRemoteStatus: '',
       }
       stampSigned(job)
       data.jobs.push(job)
@@ -3118,11 +3533,12 @@ export class Store {
     })
   }
 
-  async updateJobLines(jobId: string, lines: unknown) {
+  async updateJobLines(jobId: string, lines: unknown, demoRole?: string | null) {
     if (!Array.isArray(lines) || lines.length === 0) throw new HttpError(400, 'Keep at least one line on the job.')
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, jobId)
+      requireStartedForTech(job, demoRole)
       if (signedJob(job, data)) throw new HttpError(400, 'After signing, change items with a change order.')
       const catalogBefore = JSON.stringify(data.catalog)
       for (const raw of lines) {
@@ -3165,11 +3581,12 @@ export class Store {
     })
   }
 
-  async saveJobItems(jobId: string, lines: unknown) {
+  async saveJobItems(jobId: string, lines: unknown, demoRole?: string | null) {
     const proposed = this.proposedLines(lines)
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, jobId)
+      requireStartedForTech(job, demoRole)
       if (!signedJob(job, data)) {
         this.applyProposedLines(data, job, proposed)
         syncDraftEstimate(data, job)
@@ -3684,23 +4101,73 @@ export class Store {
   }
 
   previewDocument(jobId: string, kind: 'invoice' | 'estimate', estimateId = '') {
-    return this.read((data) => {
+    return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, job.id)
+      if (kind === 'estimate') syncDraftEstimate(data, job)
       const estimate = estimateId ? must(data.estimates.find((entry) => entry.id === estimateId), 'Estimate not found.') : data.estimates.find((entry) => entry.jobId === job.id)
       if (kind === 'estimate' && !estimate) throw new HttpError(400, 'Save the estimate before sending it.')
-      const built = buildJobDocument(data, job, kind, estimate)
+      const built = await buildJobDocument(data, job, kind, estimate)
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const prior = (data.documentSends ?? []).filter((row) => row.jobId === job.id && row.kind === kind)
       return {
         fileName: built.fileName,
         pdfBase64: built.pdf.toString('base64'),
         labels: built.labels,
-        message: fillDocumentMessage(data.settings.documentMessage || DEFAULT_DOCUMENT_MESSAGE, customer?.name || 'there', kind),
+        message: kind === 'estimate'
+          ? (job.estimateSignUrl
+            ? `Hi ${customer?.name.split(/\s+/)[0] || 'there'}, here is your estimate from Express Air Solutions. Review the work, photos, and price, then sign here: ${job.estimateSignUrl} Questions? Call (470) 470-4078.`
+            : 'Send creates the estimate on estimates.expressairsolutions.com and texts that signing link. The customer signs there, not on this app.')
+          : fillDocumentMessage(data.settings.documentMessage || DEFAULT_DOCUMENT_MESSAGE, customer?.name || 'there', kind),
+        signUrl: kind === 'estimate' ? job.estimateSignUrl : '',
         dnd: isDnd(job) || Boolean(customer?.notes.includes('Mister Brush')),
         prior,
         sendArmed: !sampleDataOn() && highlevelSendOn(),
       }
+    })
+  }
+
+  refreshEstimateSignature(jobId: string, fetchImpl: typeof fetch = globalThis.fetch) {
+    return this.update(async (data) => {
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      ownJob(data, job.id)
+      if (!job.estimateSignToken) return { signed: signedJob(job, data), status: job.estimateRemoteStatus }
+      const remote = await readRemoteEstimate(job.estimateSignToken, process.env, fetchImpl)
+      job.estimateRemoteStatus = remote.status
+      if (remote.status === 'approved') {
+        job.paySignName = remote.signerName || job.paySignName || 'Signed'
+        job.paySignedAt = remote.signedAt || job.paySignedAt || new Date().toISOString()
+        stampSigned(job)
+        const estimate = data.estimates.find((entry) => entry.jobId === job.id)
+        if (estimate && estimate.status !== 'signed') {
+          estimate.status = 'signed'
+          estimate.signatureName = job.paySignName
+          estimate.signedAt = job.paySignedAt
+        }
+      }
+      return { signed: signedJob(job, data), status: job.estimateRemoteStatus, signUrl: job.estimateSignUrl }
+    })
+  }
+
+  applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string }) {
+    return this.update((data) => {
+      const job = data.jobs.find((entry) => (
+        (input.token && entry.estimateSignToken === input.token)
+        || (input.estimateNumber && entry.estimateRemoteNumber === input.estimateNumber)
+        || (input.contactId && data.crmLinks?.some((link) => link.kind === 'contact' && link.remoteId === input.contactId && link.localId === entry.customerId))
+      ))
+      if (!job) throw new HttpError(404, 'No job matches that signed estimate.')
+      job.estimateRemoteStatus = 'approved'
+      job.paySignName = input.signerName || job.paySignName || 'Signed'
+      job.paySignedAt = input.signedAt || job.paySignedAt || new Date().toISOString()
+      stampSigned(job)
+      const estimate = data.estimates.find((entry) => entry.jobId === job.id)
+      if (estimate) {
+        estimate.status = 'signed'
+        estimate.signatureName = job.paySignName
+        estimate.signedAt = job.paySignedAt
+      }
+      return { jobId: job.id, signed: true }
     })
   }
 
@@ -3710,6 +4177,7 @@ export class Store {
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, job.id)
+      if (kind === 'estimate') syncDraftEstimate(data, job)
       const estimate = input.estimateId ? data.estimates.find((entry) => entry.id === input.estimateId) : data.estimates.find((entry) => entry.jobId === job.id)
       if (kind === 'estimate' && !estimate) throw new HttpError(400, 'Save the estimate before sending it.')
       const viewer = currentViewer()

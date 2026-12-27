@@ -143,17 +143,10 @@ export function directionLinks(address: string): { google: string; apple: string
   }
 }
 
-export function elapsedLabel(inAt: string, outAt: string | null, now = Date.now()): string {
-  const end = outAt ? new Date(outAt).getTime() : now
-  const mins = Math.max(0, Math.floor((end - new Date(inAt).getTime()) / 60_000))
-  const h = Math.floor(mins / 60)
-  return `${h}h ${String(mins % 60).padStart(2, '0')}m`
-}
-
 export const STATUS_LABEL: Record<JobStatus, string> = {
   scheduled: 'Scheduled',
   on_my_way: 'On my way',
-  started: 'Started',
+  started: 'In progress',
   completed: 'Completed',
 }
 

@@ -8,7 +8,7 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { CardFunding } from '../shared/billing.ts'
-import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES } from '../shared/payMethods.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, ONE_TIME_CHECKOUT_FIELDS } from '../shared/payMethods.ts'
 import type { PayMethod } from '../shared/types.ts'
 
 const CHECKOUT_URL = 'https://api.stripe.com/v1/checkout/sessions'
@@ -213,6 +213,7 @@ export async function createStripeTestCheckout(
     'payment_intent_data[metadata][payToken]': input.token,
     'payment_intent_data[metadata][jobId]': input.jobId,
     'payment_intent_data[metadata][job_id]': input.jobId,
+    ...ONE_TIME_CHECKOUT_FIELDS,
   }
   if (input.surchargeMayApply) {
     fields['payment_intent_data[amount_details][surcharge][enforce_validation]'] = 'enabled'
@@ -433,6 +434,7 @@ async function postPaymentIntent(
     'metadata[balanceCents]': String(input.balanceCents),
     'metadata[surchargeCents]': String(surchargeCents),
   }
+  // One-time charge. Do not set setup_future_usage, customer, or save a payment method.
   EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES.forEach((type, index) => {
     fields[`excluded_payment_method_types[${index}]`] = type
   })

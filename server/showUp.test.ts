@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, test } from 'node:test'
+import { navigateLinks, onMyWayAlreadyHandled, onMyWaySms, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
+import { createApp } from './app.ts'
+import { Store } from './store.ts'
+
+function listen(file: string) {
+  const { app } = createApp(file)
+  const server = app.listen(0, '127.0.0.1')
+  return new Promise<{ port: number; close: () => Promise<void> }>((resolve) => {
+    server.once('listening', () => {
+      const port = (server.address() as AddressInfo).port
+      resolve({
+        port,
+        close: () => new Promise((done, reject) => server.close((err) => (err ? reject(err) : done()))),
+      })
+    })
+  })
+}
+
+async function j(url: string, init?: RequestInit) {
+  const res = await fetch(url, init)
+  const body = await res.json() as Record<string, unknown>
+  return { status: res.status, body }
+}
+
+describe('showing up', () => {
+  test('on my way text falls back for a missing name and the send guard stays off', () => {
+    assert.equal(
+      onMyWaySms({ customerName: 'Jordan Ellis', techName: 'Marcus Hale' }),
+      "Hi Jordan, this is Marcus with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.",
+    )
+    assert.equal(
+      onMyWaySms({ customerName: '  ', techName: '' }),
+      "Hi there, this is your technician with Express Air Solutions. I'm on my way to you now. Questions? Call (470) 470-4078.",
+    )
+    assert.equal(onMyWaySms({ customerName: 'Jordan', techName: 'Marcus' }).includes('enterprisescrowder'), false)
+    assert.equal(smsSendAllowed({ sampleDataOn: true, highlevelSend: true, contactId: 'c1', phone: '4045550101' }), false)
+    assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: false, contactId: 'c1', phone: '4045550101' }), false)
+    assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: true, contactId: '', phone: '4045550101' }), false)
+    assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: true, contactId: 'c1', phone: '555' }), false)
+    assert.equal(smsSendAllowed({ sampleDataOn: false, highlevelSend: true, contactId: 'c1', phone: '(404) 555-0101' }), true)
+    assert.equal(onMyWayAlreadyHandled('2026-12-26T14:00:00.000Z', false), true)
+    assert.equal(onMyWayAlreadyHandled('2026-12-26T14:00:00.000Z', true), false)
+    assert.equal(onMyWayAlreadyHandled(null, false), false)
+    const iphone = navigateLinks('1200 West Paces Ferry Rd NW, Atlanta, GA 30327', 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)')
+    assert.equal(iphone.primary.startsWith('maps://?daddr='), true)
+    assert.match(iphone.google, /^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=/)
+    const android = navigateLinks('1200 West Paces Ferry Rd NW, Atlanta, GA 30327', 'Mozilla/5.0 (Linux; Android 14)')
+    assert.equal(android.primary, android.google)
+    assert.equal(showUpChip({ status: 'scheduled', signed: false, paid: false }), 'Scheduled')
+    assert.equal(showUpChip({ status: 'on_my_way', signed: false, paid: false }), 'On the way')
+    assert.equal(showUpChip({ status: 'started', signed: false, paid: false }), 'In progress')
+    assert.equal(showUpChip({ status: 'started', signed: true, paid: false }), 'Signed')
+    assert.equal(showUpChip({ status: 'completed', signed: true, paid: true }), 'Paid')
+  })
+
+  test('on my way does not text in the sample demo, a second tap does not send again, and arrival needs no checklist', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-show-'))
+    const file = path.join(dir, 'store.json')
+    const { port, close } = await listen(file)
+    const base = `http://127.0.0.1:${port}`
+    try {
+      const first = await j(`${base}/api/jobs/job_jordan/on-my-way`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      assert.equal(first.status, 200)
+      assert.equal(first.body.texted, false)
+      assert.equal(first.body.detail, 'Not texted')
+      assert.equal((first.body.job as { status: string }).status, 'on_my_way')
+      const sentAt = (first.body.job as { onMyWaySentAt: string }).onMyWaySentAt
+      assert.ok(sentAt)
+
+      const second = await j(`${base}/api/jobs/job_jordan/on-my-way`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      assert.equal(second.status, 200)
+      assert.equal(second.body.duplicate, true)
+      assert.equal((second.body.job as { onMyWaySentAt: string }).onMyWaySentAt, sentAt)
+
+      const arrived = await j(`${base}/api/jobs/job_jordan/arrived`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+      })
+      assert.equal(arrived.status, 200)
+      assert.equal((arrived.body.job as { status: string }).status, 'started')
+      assert.ok((arrived.body.job as { arrivedAt: string }).arrivedAt)
+
+      const store = new Store(file)
+      const boot = await store.bootstrap()
+      const job = boot.jobs.find((entry) => entry.id === 'job_jordan')
+      assert.ok(job?.lines.some((line) => line.checklist.some((item) => !item.done)))
+      const done = await store.setStatus('job_jordan', 'completed')
+      assert.equal(done.status, 'completed')
+      const activity = (await store.bootstrap()).activity.filter((entry) => entry.jobId === 'job_jordan')
+      assert.equal(activity.filter((entry) => entry.text === 'On my way. Not texted.').length, 1)
+      assert.ok(activity.some((entry) => entry.text.startsWith('Job started at ')))
+    } finally {
+      await close()
+    }
+  })
+
+  test('a technician can add items only after Start job, and the office can still plan items', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-start-items-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const base = `http://127.0.0.1:${port}`
+    const tech = { 'content-type': 'application/json', 'x-demo-role': 'technician' }
+    const office = { 'content-type': 'application/json', 'x-demo-role': 'office' }
+    try {
+      const boot = await j(`${base}/api/bootstrap`)
+      const jordan = (boot.body.jobs as { id: string; status: string; lines: { id: string; name: string; price: number; quantity: number; description: string; catalogId: string | null }[] }[]).find((job) => job.id === 'job_jordan')
+      assert.ok(jordan)
+      assert.equal(jordan!.status, 'scheduled')
+      const planned = jordan!.lines.map((line) => ({ ...line, quantity: line.quantity || 1, description: line.description ?? '' }))
+
+      const blocked = await j(`${base}/api/jobs/job_jordan/items`, {
+        method: 'POST',
+        headers: tech,
+        body: JSON.stringify({ lines: [...planned, { id: 'line_early', catalogId: null, name: 'Early add', description: '', quantity: 1, price: 10 }] }),
+      })
+      assert.equal(blocked.status, 403)
+      assert.match(String(blocked.body.error), /Start the job/)
+
+      const officePlan = await j(`${base}/api/jobs/job_jordan/items`, {
+        method: 'POST',
+        headers: office,
+        body: JSON.stringify({ lines: planned.map((line, index) => index === 0 ? { ...line, description: 'Office planning note' } : line) }),
+      })
+      assert.equal(officePlan.status, 200)
+      const afterOffice = await j(`${base}/api/bootstrap`)
+      const jordanPlanned = (afterOffice.body.jobs as { id: string; lines: { description: string }[] }[]).find((job) => job.id === 'job_jordan')
+      assert.equal(jordanPlanned?.lines[0]?.description, 'Office planning note')
+
+      await j(`${base}/api/jobs/job_jordan/on-my-way`, { method: 'POST', headers: tech, body: '{}' })
+      const stillBlocked = await j(`${base}/api/jobs/job_jordan/items`, {
+        method: 'POST',
+        headers: tech,
+        body: JSON.stringify({ lines: planned }),
+      })
+      assert.equal(stillBlocked.status, 403)
+
+      const started = await j(`${base}/api/jobs/job_jordan/arrived`, { method: 'POST', headers: tech, body: '{}' })
+      assert.equal(started.status, 200)
+      assert.equal((started.body.job as { status: string }).status, 'started')
+      assert.ok((started.body.job as { arrivedAt: string }).arrivedAt)
+
+      const added = await j(`${base}/api/jobs/job_jordan/items`, {
+        method: 'POST',
+        headers: tech,
+        body: JSON.stringify({ lines: [...planned, { id: 'line_upsell', catalogId: null, name: 'Vent seal', description: 'Upsell', quantity: 1, price: 25 }] }),
+      })
+      assert.equal(added.status, 200)
+      assert.equal(added.body.mode, 'estimate')
+
+      const owenBoot = await j(`${base}/api/bootstrap`)
+      const owen = (owenBoot.body.jobs as { id: string; status: string; lines: { id: string; name: string; price: number; quantity: number; description: string; catalogId: string | null }[] }[]).find((job) => job.id === 'job_owen')
+      assert.equal(owen?.status, 'completed')
+      const afterClose = await j(`${base}/api/jobs/job_owen/items`, {
+        method: 'POST',
+        headers: tech,
+        body: JSON.stringify({
+          lines: [
+            ...owen!.lines.map((line) => ({ ...line, quantity: line.quantity || 1, description: line.description ?? '' })),
+            { id: 'line_after_close', catalogId: null, name: 'After close upsell', description: '', quantity: 1, price: 15 },
+          ],
+        }),
+      })
+      assert.equal(afterClose.status, 200)
+    } finally {
+      await close()
+    }
+  })
+})

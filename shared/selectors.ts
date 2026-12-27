@@ -194,6 +194,3 @@ export function previousWeek(todayISO: string): { start: string; end: string } {
   return weekRange(addDays(current.start, -1))
 }
 
-export function openShift(data: StoreData, techId: string) {
-  return data.timeEntries.find((entry) => entry.techId === techId && entry.outAt === null) ?? null
-}

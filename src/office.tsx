@@ -3,11 +3,12 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
 import { addDays, formatDay, formatTime, money, weekdayShort, weekRange } from '../shared/format.ts'
 import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
-import { dashboard, jobMoney, jobPrice, openShift, settlementReport, techStatement } from '../shared/selectors.ts'
+import { dashboard, jobMoney, jobPrice, settlementReport, techStatement } from '../shared/selectors.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
+import { DecimalInput } from './numberField.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { PayChip, StatusChip, usePage } from './ui.tsx'
 
@@ -294,16 +295,17 @@ export function JobForm() {
         <select value={status} onChange={(event) => setStatus(event.target.value as JobStatus)}>
           <option value="scheduled">Scheduled</option>
           <option value="on_my_way">On my way</option>
-          <option value="started">Started</option>
+          <option value="started">In progress</option>
           <option value="completed">Completed</option>
         </select>
       </label>
-      <div className="card stack">
+      <div className="card stack" data-testid="office-planned-items">
         <h2>Services</h2>
+        <p className="small muted">Planned items stay visible here for the office before the technician starts the job.</p>
         {lines.map((line, index) => (
           <div className="between" key={`${line.name}-${index}`}>
             <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
-            <input style={{ maxWidth: 120 }} inputMode="decimal" value={line.price} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, price: Number(event.target.value) } : item))} />
+            <DecimalInput value={line.price} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price } : item))} />
             <label className="row">
               <input type="checkbox" checked={line.partsMaterials} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, partsMaterials: event.target.checked } : item))} />
               <span>Parts / materials</span>
@@ -358,14 +360,13 @@ export function TeamPage() {
       <h1>Team</h1>
       <p className="muted">Pay methods are set on Admin, separately for each technician. Mister Brush’s half comes off first.</p>
       {data.techs.map((tech) => {
-        const shift = openShift(data, tech.id)
         const statement = techStatement(data, tech.id)
         const todayCount = data.jobs.filter((job) => job.date === data.today && job.techId === tech.id).length
         return (
           <article key={tech.id} className="card stack">
             <div className="between">
               <h2>{tech.name}</h2>
-              <span className="chip">{shift ? 'Clocked in' : 'Off'}</span>
+              <span className="chip">{Math.round(tech.commissionRate * 100)}%</span>
             </div>
             <p className="muted">{todayCount} jobs today · balance {money(statement?.balance ?? 0)}</p>
             <label className="field">Commission percent
@@ -604,7 +605,7 @@ export function SettingsPage() {
         <label className="field">Zelle note<textarea value={settings.zelleMemo} onChange={(event) => setSettings({ ...settings, zelleMemo: event.target.value })} /></label>
         <p className="small muted">Credit card surcharge follows processing cost, rounded to the cent, and never more than 3% of the job. It stays off until SURCHARGE_ENABLED is on. Debit, prepaid, cash, Zelle, and financing have no surcharge. Tips are not surcharged. The price book does not include this fee, and there is no cash discount on top of it.</p>
         <label className="field">Pay over time from
-          <input inputMode="decimal" value={settings.payOverTimeMinimum} onChange={(event) => setSettings({ ...settings, payOverTimeMinimum: Number(event.target.value) })} />
+          <DecimalInput value={settings.payOverTimeMinimum} onCommit={(payOverTimeMinimum) => setSettings({ ...settings, payOverTimeMinimum })} />
         </label>
         <p className="small muted">Estimates and pay links at or over this amount show “Pay over time available.” The default is $500.</p>
         <label className="field">Tap to Pay provider
@@ -624,7 +625,7 @@ export function SettingsPage() {
         </label>
         <p className="small muted">The tech can edit this before sending. &lt;First&gt; becomes the customer’s first name. Nothing is sent until the tech presses Send.</p>
         <label className="field">Mister Brush split (0.5 is 50%)
-          <input inputMode="decimal" value={settings.misterBrushSplit} onChange={(event) => setSettings({ ...settings, misterBrushSplit: Number(event.target.value) })} />
+          <DecimalInput value={settings.misterBrushSplit} onCommit={(misterBrushSplit) => setSettings({ ...settings, misterBrushSplit })} />
         </label>
         <label className="field">Review link (test)
           <input value={settings.reviewUrl} onChange={(event) => setSettings({ ...settings, reviewUrl: event.target.value })} />

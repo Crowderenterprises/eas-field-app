@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { NavLink, useNavigate } from 'react-router-dom'
+import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
 import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
@@ -59,11 +59,10 @@ export function PayChip({ state }: { state: JobPayState }) {
   return <span className={`chip pay-${state}`}>{PAY_LABEL[state]}</span>
 }
 
-export function Icon({ name }: { name: 'jobs' | 'route' | 'clock' | 'more' | 'home' | 'board' | 'money' | 'team' }) {
+export function Icon({ name }: { name: 'jobs' | 'route' | 'more' | 'home' | 'board' | 'money' | 'team' }) {
   const paths: Record<typeof name, ReactNode> = {
     jobs: <><rect x="6" y="4" width="12" height="16" rx="2" /><path d="M9 4.5h6v2H9zM8 10h8M8 14h6" /></>,
     route: <><path d="M12 21s6-5.2 6-10a6 6 0 1 0-12 0c0 4.8 6 10 6 10z" /><circle cx="12" cy="11" r="2" /></>,
-    clock: <><circle cx="12" cy="12" r="8" /><path d="M12 8v5l3 2" /></>,
     more: <path d="M5 7h14M5 12h14M5 17h14" />,
     home: <path d="M4 11.5 12 5l8 6.5V20H4zM10 20v-6h4v6" />,
     board: <><rect x="3" y="4" width="5" height="16" rx="1" /><rect x="10" y="4" width="5" height="10" rx="1" /><rect x="17" y="4" width="4" height="13" rx="1" /></>,
@@ -77,7 +76,7 @@ export function Icon({ name }: { name: 'jobs' | 'route' | 'clock' | 'more' | 'ho
   )
 }
 
-function Tab({ to, label, icon }: { to: string; label: string; icon: 'jobs' | 'route' | 'clock' | 'more' | 'home' | 'board' | 'money' | 'team' }) {
+function Tab({ to, label, icon }: { to: string; label: string; icon: 'jobs' | 'route' | 'more' | 'home' | 'board' | 'money' | 'team' }) {
   return (
     <NavLink to={to} className={({ isActive }) => (isActive ? 'active' : '')}>
       <Icon name={icon} />
@@ -93,10 +92,9 @@ function Ribbon() {
 
 export function TechChrome({ children }: { children: ReactNode }) {
   const page = useContext(PageCtx)
-  const { data } = useData()
   return (
     <div className="stage">
-      <div className="phone">
+      <div className={page?.back ? 'phone has-thumb' : 'phone'}>
         <header className="topbar">
           {page?.back ? <BackButton /> : <Logo small />}
           <h1>{page?.title ?? 'Express Air'}</h1>
@@ -104,11 +102,16 @@ export function TechChrome({ children }: { children: ReactNode }) {
           <WhoButton />
         </header>
         <Ribbon />
-        <div className="scroll">{children}</div>
+        <div className="page-body">{children}</div>
+        {page?.back && (
+          <nav className="thumbbar" aria-label="Page actions">
+            <BackButton large />
+            <Link className="btn secondary" to="/today" data-testid="thumb-today">Today</Link>
+          </nav>
+        )}
         <nav className="tabbar" aria-label="Technician">
-          <Tab to={data.sampleData === false ? '/week' : '/today'} label="Jobs" icon="jobs" />
+          <Tab to="/today" label="Jobs" icon="jobs" />
           <Tab to="/route" label="Route" icon="route" />
-          <Tab to="/clock" label="Clock" icon="clock" />
           <Tab to="/more" label="More" icon="more" />
         </nav>
       </div>
@@ -156,13 +159,27 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
   )
 }
 
-function BackButton() {
+function BackButton({ large = false }: { large?: boolean }) {
   const navigate = useNavigate()
   return (
-    <button className="who" type="button" onClick={() => navigate(-1)} aria-label="Back">
+    <button
+      className={large ? 'btn' : 'who'}
+      type="button"
+      onClick={() => navigate(-1)}
+      aria-label="Back"
+      data-testid={large ? 'thumb-back' : 'top-back'}
+    >
       Back
     </button>
   )
+}
+
+function useSheetLock(open: boolean) {
+  useEffect(() => {
+    if (!open) return
+    document.body.classList.add('sheet-open')
+    return () => document.body.classList.remove('sheet-open')
+  }, [open])
 }
 
 export function WhoButton() {
@@ -171,6 +188,7 @@ export function WhoButton() {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   const label = session?.role === 'technician' ? (session.name.split(' ')[0] ?? 'Switch') : 'Office'
+  useSheetLock(open)
 
   function pick(next: Session, to: string) {
     setSession(next)
@@ -186,7 +204,10 @@ export function WhoButton() {
       {open && (
         <div className="sheet-back" onClick={() => setOpen(false)}>
           <div className="sheet stack" role="dialog" aria-label="Switch role" onClick={(event) => event.stopPropagation()}>
-            <h2>Who’s looking?</h2>
+            <div className="sheet-head between">
+              <h2>Who’s looking?</h2>
+              <button className="btn ghost" type="button" data-testid="role-switch-close" onClick={() => setOpen(false)}>Close</button>
+            </div>
             <p className="muted">This is a sample switch, not a password.</p>
             <button
               className="choice"
@@ -221,10 +242,11 @@ export function WhoButton() {
 }
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  useSheetLock(true)
   return (
     <div className="sheet-back" onClick={onClose}>
       <div className="sheet stack" role="dialog" aria-label={title} onClick={(event) => event.stopPropagation()}>
-        <div className="between">
+        <div className="sheet-head between">
           <h2>{title}</h2>
           <button className="btn ghost" type="button" onClick={onClose}>Close</button>
         </div>

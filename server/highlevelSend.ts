@@ -1,11 +1,14 @@
-import { INVOICE_NOTE_DRAFT, disclosureVisible, invoicePaidLines } from '../shared/billing.ts'
+import { disclosureVisible } from '../shared/billing.ts'
 import { BRAND } from '../shared/brand.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import type { Customer, DocumentSend, Estimate, Job, StoreData } from '../shared/types.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
-import { buildPdf, documentName, jpegFromDataUrl, splitClientName } from './pilotPdf.ts'
+import { renderDocumentPdf, pngFromDataUrl } from './estimatePdf.ts'
+import { createRemoteEstimate, estimateSignMessage, estimatesConfigured } from './estimatesApi.ts'
+import { documentName, jpegFromDataUrl, splitClientName } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
+import { formatAddress } from '../shared/format.ts'
 
 const API = 'https://services.leadconnectorhq.com'
 export const DEFAULT_DOCUMENT_MESSAGE = 'Hi <First>, here is your invoice from Express Air Solutions with photos of the work. Questions? Call (470) 470-4078.'
@@ -24,46 +27,66 @@ export function photoPages(data: StoreData, jobId: string) {
   })
 }
 
-export function buildJobDocument(data: StoreData, job: Job, kind: 'invoice' | 'estimate', estimate?: Estimate) {
+function addDays(iso: string, days: number) {
+  const [year, month, day] = iso.split('-').map(Number)
+  const next = new Date(Date.UTC(year, month - 1, day + days))
+  return next.toISOString().slice(0, 10)
+}
+
+export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice' | 'estimate' | 'change_order', estimate?: Estimate, changeOrderId?: string) {
   const customer = data.customers.find((entry) => entry.id === (estimate?.customerId ?? job.customerId))
   if (!customer) throw new Error('Customer not found.')
   const pages = photoPages(data, job.id)
   const money = jobMoney(data, job)
-  const number = kind === 'estimate'
-    ? (estimate?.id.replace(/^est_/, '').slice(-8) || '1')
-    : `INV-${job.id.replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase()}`
+  const order = changeOrderId ? (data.changeOrders ?? []).find((entry) => entry.id === changeOrderId) : undefined
+  const number = kind === 'invoice'
+    ? `INV-${job.id.replace(/[^A-Za-z0-9]/g, '').slice(-8).toUpperCase()}`
+    : (job.estimateRemoteNumber || estimate?.id.replace(/^est_/, '').slice(-8) || '1')
   const paid = money.state === 'paid'
   const paidRow = data.payments.find((payment) => payment.jobId === job.id && payment.status === 'succeeded')
   const surcharge = paidRow ? Math.max(0, paidRow.surcharge - (paidRow.surchargeRefunded ?? 0)) : 0
-  const lines = kind === 'estimate'
-    ? [
-      `Estimate ${number}`,
-      customer.name,
-      ...(estimate?.lines ?? job.lines).map((line) => `${line.name} $${line.price.toFixed(2)}`),
-      estimate?.status === 'signed' ? `Signed by ${estimate.signatureName}` : 'Not signed',
-    ]
-    : [
-      paid ? `Invoice ${number} PAID` : `Invoice ${number}`,
-      customer.name,
-      'Original items',
-      ...(job.originalLines?.length ? job.originalLines : job.lines).map((line) => `${line.name} $${line.price.toFixed(2)}`),
-      ...(data.changeOrders ?? []).filter((order) => order.jobId === job.id).flatMap((order) => [
-        `Change order CO${order.number} ${order.status}`,
-        ...order.added.map((row) => `Added ${row.name} $${row.price.toFixed(2)}`),
-        ...order.removed.map((row) => `Removed ${row.name} $${row.price.toFixed(2)}`),
-        `New total $${order.newTotal.toFixed(2)}`,
-      ]),
-      ...data.payments.filter((payment) => payment.jobId === job.id && payment.status === 'succeeded').map((payment) => `Payment received $${payment.amount.toFixed(2)}`),
-      ...(!paid && disclosureVisible() ? [INVOICE_NOTE_DRAFT] : []),
-      ...(paid && surcharge > 0 && disclosureVisible()
-        ? invoicePaidLines(paidRow?.amount ?? money.price, surcharge, (paidRow?.amount ?? money.price) + surcharge + money.tipAmount)
-        : [`Total $${(money.price + surcharge + money.tipAmount).toFixed(2)}`]),
-      paid ? 'PAID' : 'UNPAID',
-    ]
-  const fileName = kind === 'estimate'
-    ? documentName('Estimate', customer.name, number, estimate?.status === 'signed' ? '_SIGNED' : '')
-    : documentName('Invoice', customer.name, number, paid ? '_PAID' : '')
-  return { customer, fileName, pdf: buildPdf(lines, pages), labels: pages.map((page) => page.label), number, paid }
+  const sourceLines = kind === 'change_order' && order
+    ? order.lines
+    : kind === 'estimate'
+      ? (estimate?.lines ?? job.lines).map((line) => {
+        const jobLine = job.lines.find((entry) => entry.name === line.name)
+        return { name: line.name, description: jobLine?.description ?? '', quantity: jobLine?.quantity || 1, price: line.price }
+      })
+      : (job.originalLines?.length ? job.originalLines : job.lines).map((line) => ({ name: line.name, description: line.description ?? '', quantity: line.quantity || 1, price: line.price }))
+  const extra = kind === 'invoice'
+    ? (data.changeOrders ?? []).filter((entry) => entry.jobId === job.id && entry.status === 'signed').flatMap((entry) => entry.added.map((row) => ({ name: `Added: ${row.name}`, description: row.detail, quantity: 1, price: row.price })))
+    : []
+  const lines = [...sourceLines, ...extra]
+  const subtotal = lines.reduce((sum, line) => sum + line.price, 0)
+  const payments = kind === 'invoice'
+    ? data.payments.filter((payment) => payment.jobId === job.id && payment.status === 'succeeded').map((payment) => ({ label: 'Payment received', amount: payment.amount }))
+    : []
+  const paidAmount = payments.reduce((sum, payment) => sum + payment.amount, 0)
+  const total = kind === 'invoice' ? Math.max(0, subtotal + surcharge + money.tipAmount - paidAmount) : (order?.newTotal ?? subtotal)
+  const pdf = await renderDocumentPdf({
+    kind,
+    number: kind === 'change_order' && order ? `${number}-CO${order.number}` : number,
+    customerName: customer.name,
+    customerPhone: customer.phone,
+    serviceAddress: formatAddress(customer),
+    issuedDate: job.date,
+    validUntil: addDays(job.date, 30),
+    lines,
+    subtotal,
+    surcharge: kind === 'invoice' && disclosureVisible() ? surcharge : 0,
+    total: kind === 'invoice' && paid ? subtotal + surcharge + money.tipAmount : total,
+    paid: kind === 'invoice' && paid,
+    payments,
+    signatureName: order?.signatureName || estimate?.signatureName || job.paySignName,
+    signaturePng: pngFromDataUrl(order?.signatureDataUrl || estimate?.signatureDataUrl || job.paySignDataUrl),
+    signedAt: order?.signedAt || estimate?.signedAt || job.paySignedAt,
+    photos: pages.map((page) => ({ bytes: page.jpeg, contentType: 'image/jpeg', caption: page.label })),
+    photosHeading: 'Before and after photos',
+  })
+  const fileName = kind === 'invoice'
+    ? documentName('Invoice', customer.name, number, paid ? '_PAID' : '')
+    : documentName('Estimate', customer.name, number, kind === 'change_order' && order ? `_CO${order.number}` : estimate?.status === 'signed' || (job.paySignedAt && job.paySignName) ? '_SIGNED' : '')
+  return { customer, fileName, pdf, labels: pages.map((page) => page.label), number, paid }
 }
 
 function contactRemote(data: StoreData, customer: Customer) {
@@ -98,7 +121,8 @@ export async function sendDocument(input: {
   if (sampleDataOn(input.env) || !highlevelSendOn(input.env)) {
     return { sends: [], blocked: 'Sending stays off until HIGHLEVEL_SEND=1. Nothing was sent.' }
   }
-  const built = buildJobDocument(input.data, input.job, input.kind, input.estimate)
+  if (input.kind === 'estimate') return sendEstimateLink(input)
+  const built = await buildJobDocument(input.data, input.job, input.kind, input.estimate)
   const token = input.env.HIGHLEVEL_TOKEN?.trim() ?? ''
   const contactId = contactRemote(input.data, built.customer)
   if (!contactId) return { sends: [], blocked: 'This job is not linked to a HighLevel contact.' }
@@ -116,7 +140,7 @@ export async function sendDocument(input: {
   const phone = String(contact.phone ?? '').trim()
   const email = String(contact.email ?? '').trim()
   const sendText = usablePhone(phone)
-  const sendEmail = usableEmail(email)
+  const sendEmail = input.kind === 'invoice' ? !sendText && usableEmail(email) : usableEmail(email)
   if (!sendText && !sendEmail) {
     return { sends: [], blocked: 'This contact has no usable phone or email, so the document was not sent.' }
   }
@@ -162,6 +186,89 @@ export async function sendDocument(input: {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
     body: JSON.stringify({ body: `EAS job ${input.job.id}: sent ${input.kind} ${built.fileName} by ${channels.join(' and ')}.` }),
+  })
+  return { sends }
+}
+
+async function sendEstimateLink(input: {
+  data: StoreData
+  job: Job
+  kind: 'invoice' | 'estimate'
+  estimate?: Estimate
+  message: string
+  confirmSend: string
+  resend: boolean
+  env: NodeJS.ProcessEnv
+  fetchImpl: typeof fetch
+  actor: string
+}): Promise<{ sends: DocumentSend[]; blocked?: string }> {
+  if (sampleDataOn(input.env) || !highlevelSendOn(input.env)) {
+    return { sends: [], blocked: 'Sending stays off until HIGHLEVEL_SEND=1. Nothing was sent.' }
+  }
+  if (!estimatesConfigured(input.env)) {
+    return { sends: [], blocked: 'The estimate signing link is not configured. Set EAS_ESTIMATES_API_KEY. Nothing was sent.' }
+  }
+  const customer = input.data.customers.find((entry) => entry.id === input.job.customerId)
+  if (!customer) return { sends: [], blocked: 'Customer not found.' }
+  let url = input.job.estimateSignUrl
+  if (!input.job.estimateSignToken) {
+    try {
+      const created = await createRemoteEstimate({ data: input.data, job: input.job, customer, env: input.env, fetchImpl: input.fetchImpl })
+      input.job.estimateSignToken = created.token
+      input.job.estimateSignUrl = created.url
+      input.job.estimateRemoteId = created.id
+      input.job.estimateRemoteNumber = created.number
+      url = created.url
+    } catch (error) {
+      return { sends: [], blocked: error instanceof Error ? error.message : 'The estimate signing link could not be created.' }
+    }
+  }
+  const token = input.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  const contactId = contactRemote(input.data, customer)
+  if (!contactId) return { sends: [], blocked: 'This job is not linked to a HighLevel contact.' }
+  const contactRes = await input.fetchImpl(`${API}/contacts/${encodeURIComponent(contactId)}`, {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
+  })
+  const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
+  const contact = contactBody.contact ?? contactBody
+  const tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
+  if (needsSendConfirm(input.data, input.job, tags, contact.dnd === true) && input.confirmSend !== 'SEND') {
+    return { sends: [], blocked: 'This contact is do-not-text. Type SEND to send while on site.' }
+  }
+  const prior = (input.data.documentSends ?? []).some((row) => row.jobId === input.job.id && row.kind === 'estimate' && row.status !== 'failed')
+  if (prior && !input.resend) return { sends: [], blocked: 'This document was already sent. Confirm the resend before sending it again.' }
+  const phone = String(contact.phone ?? '').trim()
+  const email = String(contact.email ?? '').trim()
+  const sendText = usablePhone(phone)
+  const sendEmail = usableEmail(email)
+  if (!sendText && !sendEmail) return { sends: [], blocked: 'This contact has no usable phone or email, so the document was not sent.' }
+  const text = estimateSignMessage(customer.name, url)
+  const sends: DocumentSend[] = []
+  if (sendText) {
+    const sent = await postMessage(input.fetchImpl, token, {
+      type: 'SMS',
+      contactId,
+      message: text,
+      fromNumber: BUSINESS_FROM_NUMBER,
+      toNumber: phone,
+    })
+    sends.push(record(input, sent, 'sms'))
+  }
+  if (sendEmail) {
+    const sent = await postMessage(input.fetchImpl, token, {
+      type: 'Email',
+      contactId,
+      emailFrom: BRAND.email,
+      emailTo: email,
+      subject: 'Your Express Air Solutions estimate',
+      html: `<p>${text}</p>`,
+    })
+    sends.push(record(input, sent, 'email'))
+  }
+  await input.fetchImpl(`${API}/contacts/${encodeURIComponent(contactId)}/notes`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+    body: JSON.stringify({ body: `EAS job ${input.job.id}: sent estimate signing link ${url}.` }),
   })
   return { sends }
 }

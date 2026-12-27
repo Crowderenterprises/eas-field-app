@@ -2,9 +2,12 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { UPSELL_IDS } from '../shared/changeOrders.ts'
 import { money } from '../shared/format.ts'
+import { commitPrice, commitQuantity } from '../shared/numberField.ts'
 import type { CatalogItem, ChangeOrder } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
+import { useSession } from './session.tsx'
+import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { Logo, usePage } from './ui.tsx'
 
@@ -15,6 +18,8 @@ type DraftLine = {
   description: string
   quantity: number
   price: number
+  qtyText?: string
+  priceText?: string
 }
 
 function newId() {
@@ -22,9 +27,10 @@ function newId() {
 }
 
 export function JobItemsPage() {
-  usePage('Add or edit items', true)
+  usePage('Estimate', true)
   const { id = '' } = useParams()
   const { data } = useData()
+  const { session } = useSession()
   const save = useSave()
   const navigate = useNavigate()
   const job = data.jobs.find((item) => item.id === id)
@@ -51,9 +57,28 @@ export function JobItemsPage() {
   }, [job, pending])
 
   if (!job) return <div className="pad">Job not found.</div>
+  if (session?.role === 'technician' && job.status !== 'started' && job.status !== 'completed') {
+    return (
+      <div className="pad stack" data-testid="estimate-locked">
+        <h2>Estimate</h2>
+        <p>Start the job before adding items.</p>
+        <Link className="btn" to={`/jobs/${job.id}`}>Back to the job</Link>
+      </div>
+    )
+  }
 
   const upsells = UPSELL_IDS.map((catalogId) => data.catalog.find((item) => item.id === catalogId && item.active)).filter((item): item is CatalogItem => Boolean(item))
   const total = lines.reduce((sum, line) => sum + line.price, 0)
+
+  function committed(next: DraftLine[]) {
+    return next.map((line) => ({
+      ...line,
+      quantity: commitQuantity(line.qtyText ?? String(line.quantity)),
+      price: commitPrice(line.priceText ?? String(line.price), line.price),
+      qtyText: undefined,
+      priceText: undefined,
+    }))
+  }
 
   function addCatalog(item: CatalogItem) {
     setLines((current) => [...current, {
@@ -67,15 +92,17 @@ export function JobItemsPage() {
   }
 
   async function persist(next: DraftLine[]) {
-    const result = await save.run(() => save.post<{ mode: string; changeOrder: ChangeOrder | null }>(`/api/jobs/${job!.id}/items`, { lines: next }))
+    const saved = committed(next)
+    setLines(saved)
+    const result = await save.run(() => save.post<{ mode: string; changeOrder: ChangeOrder | null }>(`/api/jobs/${job!.id}/items`, { lines: saved }))
     if (result?.changeOrder) navigate(`/jobs/${job!.id}/change-order`)
     else if (result) navigate(`/jobs/${job!.id}`)
   }
 
   return (
     <div className="pad stack" data-testid="job-items">
-      <h2>Add or edit items</h2>
-      <p className="small muted">{signed ? 'This estimate is signed. Saving creates a change order for the customer to sign.' : 'Before signing, these edits change the estimate.'}</p>
+      <h2>Estimate</h2>
+      <p className="small muted">{signed ? 'This estimate is signed. Saving creates a change order for the customer to sign. You can still add or edit items for an upsell.' : 'Add or edit the services on this estimate.'}</p>
       <section className="stack" data-testid="upsell-row">
         <strong>Add-ons you might offer</strong>
         <div className="upsell-row">
@@ -106,10 +133,22 @@ export function JobItemsPage() {
           </label>
           <div className="row">
             <label className="field">Qty
-              <input inputMode="decimal" value={String(line.quantity)} onChange={(event) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: Number(event.target.value) || 1 } : row))} />
+              <QuantityField
+                value={line.quantity}
+                draft={line.qtyText}
+                testId={`qty-${line.id}`}
+                onDraft={(text) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, qtyText: text } : row))}
+                onCommit={(next) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, quantity: next, qtyText: undefined } : row))}
+              />
             </label>
             <label className="field">Price
-              <input inputMode="decimal" value={String(line.price)} onChange={(event) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, price: Number(event.target.value) || 0 } : row))} />
+              <PriceField
+                value={line.price}
+                draft={line.priceText}
+                testId={`price-${line.id}`}
+                onDraft={(text) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, priceText: text } : row))}
+                onCommit={(next) => setLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, price: next, priceText: undefined } : row))}
+              />
             </label>
           </div>
           <button className="btn ghost" type="button" onClick={() => setLines((current) => current.filter((row) => row.id !== line.id))}>Remove</button>
@@ -123,8 +162,8 @@ export function JobItemsPage() {
           catalogId: null,
           name: customName,
           description: customDescription,
-          quantity: Number(customQty) || 1,
-          price: Number(customPrice),
+          quantity: commitQuantity(customQty),
+          price: commitPrice(customPrice, 0),
         }])
         setCustomName('')
         setCustomPrice('')
@@ -135,8 +174,14 @@ export function JobItemsPage() {
         <input placeholder="Description" value={customName} onChange={(event) => setCustomName(event.target.value)} />
         <input placeholder="Details" value={customDescription} onChange={(event) => setCustomDescription(event.target.value)} />
         <div className="row">
-          <input placeholder="Qty" inputMode="decimal" value={customQty} onChange={(event) => setCustomQty(event.target.value)} />
-          <input placeholder="Price" inputMode="decimal" value={customPrice} onChange={(event) => setCustomPrice(event.target.value)} />
+          <QuantityField
+            value={commitQuantity(customQty || '1')}
+            draft={customQty}
+            testId="custom-qty"
+            onDraft={setCustomQty}
+            onCommit={(next) => setCustomQty(String(next))}
+          />
+          <input placeholder="Price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitPrice(current, 0)))} />
         </div>
         <button className="btn secondary" type="submit">Add custom line</button>
       </form>
@@ -145,6 +190,7 @@ export function JobItemsPage() {
       <button className="btn" type="button" data-testid="save-job-items" disabled={save.pending || lines.length === 0} onClick={() => void persist(lines)}>
         {signed ? 'Save change order' : 'Save estimate items'}
       </button>
+      {!signed && <Link className="btn" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="send-estimate">Send estimate</Link>}
       <Link className="btn secondary" to={`/jobs/${job.id}`}>Back to the job</Link>
     </div>
   )
@@ -227,7 +273,7 @@ export function ChangeOrderSignPage() {
         ))}
       </section>
       {save.error && <p className="error">{save.error}</p>}
-      <Link className="btn secondary" to={`/jobs/${job.id}/items`}>Add or edit items</Link>
+      <Link className="btn secondary" to={`/jobs/${job.id}/items`}>Estimate</Link>
     </div>
   )
 }

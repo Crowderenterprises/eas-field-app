@@ -1,0 +1,102 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { formatAddress, formatWindow } from '../shared/format.ts'
+import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { navigateLinks, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
+import type { Job } from '../shared/types.ts'
+import { useData, useSave } from './data.tsx'
+
+export function jobIsSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: Job) {
+  if (job.paySignedAt && job.paySignName) return true
+  if (job.estimateRemoteStatus === 'approved') return true
+  return data.estimates.some((estimate) => estimate.status === 'signed' && (estimate.jobId === job.id || estimate.customerId === job.customerId))
+}
+
+export function ShowUpCard({ job }: { job: Job }) {
+  const { data } = useData()
+  const save = useSave()
+  const [note, setNote] = useState('')
+  const customer = data.customers.find((item) => item.id === job.customerId)
+  const address = customer ? formatAddress(customer) : ''
+  const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent)
+  const summary = jobMoney(data, job)
+  const signed = jobIsSigned(data, job)
+  const chip = showUpChip({ status: job.status, signed, paid: summary.state === 'paid' })
+  const photos = data.photos.filter((photo) => photo.jobId === job.id)
+  const hasBefore = photos.some((photo) => photo.kind === 'before')
+  const hasAfter = photos.some((photo) => photo.kind === 'after')
+  const notes = visitNotes(job.customerNotes, customer?.notes, job.officeNotes)
+  const dnd = isDnd(job)
+  const call = customer?.phone ? phoneLink(customer.phone, 'tel') : ''
+  const text = customer?.phone && !dnd ? phoneLink(customer.phone, 'sms') : ''
+  const sent = Boolean(job.onMyWaySentAt)
+  const started = job.status === 'started' || job.status === 'completed'
+
+  async function onMyWay(resend = false) {
+    const result = await save.run(() => save.post<{ texted: boolean; detail: string }>(`/api/jobs/${job.id}/on-my-way`, { resend }))
+    if (result) setNote(result.texted ? '' : 'Not texted')
+  }
+
+  return (
+    <article className="card stack show-card" data-testid={`show-${job.id}`}>
+      <div className="between">
+        <strong className="show-time">{formatWindow(job.start, job.end)}</strong>
+        <span className={`chip show-${chip.replaceAll(' ', '-').toLowerCase()}`} data-testid={`show-chip-${job.id}`}>{chip}</span>
+      </div>
+      <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
+      <p>{address}</p>
+      {started && <p className="muted">{job.lines.map((line) => line.name).join(', ')}</p>}
+      {notes && <p className="show-notes" data-testid={`show-notes-${job.id}`}>{notes}</p>}
+      {dnd && <p className="small">Mister Brush - do not text</p>}
+
+      {job.status === 'scheduled' && (
+        <button className="btn tap-launch" type="button" data-testid={`on-my-way-${job.id}`} disabled={save.pending} onClick={() => void onMyWay()}>
+          On my way
+        </button>
+      )}
+      {job.status === 'on_my_way' && (
+        <button className="btn tap-launch" type="button" data-testid={`start-job-${job.id}`} disabled={save.pending} onClick={() => void save.run(() => save.post(`/api/jobs/${job.id}/arrived`, {}))}>
+          Start job
+        </button>
+      )}
+      {started && !hasBefore && (
+        <Link className="btn tap-launch" to={`/jobs/${job.id}/photos?kind=before`} data-testid={`before-photos-${job.id}`}>Take before photos</Link>
+      )}
+      {started && (
+        <Link className="btn tap-launch" to={`/jobs/${job.id}/items`} data-testid={`estimate-${job.id}`}>Estimate</Link>
+      )}
+      {started && hasBefore && signed && !hasAfter && summary.state !== 'paid' && (
+        <Link className="btn tap-launch" to={`/jobs/${job.id}/photos?kind=after`} data-testid={`after-photos-${job.id}`}>Take after photos</Link>
+      )}
+      {started && hasBefore && signed && hasAfter && summary.state !== 'paid' && (
+        <Link className="btn tap-launch" to={`/jobs/${job.id}/pay`} data-testid={`pay-${job.id}`}>Collect payment</Link>
+      )}
+      {started && (
+        <Link className="btn secondary" to={`/jobs/${job.id}/items`} data-testid={`add-item-${job.id}`}>Add item</Link>
+      )}
+
+      {(job.status === 'scheduled' || job.status === 'on_my_way') && (
+        <>
+          <a className="btn tap-launch secondary" href={maps.primary} data-testid={`directions-${job.id}`}>Directions</a>
+          {maps.apple && <a className="show-alt" href={maps.google} target="_blank" rel="noreferrer">Google Maps</a>}
+        </>
+      )}
+
+      {sent && job.onMyWayTexted && job.onMyWaySentAt && (
+        <p className="show-sent" data-testid={`text-sent-${job.id}`}>
+          {textSentLabel(job.onMyWaySentAt)}
+          {' '}
+          <button className="btn ghost inline" type="button" data-testid={`send-again-${job.id}`} disabled={save.pending} onClick={() => void onMyWay(true)}>Send again</button>
+        </p>
+      )}
+      {sent && !job.onMyWayTexted && <p className="show-sent" data-testid={`not-texted-${job.id}`}>Not texted</p>}
+      {note && note !== 'Not texted' && <p className="small">{note}</p>}
+
+      <div className="show-contact">
+        {call ? <a href={call} data-testid={`call-${job.id}`}>Call</a> : <span>Call</span>}
+        {text ? <a href={text} data-testid={`text-${job.id}`}>Text</a> : <span>Text</span>}
+      </div>
+      {save.error && <p className="error">{save.error}</p>}
+    </article>
+  )
+}

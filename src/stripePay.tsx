@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { round2 } from '../shared/format.ts'
-import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS } from '../shared/payMethods.ts'
 import { post } from './api.ts'
 import { CreditSurchargeConfirm } from './surchargeNotice.tsx'
 
@@ -106,7 +106,7 @@ export function StripePay({
       })
       const express = elements.create('expressCheckout', {
         buttonHeight: 52,
-        paymentMethods: { applePay: 'always', googlePay: 'always', link: 'never', paypal: 'never', amazonPay: 'never', klarna: 'never' },
+        paymentMethods: { ...EXPRESS_CHECKOUT_WALLETS },
       })
       if (expressRef.current) express.mount(expressRef.current)
       express.on?.('confirm', (event) => {
@@ -143,9 +143,7 @@ export function StripePay({
           }
         })()
       })
-      const payment = elements.create('payment', {
-        paymentMethodOrder: [...STRIPE_PAYMENT_METHOD_ORDER],
-      })
+      const payment = elements.create('payment', { ...PAYMENT_ELEMENT_OPTIONS })
       payment.mount(mountRef.current)
       stripeRef.current = stripe
       elementsRef.current = elements

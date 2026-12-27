@@ -211,7 +211,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     links: data.links.filter((link) => jobIds.has(link.jobId)),
     messages: data.messages.filter((message) => jobIds.has(message.jobId)),
     estimates,
-    timeEntries: data.timeEntries.filter((entry) => entry.techId === viewer.techId),
+    timeEntries: [],
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
     payouts: data.payouts.filter((payout) => payout.techId === viewer.techId),
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),

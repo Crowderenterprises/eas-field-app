@@ -70,8 +70,9 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { margin: 0; min-height: 100%; }
+html, body, #root { margin: 0; min-height: 100dvh; }
 body { background: var(--page); }
+body.sheet-open { overflow: hidden; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; border: 0; background: transparent; }
 input:not([type="checkbox"]), select, textarea { width: 100%; }
@@ -88,6 +89,20 @@ a { color: var(--teal); }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .pad { padding: 16px; }
 .row { display: flex; gap: 8px; align-items: center; }
+.stepper { display: flex; align-items: center; gap: 8px; }
+.stepper input { text-align: center; min-width: 64px; min-height: 44px; }
+.step {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 12px;
+  border: 2px solid var(--navy);
+  background: var(--card);
+  color: var(--navy);
+  font-size: 1.5rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.step:disabled { opacity: 0.35; }
 .between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .grow { flex: 1; }
 .error { color: var(--bad); font-weight: 600; }
@@ -160,6 +175,7 @@ a { color: var(--teal); }
 .upsell-row { display: grid; gap: 8px; }
 .upsell-row .btn { min-height: 56px; text-align: left; }
 .btn.secondary { background: var(--card); color: var(--navy); border: 1.5px solid var(--line); }
+.btn.pay-small { min-height: 44px; font-size: 0.95rem; }
 .btn.ghost { background: transparent; color: var(--navy); width: auto; min-height: 44px; }
 .btn.danger { background: var(--card); color: var(--bad); border: 1.5px solid var(--danger-line); }
 .btn.inline { width: auto; }
@@ -197,37 +213,72 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600;
 
 .stage { min-height: 100dvh; }
 .phone {
-  height: 100dvh;
-  min-height: 0;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   background: var(--page);
 }
-.scroll { flex: 1; overflow: auto; min-height: 0; }
+.page-body {
+  flex: 1 0 auto;
+  padding-bottom: calc(70px + env(safe-area-inset-bottom));
+}
+.phone.has-thumb .page-body {
+  padding-bottom: calc(168px + env(safe-area-inset-bottom));
+}
 .topbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
+  padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
   background: var(--card);
   border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 12;
 }
 .topbar h1 { font-size: 1.15rem; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who {
   border: 1px solid var(--line);
   background: var(--band);
   border-radius: 999px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 12px;
   font-weight: 700;
   color: var(--navy);
 }
+.thumbbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(58px + env(safe-area-inset-bottom));
+  z-index: 11;
+  display: flex;
+  gap: 8px;
+  padding: 4px 12px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+[data-testid="job-screen"] { gap: 6px; }
+[data-testid="job-screen"] .card { padding: 10px; }
+[data-testid="job-screen"] .show-notes { padding: 6px 10px; }
+[data-testid="job-screen"] .btn.tap-launch { min-height: 56px; }
+.thumbbar .btn { min-height: 52px; }
 .tabbar, .office-bottom {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
   background: var(--card);
   border-top: 1px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom);
+}
+.tabbar {
+  grid-template-columns: repeat(3, 1fr);
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 12;
+}
+.office-bottom {
+  grid-template-columns: repeat(4, 1fr);
 }
 .tabbar a, .office-bottom a {
   min-height: 58px;
@@ -257,6 +308,19 @@ label.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600;
   color: inherit;
 }
 .job-card:active { background: var(--band); }
+.show-card { border: 2px solid var(--navy); }
+.show-time { font-size: 1.25rem; font-weight: 800; color: var(--navy); }
+.show-name { font-size: 1.35rem; font-weight: 800; color: var(--ink); text-decoration: none; }
+.show-notes { font-weight: 700; background: var(--warn-bg); color: var(--ink); border-radius: 12px; padding: 10px 12px; }
+.show-alt { font-weight: 750; color: var(--navy); }
+.show-contact { display: flex; gap: 16px; }
+.show-contact a, .show-contact span { font-weight: 750; color: var(--navy); min-height: 44px; display: inline-flex; align-items: center; }
+.show-sent { font-weight: 750; }
+.btn.tap-launch.secondary { background: var(--card); color: var(--navy); border: 2px solid var(--navy); }
+.show-scheduled { background: var(--scheduled-bg); color: var(--ink); }
+.show-on-the-way { background: var(--way-bg); color: var(--ink); }
+.show-in-progress, .show-signed { background: var(--mint); color: var(--ink); }
+.show-paid { background: var(--good-bg); color: var(--ink); }
 .job-time { font-weight: 750; color: var(--navy); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip {
@@ -340,13 +404,29 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  padding-top: env(safe-area-inset-top);
 }
-.sheet { width: min(520px, 100%); border-radius: 20px 20px 0 0; padding: 16px 16px calc(18px + env(safe-area-inset-bottom)); max-height: 88dvh; overflow: auto; }
+.sheet {
+  width: min(520px, 100%);
+  border-radius: 20px 20px 0 0;
+  padding: 16px 16px calc(18px + env(safe-area-inset-bottom));
+  max-height: min(88dvh, calc(100dvh - env(safe-area-inset-top) - 12px));
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.sheet-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--card);
+  padding-bottom: 4px;
+}
 .choice { width: 100%; text-align: left; padding: 12px; min-height: 72px; display: flex; gap: 12px; align-items: center; }
 .dot { width: 14px; height: 14px; border-radius: 99px; flex: none; }
 [data-theme="dark"] .dot { box-shadow: 0 0 0 1.5px #d7e7f3; }
 
-.welcome { min-height: 100dvh; background: var(--welcome); padding: 28px 18px 40px; }
+.welcome { min-height: 100dvh; background: var(--welcome); padding: calc(28px + env(safe-area-inset-top)) 18px calc(40px + env(safe-area-inset-bottom)); }
 .welcome-inner { max-width: 440px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 .welcome img { height: auto; width: min(100%, 360px); margin: 0 auto; }
 
@@ -375,7 +455,18 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .sidebar a.active, .sidebar a:hover { background: rgba(255, 255, 255, 0.12); }
 .side-contact { margin-top: auto; color: rgba(255, 255, 255, 0.78); font-size: 0.82rem; padding: 12px; }
 .office-main { padding: 18px 22px 40px; min-width: 0; }
-.office-top { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-bottom: 8px; }
+.office-top {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  background: var(--page);
+  padding-top: env(safe-area-inset-top);
+}
 .office-bottom { display: none; }
 .board { display: grid; grid-template-columns: repeat(4, minmax(210px, 1fr)); gap: 12px; align-items: start; }
 .column { padding: 10px; min-height: 180px; background: var(--column); }
@@ -445,6 +536,13 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
   height: auto;
   background: var(--paper);
 }
+.zelle-details { margin: 0; display: grid; gap: 8px; width: 100%; text-align: left; }
+.zelle-details div { display: flex; justify-content: space-between; gap: 12px; }
+.zelle-pay { color: #10202c; }
+.zelle-details dt { color: #243746; font-weight: 650; }
+.zelle-details dd { color: #10202c; }
+.zelle-details dd { margin: 0; font-weight: 800; text-align: right; }
+[data-testid="tech-zelle-view"] .zelle-qr { max-width: min(100%, 420px); }
 .zelle-mark {
   width: 132px;
   height: auto;
@@ -463,17 +561,20 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .invoice-photos { display: grid; grid-template-columns: 1fr; gap: 8px; }
 .invoice-photos img { width: 100%; height: auto; border-radius: 8px; }
 @media print {
-  .topbar, .tabbar, .btn { display: none !important; }
+  .topbar, .tabbar, .thumbbar, .btn { display: none !important; }
 }
 .map { width: 100%; height: auto; background: var(--band); border-radius: 16px; border: 1px solid var(--line); }
-.pay-page { background: #fff; color: #10202c; min-height: 100dvh; }
-.pay-top { background: #10202c; color: #fff; padding: 18px 16px 22px; }
+.pay-page { background: #fff; color: #10202c; min-height: 100dvh; padding-bottom: env(safe-area-inset-bottom); }
+.pay-top { background: #10202c; color: #fff; padding: calc(18px + env(safe-area-inset-top)) 16px 22px; }
 .pay-top .contact-line, .pay-top .small { color: #fff; }
 .pay-amount { font-size: 2.6rem; font-weight: 800; margin: 8px 0 0; color: #fff; }
 .pay-express-label { font-weight: 800; font-size: 1.05rem; }
 .zelle-fold summary { min-height: 52px; display: flex; align-items: center; font-weight: 800; cursor: pointer; }
-.zelle-steps { font-weight: 750; color: #10202c; }
-.zelle-full { position: fixed; inset: 0; z-index: 40; overflow: auto; min-height: 100dvh; background: #fff; color: #10202c; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.zelle-steps { font-weight: 750; color: #10202c; margin: 0; padding-left: 1.4rem; display: block; width: 100%; text-align: left; }
+.zelle-steps li { margin: 0 0 8px; }
+.zelle-steps li span, .zelle-steps li strong { display: inline; }
+.zelle-scan { font-weight: 750; color: #10202c; }
+.zelle-full { position: fixed; inset: 0; z-index: 40; overflow: auto; -webkit-overflow-scrolling: touch; min-height: 100dvh; background: #fff; color: #10202c; padding: calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 12px; }
 .pay-page .btn, .pay-page .zelle-fold summary { min-height: 56px; }
 .pay-page, .zelle-full { color: #10202c; }
 .pay-page .muted, .zelle-pay .small, .zelle-pay .tiny { color: #243746; }
@@ -488,15 +589,20 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .wallet.google { background: var(--paper); color: #1b2a38; border: 1px solid var(--line); }
 
 @media (min-width: 860px) {
-  .stage { background: var(--stage); }
+  .stage { background: var(--stage); padding: 24px 0; }
   .phone {
     width: 430px;
-    height: calc(100dvh - 48px);
-    margin: 24px auto;
+    min-height: calc(100dvh - 48px);
+    margin: 0 auto;
     border-radius: 28px;
-    overflow: hidden;
     box-shadow: var(--shadow);
     border: 1px solid var(--line);
+  }
+  .tabbar, .thumbbar {
+    left: 50%;
+    right: auto;
+    width: 430px;
+    transform: translateX(-50%);
   }
   .sheet-back { align-items: center; }
   .sheet { border-radius: 20px; margin: 16px; }
@@ -505,7 +611,7 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
   .office { display: block; }
   .sidebar { display: none; }
   .office-bottom { display: grid; position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; }
-  .office-main { padding: 12px 14px 96px; }
+  .office-main { padding: 12px 14px calc(96px + env(safe-area-inset-bottom)); }
   .stats { grid-template-columns: 1fr 1fr; }
   .desk-only { display: none !important; }
   .phone-only { display: block; }

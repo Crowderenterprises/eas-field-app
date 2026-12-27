@@ -3,6 +3,7 @@ import { payModeLabel } from '../shared/payRules.ts'
 import type { CatalogItem, PayMode, PayRuleChange, Tech, ZipMove } from '../shared/types.ts'
 import { api, patch, post } from './api.ts'
 import { useSession } from './session.tsx'
+import { DecimalInput } from './numberField.tsx'
 import { usePage } from './ui.tsx'
 
 type AdminPayload = {
@@ -92,11 +93,11 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
       <p className="small muted">{payModeLabel(payMode)}</p>
       {payMode !== 'flat' ? (
         <label className="field">Commission %
-          <input inputMode="decimal" value={percent} onChange={(event) => setPercent(Number(event.target.value))} />
+          <DecimalInput value={percent} onCommit={setPercent} />
         </label>
       ) : catalog.map((item) => (
         <label className="field" key={item.id}>{item.name} flat $
-          <input inputMode="decimal" value={flats[item.id] ?? 0} onChange={(event) => setFlats({ ...flats, [item.id]: Number(event.target.value) })} />
+          <DecimalInput value={flats[item.id] ?? 0} onCommit={(next) => setFlats({ ...flats, [item.id]: next })} />
         </label>
       ))}
       <p className="muted">Tips go 100% to this technician. Tips are not part of the commission base, and the card fee is left out.</p>

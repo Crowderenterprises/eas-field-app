@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { buildPdf } from './pilotPdf.ts'
+import { pdfPlainText } from './estimatePdf.ts'
+import { buildJobDocument } from './highlevelSend.ts'
 import { Store } from './store.ts'
 import { pilotJobWindow } from './highlevelImport.ts'
 
@@ -18,17 +19,22 @@ function restore(previous: Record<string, string | undefined>) {
 }
 
 describe('document send and pilot store', { concurrency: false }, () => {
-  test('invoice PDF puts labeled photo pages after the invoice', () => {
-    const pdf = buildPdf(['Invoice INV-1', 'Ivy Chen', 'UNPAID'], [
-      { label: 'Flue BEFORE', jpeg },
-      { label: 'Flue AFTER', jpeg },
-    ])
-    const text = pdf.toString('latin1')
-    assert.match(text, /Invoice INV-1/)
-    assert.match(text, /Flue BEFORE/)
-    assert.match(text, /Flue AFTER/)
-    assert.ok(text.indexOf('Invoice INV-1') < text.indexOf('Flue BEFORE'))
-    assert.ok(text.indexOf('Flue BEFORE') < text.indexOf('Flue AFTER'))
+  test('invoice PDF puts labeled photo pages after the invoice', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-pdf-'))
+    const store = new Store(path.join(dir, 'store.json'))
+    const data = await store.bootstrap()
+    const job = data.jobs.find((entry) => entry.id === 'job_ivy')
+    assert.ok(job)
+    const built = await buildJobDocument(data, job!, 'invoice')
+    const text = pdfPlainText(built.pdf)
+    assert.match(built.fileName, /^Invoice_Ivy_Chen_/)
+    assert.match(text, /INVOICE/)
+    assert.match(text, /support@expressairsolutions\.com/)
+    assert.match(text, /470/)
+    assert.equal(text.includes('enterprisescrowder'), false)
+    assert.ok(built.labels.includes('Flue BEFORE'))
+    assert.ok(built.labels.includes('Flue AFTER'))
+    assert.ok(built.pdf.length > jpeg.length)
   })
 
   test('SAMPLE_DATA=off keeps the store in memory and does not write the file', async () => {
@@ -122,14 +128,16 @@ describe('document send and pilot store', { concurrency: false }, () => {
       process.env.HIGHLEVEL_SEND = '1'
       await assert.rejects(() => store.sendCustomerDocument(job.id, { kind: 'invoice' }), /Type SEND/)
       const sent = await store.sendCustomerDocument(job.id, { kind: 'invoice', confirmSend: 'SEND', message: 'Hi <First>, here is your invoice from Express Air Solutions with photos of the work. Questions? Call (470) 470-4078.' })
-      assert.equal(sent.sends.length, 2)
+      assert.equal(sent.sends.length, 1)
+      assert.equal(sent.sends[0]?.channel, 'sms')
       assert.equal(sent.sends[0]?.messageId, 'msg_1')
       assert.equal(sent.sends[0]?.status, 'pending')
       assert.ok(calls.some((call) => call.startsWith('POST') && call.includes('/conversations/messages')))
       assert.ok(calls.some((call) => call.includes('fromNumber') || call.includes('/conversations/messages')))
       await assert.rejects(() => store.sendCustomerDocument(job.id, { kind: 'invoice', confirmSend: 'SEND' }), /already sent/)
       const again = await store.sendCustomerDocument(job.id, { kind: 'invoice', confirmSend: 'SEND', resend: true })
-      assert.equal(again.sends.length, 2)
+      assert.equal(again.sends.length, 1)
+      assert.equal(again.sends[0]?.channel, 'sms')
       const after = await store.bootstrap()
       const recorded = (after.documentSends as { messageId: string; status: string }[])
       assert.ok(recorded.some((row) => row.messageId === 'msg_1' && row.status === 'pending'))

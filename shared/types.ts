@@ -111,6 +111,14 @@ export type Job = {
   recordedByUserId: string | null
   updatedAt: string
   payTerms: PayTerms | null
+  onMyWaySentAt: string | null
+  onMyWayTexted: boolean
+  arrivedAt: string | null
+  estimateSignToken: string
+  estimateSignUrl: string
+  estimateRemoteId: string
+  estimateRemoteNumber: string
+  estimateRemoteStatus: string
 }
 
 export type ChangeOrderLine = {
@@ -234,9 +242,11 @@ export type TimeEntry = {
 export type ReviewRequest = {
   id: string
   jobId: string
-  channel: 'sms' | 'email'
+  channel: 'sms' | 'email' | 'both'
   preview: string
   createdAt: string
+  sent?: boolean
+  channels?: Array<'sms' | 'email'>
 }
 
 export type Payout = {

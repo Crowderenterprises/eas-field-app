@@ -1,6 +1,6 @@
 import { Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { useDataState } from './data.tsx'
-import { ClockPage, CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
+import { CustomerPage, EstimatePage, MoneyPage, MorePage, PriceList, RoutePage, Welcome } from './extras.tsx'
 import { LinkFlow, PayHub, PayPage, TapFlow, TapReturnPage, TapStripeFlow, ZelleFlow, ZelleQrPage } from './flows.tsx'
 import { ChatPage, JobDetail, JobsHome, NotesPage, PhotosPage, ReviewPage, SendDocumentPage, SignJobPage } from './job.tsx'
 import { AuditPage, CalendarDryRunPage, CrmDryRunPage, ExportPage, GoLivePage, UsersPage } from './goLive.tsx'
@@ -106,7 +106,6 @@ export function App() {
             <Route path="/estimates/:id" element={<EstimatePage />} />
             <Route path="/customers/:id" element={<CustomerPage />} />
             <Route path="/route" element={<RoutePage />} />
-            <Route path="/clock" element={<ClockPage />} />
             <Route path="/money" element={<MoneyPage />} />
             <Route path="/more" element={<MorePage />} />
             <Route path="/prices" element={<div className="pad"><PriceList editing={false} /></div>} />

@@ -45,7 +45,7 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     liveCharges: false,
     state: 'ready',
     now: 'A worker can copy or open a link. The customer signs first. The page says pay over time with Affirm or Klarna. The credit-card fee is shown before confirm. Zelle has no surcharge. Nothing is texted or emailed.',
-    needs: 'With Stripe test keys, the Payment Element offers card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, and Link in that order. ACH, crypto, and Cash App Pay are not offered. The fee is added only for a credit card, after the card type is known. Zelle stays on the page. Mister Brush jobs are never marked sent.',
+    needs: 'With Stripe test keys, the Payment Element offers card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay in that order. Each payment is one-time. The card is not saved, and Stripe Link is off. ACH, crypto, and Cash App Pay are not offered. The fee is added only for a credit card, after the card type is known. Zelle stays on the page. Mister Brush jobs are never marked sent.',
   },
   {
     id: 'zelle',
