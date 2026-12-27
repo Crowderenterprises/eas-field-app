@@ -72,14 +72,26 @@ function techRecord(data: StoreData, techId: string) {
   return data.techs.find((entry) => entry.id === techId) ?? null
 }
 
-export function techStatement(data: StoreData, techId: string) {
+export type PayWeek = { start: string; end: string; payoutDate?: string }
+
+function paymentDay(payment: Payment) {
+  return nyDateISO(new Date(payment.createdAt))
+}
+
+function inPayWeek(payment: Payment, week?: PayWeek) {
+  if (!week) return true
+  const day = paymentDay(payment)
+  return day >= week.start && day <= week.end
+}
+
+export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
   const tech = techRecord(data, techId)
   if (!tech) return null
   const lines: StatementLine[] = []
   const flatPaid = new Set<string>()
   const expressJobs = new Map<string, Payment[]>()
   for (const payment of data.payments) {
-    if (payment.status !== 'succeeded') continue
+    if (payment.status !== 'succeeded' || !inPayWeek(payment, week)) continue
     const job = data.jobs.find((j) => j.id === payment.jobId)
     if (!job || job.techId !== techId) continue
     if (job.source !== 'mister_brush') {
@@ -184,14 +196,14 @@ export function techStatement(data: StoreData, techId: string) {
     return sum + tipShareFor(tech, job, line.tip)
   }, 0))
   const paidOut = round2(data.payouts.filter((p) => p.techId === techId).reduce((sum, p) => sum + p.amount, 0))
-  const ledger = cashLedger(data, techId, earned)
+  const ledger = cashLedger(data, techId, earned, week)
   return { tech, lines, earned, tips, tipPay, paidOut, balance: round2(earned - paidOut), ...ledger }
 }
 
-export function cashLedger(data: StoreData, techId: string, earned: number) {
+export function cashLedger(data: StoreData, techId: string, earned: number, week?: PayWeek) {
   const tech = techRecord(data, techId)
   const jobIds = new Set(data.jobs.filter((job) => job.techId === techId).map((job) => job.id))
-  const payments = data.payments.filter((payment) => payment.status === 'succeeded' && jobIds.has(payment.jobId))
+  const payments = data.payments.filter((payment) => payment.status === 'succeeded' && jobIds.has(payment.jobId) && inPayWeek(payment, week))
   const cashPayments = payments.filter((payment) => payment.method === 'cash')
   const cashCollected = round2(cashPayments.reduce((sum, payment) => sum + netService(payment), 0))
   const cashTips = round2(cashPayments.reduce((sum, payment) => sum + payment.tip, 0))
@@ -199,7 +211,14 @@ export function cashLedger(data: StoreData, techId: string, earned: number) {
     const job = data.jobs.find((entry) => entry.id === payment.jobId)
     return sum + (tech ? tipShareFor(tech, job, payment.tip) : payment.tip)
   }, 0))
-  const handedIn = round2((data.cashHandoffs ?? []).filter((row) => row.techId === techId).reduce((sum, row) => sum + row.amount, 0))
+  const handedIn = round2((data.cashHandoffs ?? []).filter((row) => {
+    if (row.techId !== techId) return false
+    if (!week) return true
+    if (row.weekStart) return row.weekStart === week.start
+    const day = nyDateISO(new Date(row.createdAt))
+    const until = week.payoutDate ?? week.end
+    return day >= week.start && day <= until
+  }).reduce((sum, row) => sum + row.amount, 0))
   const cashHeld = round2(Math.max(0, cashCollected - handedIn))
   const net = round2(earned + cardTips - cashHeld)
   return { cashCollected, cashTips, cardTips, handedIn, cashHeld, net }

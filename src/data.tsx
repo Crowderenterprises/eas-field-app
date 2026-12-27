@@ -18,6 +18,16 @@ export type TechPaySummary = {
   handedIn: number
   cashCollected: number
   net: number
+  weekStart?: string
+  weekEnd?: string
+  payoutDate?: string
+  payoutWeekday?: string
+  weekEarned?: number
+  weekCardTips?: number
+  weekCashTips?: number
+  weekCashHeld?: number
+  weekHandedIn?: number
+  weekNet?: number
   lines: Array<StatementLine & { techId: string }>
 }
 

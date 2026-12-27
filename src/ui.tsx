@@ -4,6 +4,7 @@ import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
 import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
+import { payoutWeekdayLabel } from '../shared/payout.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
 import { useData } from './data.tsx'
 import { useSession, type Session } from './session.tsx'
@@ -123,6 +124,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
 
 export function OfficeChrome({ children }: { children: ReactNode }) {
   const { session } = useSession()
+  const { data } = useData()
   const dispatcher = session?.role === 'dispatcher'
   return (
     <div className="office">
@@ -142,7 +144,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
         <NavLink to="/office/jobs/new" className={({ isActive }) => (isActive ? 'active' : '')}>New job</NavLink>
         <NavLink to="/office/team" className={({ isActive }) => (isActive ? 'active' : '')}>Team</NavLink>
         <NavLink to="/office/money" className={({ isActive }) => (isActive ? 'active' : '')}>Money</NavLink>
-        <NavLink to="/office/settlement" className={({ isActive }) => (isActive ? 'active' : '')}>Sunday settlement</NavLink>
+        <NavLink to="/office/settlement" className={({ isActive }) => (isActive ? 'active' : '')}>{payoutWeekdayLabel(data?.settings.payoutWeekday)} payout</NavLink>
         <NavLink to="/office/catalog" className={({ isActive }) => (isActive ? 'active' : '')}>Service catalog</NavLink>
         <NavLink to="/office/admin" className={({ isActive }) => (isActive ? 'active' : '')}>Admin</NavLink>
         <NavLink to="/office/settings" className={({ isActive }) => (isActive ? 'active' : '')}>Settings</NavLink>

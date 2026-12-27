@@ -201,6 +201,9 @@ export type CashHandoff = {
   createdAt: string
   recordedByName: string
   recordedByUserId: string | null
+  weekStart?: string
+  weekEnd?: string
+  payoutDate?: string
 }
 
 export type SurchargeRefund = {
@@ -307,6 +310,7 @@ export type Settings = {
   zelleMemo: string
   reviewUrl: string
   misterBrushSplit: number
+  payoutWeekday: 'sunday' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday'
   cardSurchargePercent: number
   payOverTimeMinimum: number
   tapToPayProvider: 'payment_for_stripe' | 'stripe_dashboard' | 'stripe_terminal'

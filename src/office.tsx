@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
-import { addDays, formatDay, formatTime, money, weekdayShort, weekRange } from '../shared/format.ts'
+import { addDays, formatDay, formatTime, money, weekdayShort } from '../shared/format.ts'
 import { isMaterialsCategory, techIdForZip } from '../shared/payRules.ts'
 import { dashboard, jobMoney, jobPrice, settlementReport, techStatement } from '../shared/selectors.ts'
+import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import type { Job, JobSource, JobStatus } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
@@ -616,7 +617,7 @@ export function OfficeMoney() {
           <div className="between"><strong>{tech.name}</strong><span className="money">{money(techStatement(data, tech.id)?.net ?? 0)}</span></div>
         </Link>
       ))}
-      <Link className="btn secondary" to="/office/settlement">Sunday settlement</Link>
+      <Link className="btn secondary" to="/office/settlement">{payoutWeekdayLabel(data.settings.payoutWeekday)} payout</Link>
     </div>
   )
 }
@@ -704,18 +705,23 @@ export function TechBalance() {
 }
 
 export function SettlementPage() {
-  usePage('Settlement')
   const { data } = useData()
   const { session } = useSession()
   const save = useSave()
-  const initial = weekRange(data.today)
+  const weekday = data.settings.payoutWeekday ?? 'monday'
+  const initial = settlementWeek(data.today, weekday)
   const [start, setStart] = useState(initial.start)
   const [handoff, setHandoff] = useState<Record<string, number>>({})
-  const report = settlementReport(data, start, addDays(start, 6))
+  const weekEnd = addDays(start, 6)
+  const payoutDate = payoutDateForWeek(weekEnd, weekday)
+  const report = settlementReport(data, start, weekEnd)
+  const payoutLabel = payoutWeekdayLabel(weekday)
+  usePage(`${payoutLabel} payout`)
   return (
     <div className="stack" style={{ marginTop: 16 }}>
-      <h1>Sunday settlement</h1>
-      <p className="muted">Sunday settlement uses each technician’s net. Mister Brush is owed {Math.round(data.settings.misterBrushSplit * 100)}% of what was actually collected. Uncollected jobs are listed and not owed yet.</p>
+      <h1>{payoutLabel} payout</h1>
+      <p className="muted" data-testid="payout-date">Pay week Monday {formatDay(start, false)} – Sunday {formatDay(weekEnd, false)}. Paid out {payoutLabel}, {formatDay(payoutDate, false)}.</p>
+      <p className="muted">This payout is each technician’s net for that week: commission + card, tap, and Zelle tips − cash held. Mister Brush is settled separately on Sunday.</p>
       <details className="card" data-testid="how-calculated">
         <summary>How this is calculated</summary>
         <p className="small">Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds stay out of that base, and a refunded service amount reduces it. Each technician’s rate is set by the office. The current default is 30%. Commission is rounded to the cent once per job.</p>
@@ -723,7 +729,7 @@ export function SettlementPage() {
         <p className="small">Mister Brush jobs keep the existing office split, separate from tech commission. That commission math is unchanged.</p>
       </details>
       {data.techs.filter((tech) => tech.active).map((tech) => {
-        const statement = techStatement(data, tech.id)
+        const statement = techStatement(data, tech.id, { start, end: weekEnd, payoutDate })
         if (!statement) return null
         const amount = handoff[tech.id] ?? statement.cashHeld
         return (
@@ -749,10 +755,10 @@ export function SettlementPage() {
                 className="stack"
                 onSubmit={(event) => {
                   event.preventDefault()
-                  void save.run(() => save.post('/api/cash-handoffs', { techId: tech.id, amount }))
+                  void save.run(() => save.post('/api/cash-handoffs', { techId: tech.id, amount, weekStart: start }))
                 }}
               >
-                <label className="field">Cash handed in
+                <label className="field">Cash handed in before the {payoutLabel} payout
                   <DecimalInput value={amount} onCommit={(next) => setHandoff((current) => ({ ...current, [tech.id]: next }))} testId={`handoff-${tech.id}`} />
                 </label>
                 <button className="btn" type="submit" data-testid={`record-handoff-${tech.id}`} disabled={save.pending}>Record cash handed in</button>
@@ -766,6 +772,8 @@ export function SettlementPage() {
         <strong>{weekdayShort(start)} {formatDay(start, false)} – {formatDay(report.end, false)}</strong>
         <button className="btn secondary inline" type="button" onClick={() => setStart(addDays(start, 7))}>Next week</button>
       </div>
+      <h2>Mister Brush Sunday settlement</h2>
+      <p className="muted">Mister Brush is owed {Math.round(data.settings.misterBrushSplit * 100)}% of what was actually collected. This partner split stays on Sunday and is not shown to technicians. Uncollected jobs are listed and not owed yet.</p>
       <section className="stats">
         <article className="stat"><span>Collected</span><b className="money">{money(report.collected)}</b></article>
         <article className="stat"><span>Owed to Mister Brush</span><b className="money">{money(report.owed)}</b></article>
@@ -860,6 +868,18 @@ export function SettingsPage() {
         <label className="field">Mister Brush split (0.5 is 50%)
           <DecimalInput value={settings.misterBrushSplit} onCommit={(misterBrushSplit) => setSettings({ ...settings, misterBrushSplit })} />
         </label>
+        <label className="field">Tech payout day
+          <select value={settings.payoutWeekday ?? 'monday'} onChange={(event) => setSettings({ ...settings, payoutWeekday: event.target.value as typeof settings.payoutWeekday })}>
+            <option value="monday">Monday</option>
+            <option value="tuesday">Tuesday</option>
+            <option value="wednesday">Wednesday</option>
+            <option value="thursday">Thursday</option>
+            <option value="friday">Friday</option>
+            <option value="saturday">Saturday</option>
+            <option value="sunday">Sunday</option>
+          </select>
+        </label>
+        <p className="small muted">The pay week runs Monday through Sunday. That week’s tech payout is the following payout day. The default is Monday. Mister Brush stays settled on Sunday.</p>
         <label className="field">Review link (test)
           <input value={settings.reviewUrl} onChange={(event) => setSettings({ ...settings, reviewUrl: event.target.value })} />
         </label>
@@ -902,7 +922,7 @@ export function SettingsPage() {
       <nav className="stack phone-only">
         <Link to="/office/customers">Customers</Link>
         <Link to="/office/team">Team</Link>
-        <Link to="/office/settlement">Sunday settlement</Link>
+        <Link to="/office/settlement">{payoutWeekdayLabel(data.settings.payoutWeekday)} payout</Link>
         <Link to="/office/catalog">Service catalog</Link>
         <Link to="/office/admin">Admin</Link>
         <Link to="/office/jobs/new">New job</Link>

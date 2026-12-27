@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path'
 import { effectiveSurchargePercent, payOverTimeAvailable, proportionalSurchargeRefund, surchargeAppliesToMethod, surchargeForFunding, surchargePlanFromEnv, type CardFunding, type SurchargeChannel } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
-import { formatAddress, nyDateISO, round2 } from '../shared/format.ts'
+import { addDays, formatAddress, nyDateISO, round2 } from '../shared/format.ts'
+import { normalizePayoutWeekday, payoutDateForWeek, settlementWeek } from '../shared/payout.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
 import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
@@ -604,6 +605,10 @@ function ensureCollections(data: StoreData): boolean {
     data.settings.payOverTimeMinimum = 500
     changed = true
   }
+  if (!data.settings.payoutWeekday) {
+    data.settings.payoutWeekday = 'monday'
+    changed = true
+  }
   if (data.settings.tapToPayProvider !== 'payment_for_stripe' && data.settings.tapToPayProvider !== 'stripe_dashboard' && data.settings.tapToPayProvider !== 'stripe_terminal') {
     data.settings.tapToPayProvider = 'stripe_terminal'
     changed = true
@@ -1039,6 +1044,8 @@ export class Store {
         ? techIds.flatMap((techId) => {
           const statement = techStatement(source, techId)
           if (!statement) return []
+          const week = settlementWeek(nyDateISO(), source.settings.payoutWeekday)
+          const weekStatement = techStatement(source, techId, week)
           return [{
             techId,
             earned: statement.earned,
@@ -1052,6 +1059,16 @@ export class Store {
             handedIn: statement.handedIn,
             cashCollected: statement.cashCollected,
             net: statement.net,
+            weekStart: week.start,
+            weekEnd: week.end,
+            payoutDate: week.payoutDate,
+            payoutWeekday: week.payoutWeekday,
+            weekEarned: weekStatement?.earned ?? 0,
+            weekCardTips: weekStatement?.cardTips ?? 0,
+            weekCashTips: weekStatement?.cashTips ?? 0,
+            weekCashHeld: weekStatement?.cashHeld ?? 0,
+            weekHandedIn: weekStatement?.handedIn ?? 0,
+            weekNet: weekStatement?.net ?? 0,
             lines: statement.lines.map((line) => ({
               ...line,
               techId,
@@ -1303,6 +1320,7 @@ export class Store {
       normalizeZelleSettings(data.settings)
       if (reviewUrl !== undefined) data.settings.reviewUrl = reviewUrl
       if (split !== undefined) data.settings.misterBrushSplit = split
+      if (input.payoutWeekday != null) data.settings.payoutWeekday = normalizePayoutWeekday(input.payoutWeekday)
       if (input.cardSurchargePercent != null) {
         throw new HttpError(400, 'The credit card surcharge is set from processing cost. Use SURCHARGE_ENABLED on the server.')
       }
@@ -1880,21 +1898,33 @@ export class Store {
     })
   }
 
-  async recordCashHandoff(input: { techId?: string; amount?: number; note?: string }) {
+  async recordCashHandoff(input: { techId?: string; amount?: number; note?: string; weekStart?: string }) {
     ownerOnly()
     const amount = amountOf(input.amount, 'Cash handed in')
     return this.update((data) => {
       const tech = must(data.techs.find((entry) => entry.id === input.techId), 'Technician not found.')
-      const statement = techStatement(data, tech.id)
+      const today = nyDateISO()
+      const weekday = normalizePayoutWeekday(data.settings.payoutWeekday)
+      const current = settlementWeek(today, weekday)
+      const weekStart = /^\d{4}-\d{2}-\d{2}$/.test(String(input.weekStart ?? '')) ? String(input.weekStart) : current.start
+      const week = {
+        start: weekStart,
+        end: addDays(weekStart, 6),
+        payoutDate: payoutDateForWeek(addDays(weekStart, 6), weekday),
+      }
+      const statement = techStatement(data, tech.id, week)
       const held = statement?.cashHeld ?? 0
-      if (amount - held > 0.001) throw new HttpError(400, 'That is more cash than this technician is holding.')
+      if (amount - held > 0.001) throw new HttpError(400, 'That is more cash than this technician is holding for this pay week.')
       if (!Array.isArray(data.cashHandoffs)) data.cashHandoffs = []
       const handoff = {
         id: uid('cash'),
         techId: tech.id,
         amount,
-        note: text(input.note, 160) || 'Cash handed in.',
+        note: text(input.note, 160) || `Cash handed in for the week paid out ${week.payoutDate}.`,
         createdAt: new Date().toISOString(),
+        weekStart: week.start,
+        weekEnd: week.end,
+        payoutDate: week.payoutDate,
         ...actorStamp(),
       }
       data.cashHandoffs.push(handoff)

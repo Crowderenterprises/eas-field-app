@@ -5,6 +5,7 @@ import { directionLinks, formatAddress, formatDay, formatTime, formatWhen, money
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
+import { payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import type { CatalogItem } from '../shared/types.ts'
 import { api, post } from './api.ts'
@@ -234,19 +235,31 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
     }
     : live
   if (!statement?.tech) return <div className="pad">Technician not found.</div>
-  const net = statement.net ?? 0
+  const week = settlementWeek(data.today, data.settings.payoutWeekday)
+  const weekStatement = techView ? null : techStatement(data, techId, week)
+  const payoutDate = prepared?.payoutDate ?? week.payoutDate
+  const payoutLabel = payoutWeekdayLabel(prepared?.payoutWeekday ?? data.settings.payoutWeekday)
+  const weekStart = prepared?.weekStart ?? week.start
+  const weekEnd = prepared?.weekEnd ?? week.end
+  const net = prepared?.weekNet ?? weekStatement?.net ?? statement.net ?? 0
+  const earned = prepared?.weekEarned ?? weekStatement?.earned ?? statement.earned
+  const cardTips = prepared?.weekCardTips ?? weekStatement?.cardTips ?? statement.cardTips ?? 0
+  const cashTips = prepared?.weekCashTips ?? weekStatement?.cashTips ?? statement.cashTips ?? 0
+  const cashHeld = prepared?.weekCashHeld ?? weekStatement?.cashHeld ?? statement.cashHeld ?? 0
+  const handedIn = prepared?.weekHandedIn ?? weekStatement?.handedIn ?? statement.handedIn ?? 0
   return (
     <div className="stack" style={{ marginTop: 12 }}>
       <section className="card stack" data-testid="tech-settlement">
         <p className="tiny">{statement.tech.name}</p>
+        <p className="muted" data-testid="tech-payout-date">Pay week Monday {formatDay(weekStart, false)} – Sunday {formatDay(weekEnd, false)}. Paid out {payoutLabel}, {formatDay(payoutDate, false)}.</p>
         <p className="muted">Net · commission plus card, tap, and Zelle tips, minus cash held</p>
         <p className="money" data-testid="settlement-net" style={{ fontSize: '2.2rem', fontWeight: 750 }}>{money(net)}</p>
         <p className="small muted">{net >= 0 ? 'Positive means the business owes this technician.' : 'Negative means this technician owes the business.'}</p>
-        <div className="between"><span>Commission</span><span className="money" data-testid="settlement-commission">{money(statement.earned)}</span></div>
-        <div className="between"><span>Tips on card, tap, and Zelle</span><span className="money" data-testid="settlement-card-tips">{money(statement.cardTips ?? 0)}</span></div>
-        <div className="between"><span>Cash tips</span><span className="money" data-testid="settlement-cash-tips">{money(statement.cashTips ?? 0)}</span></div>
-        <div className="between"><span>Cash held</span><span className="money" data-testid="settlement-cash-held">{money(statement.cashHeld ?? 0)}</span></div>
-        <div className="between"><span>Cash handed in</span><span className="money">{money(statement.handedIn ?? 0)}</span></div>
+        <div className="between"><span>Commission</span><span className="money" data-testid="settlement-commission">{money(earned)}</span></div>
+        <div className="between"><span>Tips on card, tap, and Zelle</span><span className="money" data-testid="settlement-card-tips">{money(cardTips)}</span></div>
+        <div className="between"><span>Cash tips</span><span className="money" data-testid="settlement-cash-tips">{money(cashTips)}</span></div>
+        <div className="between"><span>Cash held</span><span className="money" data-testid="settlement-cash-held">{money(cashHeld)}</span></div>
+        <div className="between"><span>Cash handed in</span><span className="money">{money(handedIn)}</span></div>
         <p className="small muted">Cash tips stay with the technician. They are shown here and are not added or subtracted. Tips go 100% to this technician.</p>
         <details data-testid="how-calculated">
           <summary>How this is calculated</summary>

@@ -461,6 +461,7 @@ export function createSeed(today: string): StoreData {
       zelleMemo: ZELLE.memo,
       reviewUrl: REVIEW_URL,
       misterBrushSplit: 0.5,
+      payoutWeekday: 'monday',
       cardSurchargePercent: 0,
       payOverTimeMinimum: 500,
       tapToPayProvider: 'stripe_terminal',

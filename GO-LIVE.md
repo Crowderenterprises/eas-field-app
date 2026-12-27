@@ -142,7 +142,9 @@ The default commission rate is 30% for every technician, including a new technic
 
 Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds are excluded, and a refunded service amount reduces the base. The office sets the rate for each technician. Commission is rounded to the cent once per job. Tips go 100% to the technician.
 
-Cash collected is held by the technician. Sunday settlement net = commission + tips on card, Tap to Pay, and Zelle − cash still held. Cash tips stay with the technician, so they are shown and neither added nor subtracted. A positive net means the business owes the technician. A negative net means the technician owes the business. The owner can record cash handed in, in full or in part, and that reduces cash held.
+Cash collected is held by the technician. The pay week runs Monday through Sunday. That week’s tech payout net = commission + tips on card, Tap to Pay, and Zelle − cash still held for that week. The payout day is `payoutWeekday` in Settings, and the default is Monday. A week that ends on Sunday is paid out the following Monday. Cash tips stay with the technician, so they are shown and neither added nor subtracted. A positive net means the business owes the technician. A negative net means the technician owes the business. The owner can record cash handed in, in full or in part, against that pay week and its payout date, and that reduces cash held for the week.
+
+Mister Brush’s partner split stays settled on Sunday. That Sunday settlement is for the office only and is never shown to technicians.
 
 Mister Brush jobs keep the existing office split, separate from tech commission. The partner share is that payment’s collected amount times the Mister Brush split, rounded to the cent. Commission is then the rate times the payment amount after the materials share and that partner share. That Mister Brush commission math is unchanged.
 

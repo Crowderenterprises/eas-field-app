@@ -245,6 +245,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
     payouts: techId ? data.payouts.filter((payout) => payout.techId === techId) : [],
     cashHandoffs: techId ? (data.cashHandoffs ?? []).filter((row) => row.techId === techId) : [],
+    settlements: [],
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
     changeOrders: (data.changeOrders ?? []).filter((order) => jobIds.has(order.jobId)),
