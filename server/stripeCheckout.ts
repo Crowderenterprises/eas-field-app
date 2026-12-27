@@ -192,7 +192,7 @@ export function methodFromStripe(preview: {
 }
 
 export async function createStripeTestCheckout(
-  input: { secret: string; token: string; jobId: string; jobCode?: string; tipCents?: number; lines: { name: string; amountCents: number }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
+  input: { secret: string; token: string; jobId: string; jobCode?: string; tipCents?: number; lines: { name: string; amountCents: number; description?: string }[]; successUrl: string; cancelUrl: string; surchargeMayApply?: boolean },
   fetchImpl: FetchLike = fetch,
 ): Promise<CheckoutStart> {
   const problem = keyProblem(input.secret)
@@ -248,6 +248,7 @@ export async function createStripeTestCheckout(
     fields[`line_items[${index}][price_data][currency]`] = 'usd'
     fields[`line_items[${index}][price_data][unit_amount]`] = String(line.amountCents)
     fields[`line_items[${index}][price_data][product_data][name]`] = line.name
+    if (line.description) fields[`line_items[${index}][price_data][product_data][description]`] = line.description
   })
   const body = new URLSearchParams(fields)
   let response: Response

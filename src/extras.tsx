@@ -23,6 +23,7 @@ import { DecimalInput } from './numberField.tsx'
 import { ActionError, ContactLine, Logo, PayChip, Sheet, SignOutCard, usePage } from './ui.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
+import { GrowTextarea } from './growText.tsx'
 
 function recordId(value: unknown): string {
   if (typeof value === 'object' && value !== null && 'id' in value) {
@@ -451,7 +452,7 @@ export function CustomerPage() {
   return (
     <div className="pad stack">
       <h2>{customer.name}</h2>
-      <p className="muted">{customer.notes}</p>
+      <p className="muted keep-lines">{customer.notes}</p>
       <p>{customer.phone}</p>
       <p>{formatAddress(customer)}</p>
       <Link className="btn" to={`/estimates/new?customer=${customer.id}`}>New estimate</Link>
@@ -535,7 +536,7 @@ export function EstimatePage() {
           </select>
         )}
         <label className="field">Note
-          <textarea value={note} disabled={existing?.status === 'signed'} onChange={(event) => setNote(event.target.value)} />
+          <GrowTextarea value={note} disabled={existing?.status === 'signed'} onChange={(event) => setNote(event.target.value)} />
         </label>
         <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(total)}</p>
         {payOverTimeAvailable(total, data.settings.payOverTimeMinimum) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
@@ -591,6 +592,24 @@ export function EstimatePage() {
   )
 }
 
+function CatalogDescription({ item }: { item: CatalogItem }) {
+  const save = useSave()
+  const [description, setDescription] = useState(item.description)
+  useEffect(() => setDescription(item.description), [item.description])
+  return (
+    <label className="field">Description
+      <GrowTextarea
+        data-testid={`catalog-description-${item.id}`}
+        value={description}
+        onChange={(event) => setDescription(event.target.value)}
+        onBlur={() => {
+          if (description !== item.description) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, description }))
+        }}
+      />
+    </label>
+  )
+}
+
 function PriceImport() {
   const save = useSave()
   const [csv, setCsv] = useState('category,item,unit,recommended_price\n')
@@ -604,7 +623,7 @@ function PriceImport() {
     }}>
       <h2>Import price book CSV</h2>
       <p className="muted">Columns: category, item, unit, recommended_price. Sample items stay until you import the real list.</p>
-      <textarea value={csv} onChange={(event) => setCsv(event.target.value)} rows={5} />
+      <GrowTextarea value={csv} onChange={(event) => setCsv(event.target.value)} />
       {message && <p>{message}</p>}
       <ActionError message={save.error} />
       <button className="btn secondary" type="submit">Import CSV</button>
@@ -616,7 +635,7 @@ export function PriceList({ editing }: { editing: boolean }) {
   usePage(editing ? 'Catalog' : 'Prices', !editing)
   const { data } = useData()
   const save = useSave()
-  const [draft, setDraft] = useState({ name: '', category: 'Air', price: 149 })
+  const [draft, setDraft] = useState({ name: '', category: 'Air', description: '', price: 149 })
   const groups = useMemo(() => {
     const map = new Map<string, CatalogItem[]>()
     const ordered = [...data.catalog].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name))
@@ -650,7 +669,8 @@ export function PriceList({ editing }: { editing: boolean }) {
                   </div>
                 ) : <span className="money">{money(item.price)}</span>}
               </div>
-              <p className="muted">{item.sample ? 'Sample · ' : ''}{item.active === false ? 'Inactive · ' : ''}{item.category} · {item.unit || 'job'} · sort {item.sortOrder ?? 0} · {item.description}</p>
+              <p className="muted keep-lines">{item.sample ? 'Sample · ' : ''}{item.active === false ? 'Inactive · ' : ''}{item.category} · {item.unit || 'job'} · sort {item.sortOrder ?? 0} · {item.description}</p>
+              {editing && <CatalogDescription item={item} />}
               {editing && (
                 <div className="row">
                   <label className="field">Unit
@@ -688,6 +708,7 @@ export function PriceList({ editing }: { editing: boolean }) {
           <h2>Add a sample service</h2>
           <input placeholder="Name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
           <input placeholder="Category" value={draft.category} onChange={(event) => setDraft({ ...draft, category: event.target.value })} />
+          <GrowTextarea placeholder="Description" data-testid="catalog-new-description" value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
           <DecimalInput value={draft.price} onCommit={(price) => setDraft({ ...draft, price })} />
           <ActionError message={save.error} />
           <button className="btn" type="submit" disabled={save.pending}>Add service</button>

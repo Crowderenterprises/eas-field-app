@@ -9,6 +9,7 @@ import { useData, useSave } from './data.tsx'
 import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { jobIsSigned } from './showUp.tsx'
+import { GrowTextarea } from './growText.tsx'
 import { ActionError, Logo, usePage } from './ui.tsx'
 
 type DraftLine = {
@@ -144,7 +145,7 @@ export function JobItemsPage() {
         <section className="card stack" key={line.id}>
           <strong>{line.name}</strong>
           <label className="field">Description
-            <textarea value={line.description} rows={3} onChange={(event) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
+            <GrowTextarea data-testid={`line-description-${line.id}`} value={line.description} onChange={(event) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
           </label>
           <div className="row">
             <label className="field">Qty
@@ -187,7 +188,7 @@ export function JobItemsPage() {
       }}>
         <strong>Custom line</strong>
         <input placeholder="Description" value={customName} onChange={(event) => { setNoChangeNote(''); setCustomName(event.target.value) }} />
-        <input placeholder="Details" value={customDescription} onChange={(event) => { setNoChangeNote(''); setCustomDescription(event.target.value) }} />
+        <GrowTextarea placeholder="Details" data-testid="custom-line-description" value={customDescription} onChange={(event) => { setNoChangeNote(''); setCustomDescription(event.target.value) }} />
         <div className="row">
           <QuantityField
             value={commitQuantity(customQty || '1')}
@@ -216,9 +217,9 @@ function ChangeOrderSummary({ order }: { order: Pick<ChangeOrder, 'number' | 'ad
   return (
     <section className="card stack" data-testid="change-order-summary">
       <strong>Change order CO{order.number}</strong>
-      {order.added.map((row) => <p key={`a-${row.name}`}>Added {row.name} · {money(row.price)}</p>)}
-      {order.removed.map((row) => <p key={`r-${row.name}`}>Removed {row.name} · {money(row.price)}</p>)}
-      {order.changed.map((row) => <p key={`c-${row.name}`}>Changed {row.name} · {row.detail}</p>)}
+      {order.added.map((row) => <p key={`a-${row.name}`} className="keep-lines">Added {row.name} · {money(row.price)}{row.detail ? ` · ${row.detail}` : ''}</p>)}
+      {order.removed.map((row) => <p key={`r-${row.name}`} className="keep-lines">Removed {row.name} · {money(row.price)}{row.detail ? ` · ${row.detail}` : ''}</p>)}
+      {order.changed.map((row) => <p key={`c-${row.name}`} className="keep-lines">Changed {row.name} · {row.detail}</p>)}
       <p>Previous total {money(order.previousTotal)}</p>
       <p className="money">New total {money(order.newTotal)}</p>
       <p className="small muted">{order.status === 'signed' ? 'Signed' : 'Waiting for the customer signature'}</p>

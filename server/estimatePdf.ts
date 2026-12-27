@@ -106,18 +106,20 @@ function signedWhen(iso: string) {
 }
 
 function wrap(text: string, font: PDFFont, size: number, maxWidth: number) {
-  const words = win(text).split(/\s+/).filter(Boolean)
   const lines: string[] = []
-  let current = ''
-  for (const word of words) {
-    const next = current ? `${current} ${word}` : word
-    if (font.widthOfTextAtSize(next, size) <= maxWidth) current = next
-    else {
-      if (current) lines.push(current)
-      current = word
+  for (const paragraph of win(text).split(/\r?\n/)) {
+    const words = paragraph.split(/\s+/).filter(Boolean)
+    let current = ''
+    for (const word of words) {
+      const next = current ? `${current} ${word}` : word
+      if (font.widthOfTextAtSize(next, size) <= maxWidth) current = next
+      else {
+        if (current) lines.push(current)
+        current = word
+      }
     }
+    lines.push(current)
   }
-  if (current) lines.push(current)
   return lines.length ? lines : ['']
 }
 

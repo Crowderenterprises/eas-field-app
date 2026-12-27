@@ -10,9 +10,9 @@ export type InvoiceView = {
   number: string
   jobCode?: string
   customerName: string
-  lines: { name: string; price: number }[]
-  originalLines?: { name: string; price: number }[]
-  changeOrders?: { number: number; status: string; added: { name: string; price: number }[]; removed: { name: string; price: number }[]; changed: { name: string; detail: string }[]; newTotal: number }[]
+  lines: { name: string; price: number; description?: string }[]
+  originalLines?: { name: string; price: number; description?: string }[]
+  changeOrders?: { number: number; status: string; added: { name: string; price: number; detail?: string }[]; removed: { name: string; price: number; detail?: string }[]; changed: { name: string; detail: string }[]; newTotal: number }[]
   paymentsReceived?: { amount: number; method: string; createdAt: string; reference: string }[]
   balance: number
   surcharge: number
@@ -51,17 +51,30 @@ export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: Invoi
       <p>{invoice.customerName}</p>
       <p className="tiny">Original items</p>
       {(invoice.originalLines?.length ? invoice.originalLines : invoice.lines).map((line) => (
-        <div className="between" key={`orig-${line.name}`}>
-          <span>{line.name}</span>
-          <span className="money">{money(line.price)}</span>
+        <div key={`orig-${line.name}`}>
+          <div className="between">
+            <span>{line.name}</span>
+            <span className="money">{money(line.price)}</span>
+          </div>
+          {line.description ? <p className="small muted keep-lines">{line.description}</p> : null}
         </div>
       ))}
       {(invoice.changeOrders ?? []).map((order) => (
         <div className="stack" key={order.number}>
           <p className="tiny">Change order CO{order.number} · {order.status}</p>
-          {order.added.map((row) => <div className="between" key={`add-${order.number}-${row.name}`}><span>Added {row.name}</span><span className="money">{money(row.price)}</span></div>)}
-          {order.removed.map((row) => <div className="between" key={`rem-${order.number}-${row.name}`}><span>Removed {row.name}</span><span className="money">{money(row.price)}</span></div>)}
-          {order.changed.map((row) => <p className="small" key={`chg-${order.number}-${row.name}`}>Changed {row.name}: {row.detail}</p>)}
+          {order.added.map((row) => (
+            <div key={`add-${order.number}-${row.name}`}>
+              <div className="between"><span>Added {row.name}</span><span className="money">{money(row.price)}</span></div>
+              {row.detail ? <p className="small muted keep-lines">{row.detail}</p> : null}
+            </div>
+          ))}
+          {order.removed.map((row) => (
+            <div key={`rem-${order.number}-${row.name}`}>
+              <div className="between"><span>Removed {row.name}</span><span className="money">{money(row.price)}</span></div>
+              {row.detail ? <p className="small muted keep-lines">{row.detail}</p> : null}
+            </div>
+          ))}
+          {order.changed.map((row) => <p className="small keep-lines" key={`chg-${order.number}-${row.name}`}>Changed {row.name}: {row.detail}</p>)}
           <div className="between"><span>New total</span><span className="money">{money(order.newTotal)}</span></div>
         </div>
       ))}

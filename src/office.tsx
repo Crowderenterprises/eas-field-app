@@ -21,6 +21,7 @@ import { ThemeSwitch } from './theme.tsx'
 import { api } from './api.ts'
 import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
 import { GoogleAllow } from './admin.tsx'
+import { GrowTextarea } from './growText.tsx'
 import { jobIsSigned } from './showUp.tsx'
 
 const AREAS = [
@@ -236,7 +237,7 @@ function DispatchCard({ job, onAssign, error }: { job: Job; onAssign: (jobId: st
   )
 }
 
-type LineDraft = { id?: string; catalogId: string | null; name: string; price: number; quantity: number; partsMaterials: boolean }
+type LineDraft = { id?: string; catalogId: string | null; name: string; description: string; price: number; quantity: number; partsMaterials: boolean }
 
 function DispatchJob() {
   usePage('Job')
@@ -276,8 +277,9 @@ function DispatchJob() {
         {job.payLabel && <span className="chip">{job.payLabel}</span>}
       </div>
       <p>{job.lines.map((line) => line.name).join(', ')}</p>
-      {job.customerNotes && <p className="muted">{job.customerNotes}</p>}
-      {job.officeNotes && <p className="muted">{job.officeNotes}</p>}
+      {job.lines.map((line) => line.description ? <p key={line.id} className="small muted keep-lines">{line.description}</p> : null)}
+      {job.customerNotes && <p className="muted keep-lines">{job.customerNotes}</p>}
+      {job.officeNotes && <p className="muted keep-lines">{job.officeNotes}</p>}
       <div className="btn-row">
         <label className="field">Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
         <label className="field">Start<input type="time" value={start} onChange={(event) => setStart(event.target.value)} /></label>
@@ -320,7 +322,7 @@ function OfficeJobForm() {
   const [status, setStatus] = useState<JobStatus>(job?.status ?? 'scheduled')
   const [customerNotes, setCustomerNotes] = useState(job?.customerNotes ?? '')
   const [officeNotes, setOfficeNotes] = useState(job?.officeNotes ?? '')
-  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, quantity: line.quantity || 1, partsMaterials: line.partsMaterials })) ?? [])
+  const [lines, setLines] = useState<LineDraft[]>(job?.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, description: line.description ?? '', price: line.price, quantity: line.quantity || 1, partsMaterials: line.partsMaterials })) ?? [])
   const [fresh, setFresh] = useState({ name: '', phone: '(404) 555-0100', line1: '', city: 'Atlanta', zip: '30303', area: 'Midtown' })
 
   useEffect(() => {
@@ -335,7 +337,7 @@ function OfficeJobForm() {
     setStatus(job.status)
     setCustomerNotes(job.customerNotes)
     setOfficeNotes(job.officeNotes)
-    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, price: line.price, quantity: line.quantity || 1, partsMaterials: line.partsMaterials })))
+    setLines(job.lines.map((line) => ({ id: line.id, catalogId: line.catalogId, name: line.name, description: line.description ?? '', price: line.price, quantity: line.quantity || 1, partsMaterials: line.partsMaterials })))
   }, [job?.id])
 
   const selectedCustomer = data.customers.find((customer) => customer.id === customerId)
@@ -429,15 +431,20 @@ function OfficeJobForm() {
         {job && jobIsSigned(data, job) && <p className="small">This estimate is signed. Change the price or quantity on the items page so the customer can sign a change order.</p>}
         {job && jobIsSigned(data, job) && <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="office-edit-price">Edit price</Link>}
         {lines.map((line, index) => (
-          <div className="between" key={`${line.name}-${index}`}>
-            <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
-            <QuantityField value={line.quantity} testId={`office-qty-${index}`} onDraft={() => undefined} onCommit={(quantity) => setLines(lines.map((item, i) => i === index ? { ...item, quantity } : item))} />
-            <DecimalInput value={line.price} disabled={Boolean(job && jobIsSigned(data, job))} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price: commitLinePrice(String(price), line.price) } : item))} />
-            <label className="row">
-              <input type="checkbox" checked={line.partsMaterials} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, partsMaterials: event.target.checked } : item))} />
-              <span>Parts / materials</span>
+          <div className="stack" key={`${line.name}-${index}`}>
+            <div className="between">
+              <span>{line.name}{(() => { const item = data.catalog.find((entry) => entry.id === line.catalogId); return !line.catalogId || (item && item.price !== line.price) ? ' · changed from standard' : '' })()}</span>
+              <QuantityField value={line.quantity} testId={`office-qty-${index}`} onDraft={() => undefined} onCommit={(quantity) => setLines(lines.map((item, i) => i === index ? { ...item, quantity } : item))} />
+              <DecimalInput value={line.price} disabled={Boolean(job && jobIsSigned(data, job))} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price: commitLinePrice(String(price), line.price) } : item))} />
+              <label className="row">
+                <input type="checkbox" checked={line.partsMaterials} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, partsMaterials: event.target.checked } : item))} />
+                <span>Parts / materials</span>
+              </label>
+              <button className="btn ghost" type="button" disabled={Boolean(job && jobIsSigned(data, job))} onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
+            </div>
+            <label className="field">Description
+              <GrowTextarea data-testid={`office-line-description-${index}`} value={line.description} disabled={Boolean(job && jobIsSigned(data, job))} onChange={(event) => setLines(lines.map((item, i) => i === index ? { ...item, description: event.target.value } : item))} />
             </label>
-            <button className="btn ghost" type="button" disabled={Boolean(job && jobIsSigned(data, job))} onClick={() => setLines(lines.filter((_, i) => i !== index))}>Remove</button>
           </div>
         ))}
         <select
@@ -445,15 +452,15 @@ function OfficeJobForm() {
           onChange={(event) => {
             const item = data.catalog.find((entry) => entry.id === event.target.value)
             if (!item) return
-            setLines([...lines, { catalogId: item.id, name: item.name, price: item.price, quantity: 1, partsMaterials: isMaterialsCategory(item.category) }])
+            setLines([...lines, { catalogId: item.id, name: item.name, description: item.description, price: item.price, quantity: 1, partsMaterials: isMaterialsCategory(item.category) }])
           }}
         >
           <option value="">Add from catalog</option>
           {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
         </select>
       </div>
-      <label className="field">Visit note<textarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
-      <label className="field">Office note<textarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
+      <label className="field">Visit note<GrowTextarea data-testid="office-visit-note" value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
+      <label className="field">Office note<GrowTextarea data-testid="office-office-note" value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
       <ActionError message={save.error} />
       <button className="btn" type="submit" disabled={save.pending || lines.length === 0}>Save job</button>
       {job && (
@@ -1032,7 +1039,7 @@ export function SettingsPage() {
           />
         </label>
         <p className="small muted">The tag on the bank account. Do not enter an email.</p>
-        <label className="field">Zelle note<textarea value={settings.zelleMemo} onChange={(event) => setSettings({ ...settings, zelleMemo: event.target.value })} /></label>
+        <label className="field">Zelle note<GrowTextarea value={settings.zelleMemo} onChange={(event) => setSettings({ ...settings, zelleMemo: event.target.value })} /></label>
         <p className="small muted">Credit card surcharge follows processing cost, rounded to the cent, and never more than 3% of the job. It stays off until SURCHARGE_ENABLED is on. Debit, prepaid, cash, Zelle, and financing have no surcharge. Tips are not surcharged. The price book does not include this fee, and there is no cash discount on top of it.</p>
         <label className="field">Pay over time from
           <DecimalInput value={settings.payOverTimeMinimum} onCommit={(payOverTimeMinimum) => setSettings({ ...settings, payOverTimeMinimum })} />
@@ -1051,7 +1058,7 @@ export function SettingsPage() {
         </label>
         <p className="small muted">TAP_APP on the server picks the default. Stripe Terminal is the default. Payment for Stripe stays available as an option.</p>
         <label className="field">Invoice and estimate message
-          <textarea value={settings.documentMessage ?? ''} onChange={(event) => setSettings({ ...settings, documentMessage: event.target.value })} />
+          <GrowTextarea value={settings.documentMessage ?? ''} onChange={(event) => setSettings({ ...settings, documentMessage: event.target.value })} />
         </label>
         <p className="small muted">The tech can edit this before sending. &lt;First&gt; becomes the customer’s first name. Nothing is sent until the tech presses Send.</p>
         <label className="field">Mister Brush split (0.5 is 50%)

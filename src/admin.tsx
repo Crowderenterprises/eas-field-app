@@ -5,6 +5,7 @@ import { api, patch, post } from './api.ts'
 import { useData } from './data.tsx'
 import { useSession } from './session.tsx'
 import { DecimalInput } from './numberField.tsx'
+import { GrowTextarea } from './growText.tsx'
 import { usePage } from './ui.tsx'
 
 type AdminPayload = {
@@ -115,7 +116,7 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
       ))}
       <p className="muted">Tips go 100% to this technician. Tips are not part of the commission base, and the card fee is left out.</p>
       <label className="field">ZIP codes, one per line or pasted together
-        <textarea value={zips} onChange={(event) => setZips(event.target.value)} rows={4} />
+        <GrowTextarea value={zips} onChange={(event) => setZips(event.target.value)} />
       </label>
       <p className="small muted">Current ZIPs: {(tech.areas ?? []).map((area) => area.value).join(', ') || 'none'}</p>
       <label className="field">Effective date

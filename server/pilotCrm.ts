@@ -3,7 +3,7 @@ import { techShortName } from '../shared/names.ts'
 import { jobPayCode } from '../shared/jobNumber.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, JobStatus, Payment, StoreData } from '../shared/types.ts'
-import { BLOCKED_CALENDAR_ID, calendarAllowed } from './highlevelImport.ts'
+import { BLOCKED_CALENDAR_ID, calendarAllowed, historyImportResetHolds } from './highlevelImport.ts'
 import { highLevelUserIdForTech } from './officeConfig.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
@@ -35,7 +35,11 @@ export function snapshotNote(data: StoreData, job: Job) {
   const money = jobMoney(data, job)
   const paid = data.payments.filter((payment) => payment.jobId === job.id && payment.status === 'succeeded')
   const pending = data.payments.find((payment) => payment.jobId === job.id && payment.status === 'pending')
-  const lines = job.lines.map((line) => `${line.name} x${line.quantity} $${line.price.toFixed(2)}`).join('; ')
+  const lines = job.lines.map((line) => {
+    const head = `${line.name} x${line.quantity} $${line.price.toFixed(2)}`
+    const detail = (line.description ?? '').trim()
+    return detail ? `${head}\n${detail}` : head
+  }).join('\n')
   const pay = paid[0]
   return [
     `EAS job ${job.id}`,
@@ -265,7 +269,8 @@ function crmStatusWouldReopen(job: Job, next: JobStatus) {
   return job.status === 'completed' || Boolean(job.completedAt)
 }
 
-function applyCrmStatus(job: Job, next: JobStatus) {
+function applyCrmStatus(job: Job, next: JobStatus, data?: StoreData) {
+  if (next === 'completed' && data && historyImportResetHolds(data, job)) return
   if (crmStatusWouldReopen(job, next)) {
     if (job.completedAt && job.status !== 'cancelled' && job.status !== 'completed') job.status = 'completed'
     return
@@ -281,13 +286,13 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
   for (const job of jobs) {
     const note = [...notes].reverse().find((body) => body.includes(`EAS job ${job.id}`))
     if (job.status !== 'cancelled' && (jobs.length === 1 || Boolean(note))) {
-      if (lower.includes('job-completed')) applyCrmStatus(job, 'completed')
-      else if (lower.includes('job-started')) applyCrmStatus(job, 'started')
-      else if (lower.includes('job-on-my-way')) applyCrmStatus(job, 'on_my_way')
+      if (lower.includes('job-completed')) applyCrmStatus(job, 'completed', data)
+      else if (lower.includes('job-started')) applyCrmStatus(job, 'started', data)
+      else if (lower.includes('job-on-my-way')) applyCrmStatus(job, 'on_my_way', data)
     }
     if (note) {
       const status = /status:\s*(scheduled|on_my_way|started|completed)/.exec(note)?.[1] as JobStatus | undefined
-      if (status) applyCrmStatus(job, status)
+      if (status) applyCrmStatus(job, status, data)
       const tip = Number(/tip:\s*([0-9.]+)/.exec(note)?.[1] ?? '')
       const payment = /payment:\s*(\S+)\s+(\S+)\s+(\S+)/.exec(note)
       if (payment && payment[2] === 'succeeded' && !data.payments.some((row) => row.reference === payment[3])) {

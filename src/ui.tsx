@@ -459,7 +459,7 @@ export function Receipt({
   last4,
 }: {
   name: string
-  lines: { name: string; price: number }[]
+  lines: { name: string; price: number; description?: string }[]
   amount: number
   tip: number
   surcharge?: number
@@ -476,9 +476,12 @@ export function Receipt({
       <Logo small />
       <strong>{name}</strong>
       {lines.map((line) => (
-        <div className="between" key={line.name}>
-          <span>{line.name}</span>
-          <span className="money">${line.price.toFixed(2)}</span>
+        <div key={line.name}>
+          <div className="between">
+            <span>{line.name}</span>
+            <span className="money">${line.price.toFixed(2)}</span>
+          </div>
+          {line.description ? <p className="small muted keep-lines">{line.description}</p> : null}
         </div>
       ))}
       {disclosureVisible && surcharge > 0 ? (

@@ -3,6 +3,7 @@ import { APP_VERSION } from '../shared/appVersion.ts'
 import { api, post } from './api.ts'
 import { recentClientErrors } from './clientErrors.ts'
 import { useSession } from './session.tsx'
+import { GrowTextarea } from './growText.tsx'
 import { usePage } from './ui.tsx'
 
 export function ReportProblemPage({ office = false }: { office?: boolean }) {
@@ -40,7 +41,7 @@ export function ReportProblemPage({ office = false }: { office?: boolean }) {
       <p className="muted">Tell the owner what went wrong. This saves your name, this page, the app version, and recent errors from this phone.</p>
       <p className="small muted">{session?.name} · version {APP_VERSION}</p>
       <label className="field">What happened
-        <textarea data-testid="problem-message" value={message} onChange={(event) => setMessage(event.target.value)} rows={5} />
+        <GrowTextarea data-testid="problem-message" value={message} onChange={(event) => setMessage(event.target.value)} />
       </label>
       {error && <p className="error">{error}</p>}
       {done && <p data-testid="problem-saved">{done}</p>}

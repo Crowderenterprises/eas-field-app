@@ -210,6 +210,8 @@ input:not([type="checkbox"]), select, textarea {
   font-size: 16px;
 }
 textarea { min-height: 96px; resize: vertical; }
+textarea.grow-text { overflow: hidden; resize: none; white-space: pre-wrap; }
+.keep-lines { white-space: pre-wrap; }
 label.field, div.field { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 0.92rem; }
 .tech-pick {
   min-height: 48px;
@@ -385,7 +387,7 @@ label.field, div.field { display: flex; flex-direction: column; gap: 6px; font-w
 .show-card { border: 2px solid var(--navy); }
 .show-time { font-size: 1.25rem; font-weight: 800; color: var(--navy); }
 .show-name { font-size: 1.35rem; font-weight: 800; color: var(--ink); text-decoration: none; }
-.show-notes { font-weight: 700; background: var(--warn-bg); color: var(--ink); border-radius: 12px; padding: 10px 12px; }
+.show-notes { font-weight: 700; background: var(--warn-bg); color: var(--ink); border-radius: 12px; padding: 10px 12px; white-space: pre-wrap; }
 .show-alt { font-weight: 750; color: var(--navy); }
 .show-contact { display: flex; gap: 16px; }
 .show-contact a, .show-contact span { font-weight: 750; color: var(--navy); min-height: 44px; display: inline-flex; align-items: center; }
@@ -856,7 +858,7 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .est-items td { padding: 6px; vertical-align: top; font-size: 13px; }
 .est-items tbody tr:nth-child(odd) { background: #f0f8fa; }
 .est-item-name { font-weight: 600; }
-.est-item-expl { display: block; margin-top: 2px; color: #526879; font-weight: 400; font-size: 12.5px; line-height: 1.35; }
+.est-item-expl { display: block; margin-top: 2px; color: #526879; font-weight: 400; font-size: 12.5px; line-height: 1.35; white-space: pre-wrap; }
 .est-totals { margin: 14px 0 8px auto; width: 100%; }
 .est-tot-row, .est-total-box { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
 .est-tot-note { text-align: right; color: #526879; font-size: 13px; margin: 4px 0 6px; }

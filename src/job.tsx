@@ -17,6 +17,7 @@ import { jobIsSigned, ShowUpCard } from './showUp.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
+import { GrowTextarea } from './growText.tsx'
 import { navigateLinks, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import { JobWeek } from './jobWeek.tsx'
 
@@ -268,7 +269,7 @@ export function JobDetail() {
                 <span>{line.name} · qty {line.quantity || 1}</span>
                 <span className="money">{money(line.price)}</span>
               </div>
-              {line.description ? <p className="small muted" data-testid={`job-line-description-${line.id}`}>{line.description}</p> : null}
+              {line.description ? <p className="small muted keep-lines" data-testid={`job-line-description-${line.id}`}>{line.description}</p> : null}
             </div>
           ))}
           <Link className="btn" to={`/jobs/${job.id}/items`} data-testid="add-item">Add item</Link>
@@ -364,11 +365,11 @@ export function NotesPage() {
       }}
     >
       <label className="field">Note for the visit
-        <textarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} />
+        <GrowTextarea data-testid="visit-note" value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} />
       </label>
       {session?.role !== 'technician' && (
         <label className="field">Office note
-          <textarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} />
+          <GrowTextarea data-testid="office-note" value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} />
         </label>
       )}
       <ActionError message={save.error} />
@@ -510,7 +511,7 @@ export function SendDocumentPage() {
       {preview.document ? <EstimateSheet document={preview.document} /> : null}
       <a className="btn secondary" data-testid="document-preview" download={preview.fileName} href={`data:application/pdf;base64,${preview.pdfBase64}`}>Download PDF</a>
       <label className="field">Message
-        <textarea data-testid="document-message" value={message} onChange={(event) => setMessage(event.target.value)} />
+        <GrowTextarea data-testid="document-message" value={message} onChange={(event) => setMessage(event.target.value)} />
       </label>
       <p className="small muted">From (470) 470-4078 and support@expressairsolutions.com. Nothing is sent until you press Send.</p>
       {preview.dnd && (
@@ -586,7 +587,7 @@ export function ChatPage() {
       {messages.map((message) => (
         <article key={message.id} className={message.authorName === session?.name ? 'bubble mine' : 'bubble'}>
           <strong>{message.authorName}</strong>
-          <p>{message.body}</p>
+          <p className="keep-lines">{message.body}</p>
           <p className="tiny muted">{formatWhen(message.createdAt)}</p>
         </article>
       ))}
@@ -607,7 +608,7 @@ export function ChatPage() {
         }}
       >
         <label className="field">Add a note
-          <textarea value={body} onChange={(event) => setBody(event.target.value)} />
+          <GrowTextarea value={body} onChange={(event) => setBody(event.target.value)} />
         </label>
         <ActionError message={save.error} />
         <button className="btn" type="submit" disabled={save.pending}>Send to the crew</button>

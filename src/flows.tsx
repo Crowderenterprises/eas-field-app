@@ -809,7 +809,7 @@ type PayChoice = 'card' | 'apple_pay' | 'google_pay' | 'affirm' | 'klarna' | 'am
 
 type PayView = {
   customerName: string
-  services: { name: string; price: number }[]
+  services: { name: string; price: number; description?: string }[]
   balance: number
   state: string
   phone: string
@@ -1043,7 +1043,10 @@ export function PayPage() {
             <div className="card stack">
               <strong>{view.customerName}</strong>
               {view.services.map((line) => (
-                <div className="between" key={line.name}><span>{line.name}</span><span className="money">{money(line.price)}</span></div>
+                <div key={line.name}>
+                  <div className="between"><span>{line.name}</span><span className="money">{money(line.price)}</span></div>
+                  {line.description ? <p className="small muted keep-lines">{line.description}</p> : null}
+                </div>
               ))}
               <div className="between"><span>Services</span><span className="money">{money(view.balance)}</span></div>
             </div>

@@ -34,7 +34,8 @@ export function diffLines(before: ChangeOrderLine[], after: ChangeOrderLine[]) {
       const bits = []
       if (previous.quantity !== line.quantity) bits.push(`qty ${previous.quantity} to ${line.quantity}`)
       if (previous.price !== line.price) bits.push(`$${previous.price.toFixed(2)} to $${line.price.toFixed(2)}`)
-      if (previous.name !== line.name) bits.push('description updated')
+      if (previous.name !== line.name) bits.push('name updated')
+      if (previous.description !== line.description) bits.push(line.description || 'description cleared')
       changed.push({
         kind: 'changed',
         name: line.name,

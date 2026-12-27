@@ -9,6 +9,7 @@ import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules
 import { isDroppedPayMethod } from '../shared/payMethods.ts'
 import { tipFromPercent, tipPercentOf } from '../shared/payTip.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
+import { stripeLineDescription } from '../shared/lineText.ts'
 import { techShortName } from '../shared/names.ts'
 import { isDnd, jobMoney, jobPrice, payoutBreakdown, techStatement } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
@@ -2895,7 +2896,7 @@ export class Store {
       jobId: job.id,
       customerName: customer.name,
       address: `${customer.line1}, ${customer.city}`,
-      services: job.lines.map((line) => ({ name: line.name, price: line.price })),
+      services: job.lines.map((line) => ({ name: line.name, price: line.price, description: line.description ?? '' })),
       date: job.date,
       ...money,
       held: data.payments.some((payment) => payment.jobId === job.id && payment.status === 'pending'),
@@ -2946,13 +2947,13 @@ export class Store {
     const tipCents = Math.round(tip * 100)
     const balanceCents = Math.round(view.balance * 100)
     const serviceLines = view.services
-      .map((line) => ({ name: line.name, amountCents: Math.round(line.price * 100) }))
+      .map((line) => ({ name: line.name, amountCents: Math.round(line.price * 100), description: stripeLineDescription(line.description ?? '') }))
       .filter((line) => line.amountCents > 0)
     const serviceCents = serviceLines.reduce((sum, line) => sum + line.amountCents, 0)
     const lines = serviceCents === balanceCents && serviceLines.length > 0
       ? serviceLines
-      : [{ name: view.jobCode || 'Express Air Solutions', amountCents: balanceCents }]
-    if (tipCents > 0) lines.push({ name: 'Tip', amountCents: tipCents })
+      : [{ name: view.jobCode || 'Express Air Solutions', amountCents: balanceCents, description: '' }]
+    if (tipCents > 0) lines.push({ name: 'Tip', amountCents: tipCents, description: '' })
     const secret = process.env.STRIPE_SECRET_KEY ?? ''
     const started = await createStripeTestCheckout({
       secret,

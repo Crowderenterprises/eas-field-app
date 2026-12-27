@@ -2,6 +2,7 @@ import { addDays, nyDateISO, nyDateTime, timestampNY, weekRange } from '../share
 import { nextJobNumber } from '../shared/jobNumber.ts'
 import { PLACEHOLDER_COORDS } from '../shared/routeMap.ts'
 import type { CatalogItem, Customer, Job, JobStatus, StoreData } from '../shared/types.ts'
+import { settledOutsideApp } from '../shared/settledHistory.ts'
 import { bootLog } from './bootLog.ts'
 import { highLevelFailure, highLevelFetch } from './highlevelFetch.ts'
 import { techIdForHighLevelUser } from './officeConfig.ts'
@@ -413,6 +414,56 @@ function refreshImportedAddress(customer: Customer, contact: RemoteContact | und
   }
 }
 
+const IN_APP_WORK = /Job started|Status set to (completed|started|on my way)|marked completed|Paid job/i
+
+/** In-app payment, arrival, start, signature, photos, or a settled imported visit. */
+export function hasInAppJobActivity(data: StoreData, job: Job, visitDate = job.date): boolean {
+  if (job.arrivedAt || job.onMyWaySentAt) return true
+  if (job.status === 'started' || job.status === 'on_my_way') return true
+  if (job.paySignedAt) return true
+  if (settledOutsideApp({ ...job, date: visitDate }, data)) return true
+  if ((data.payments ?? []).some((payment) => payment.jobId === job.id && payment.status !== 'failed')) return true
+  if ((data.photos ?? []).some((photo) => photo.jobId === job.id)) return true
+  if ((data.activity ?? []).some((entry) => entry.jobId === job.id && IN_APP_WORK.test(entry.text))) return true
+  return false
+}
+
+/**
+ * True when this completion came only from the history import.
+ * In-app payment, arrival, start, signature, photos, or a settled imported visit stay closed.
+ */
+export function historyImportCompletionOnly(data: StoreData, job: Job, visitDate = job.date): boolean {
+  if (hasInAppJobActivity(data, job, visitDate)) return false
+  return job.status === 'completed' || Boolean(job.completedAt)
+}
+
+/** A CRM note must not close a future job the pull just reset from a history-import completion. */
+export function historyImportResetHolds(data: StoreData, job: Job): boolean {
+  if (job.completedAt || job.status === 'completed' || job.date < nyDateISO()) return false
+  if (hasInAppJobActivity(data, job)) return false
+  return (data.activity ?? []).some((entry) => entry.jobId === job.id && entry.text.includes('completed only by the history import'))
+}
+
+/** Put a history-import completion back on the schedule when HighLevel books it again. */
+export function reopenHistoryImportCompletion(data: StoreData, job: Job, oldDate: string, newDate: string, now: Date): boolean {
+  if (!historyImportCompletionOnly(data, job, oldDate)) return false
+  job.status = 'scheduled'
+  job.completedAt = null
+  job.techId = null
+  job.payTerms = null
+  job.updatedAt = now.toISOString()
+  const moved = oldDate !== newDate
+    ? `HighLevel moved this appointment from ${oldDate} to ${newDate} and shows it confirmed.`
+    : `HighLevel shows this appointment confirmed on ${newDate}.`
+  data.activity.push({
+    id: `act_reopen_${job.id}_${now.getTime()}`.slice(0, 60),
+    jobId: job.id,
+    text: `Reset to scheduled. ${moved} It had been completed only by the history import, so the old technician and pay terms were cleared.`,
+    createdAt: now.toISOString(),
+  })
+  return true
+}
+
 /**
  * An office assignment stays until someone changes it in the app.
  * HighLevel may replace it only when its assigned user changes to a user that maps to a known tech.
@@ -564,6 +615,7 @@ export function applyImportedAppointments(
     const existing = data.jobs.find((job) => job.id === jobId)
     if (existing) {
       let changed = false
+      const oldDate = existing.date
       if (existing.date !== date) {
         existing.date = date
         changed = true
@@ -610,6 +662,9 @@ export function applyImportedAppointments(
         changed = true
       } else if (!history && nextStatus === 'scheduled' && existing.status === 'cancelled' && !existing.arrivedAt && !existing.completedAt) {
         existing.status = 'scheduled'
+        changed = true
+      }
+      if (!history && nextStatus === 'scheduled' && start.getTime() > now.getTime() && reopenHistoryImportCompletion(data, existing, oldDate, date, now)) {
         changed = true
       }
       if (changed) {
@@ -725,6 +780,7 @@ export async function reconcileMissingWindowAppointments(
     const date = nyDateTime(start).date
     const startText = hhmm(start)
     const endText = hhmm(end)
+    const oldDate = job.date
     let changed = false
     if (job.date !== date) {
       job.date = date
@@ -740,6 +796,11 @@ export async function reconcileMissingWindowAppointments(
     }
     if (job.status === 'cancelled' && !job.arrivedAt && !job.completedAt) {
       job.status = 'scheduled'
+      changed = true
+    }
+    const remoteStatus = String(remote.appointmentStatus ?? '').trim().toLowerCase()
+    const confirmed = remoteStatus !== 'showed' && remoteStatus !== 'completed'
+    if (confirmed && start.getTime() > now.getTime() && reopenHistoryImportCompletion(data, job, oldDate, date, now)) {
       changed = true
     }
     if (changed) {

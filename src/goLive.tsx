@@ -219,7 +219,7 @@ export function CrmDryRunPage() {
           <strong>{row.summary}</strong>
           <p>Would send: no. Would message the customer: no.</p>
           <p>Contact: {row.customerContact === 'suppressed' ? 'held. Mister Brush, do not disturb.' : `${row.contact.name || 'No name'} · ${row.contact.phone || 'no phone'} · ${row.contact.email || 'no email'}`}</p>
-          <p>Note: {row.note}</p>
+          <p className="keep-lines">Note: {row.note}</p>
           <p>Tags: {row.tags.join(', ')}</p>
           {row.invoice && (
             <div>
