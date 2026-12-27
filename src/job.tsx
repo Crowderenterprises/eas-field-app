@@ -4,6 +4,7 @@ import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, 
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
+import { seesOwnTechJobs } from '../shared/signIn.ts'
 import type { Job } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -20,7 +21,7 @@ function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
   const { session } = useSession()
   let jobs = data.jobs.slice()
-  if (session?.role === 'technician') jobs = jobs.filter((job) => job.techId === session.techId)
+  if (seesOwnTechJobs(session)) jobs = jobs.filter((job) => job.techId === session?.techId)
   if (mode === 'week') {
     const window = pilotWeekBounds(data.today)
     jobs = jobs.filter((job) => job.date >= window.start && job.date <= window.end)
@@ -43,7 +44,7 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
     groups.set(job.date, list)
   }
   const todayJobs = data.jobs
-    .filter((job) => job.date === data.today && (session?.role !== 'technician' || job.techId === session.techId))
+    .filter((job) => job.date === data.today && (!seesOwnTechJobs(session) || job.techId === session?.techId))
     .sort((a, b) => a.start.localeCompare(b.start))
   const showToday = mode === 'today' || mode === 'week'
   const [selectedId, setSelectedId] = useState('')
@@ -61,7 +62,7 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
         <Link to="/past" className={mode === 'past' ? 'active' : ''}>Past</Link>
       </nav>
       {mode === 'week' && <p className="muted">Monday to Sunday, this week and last week.</p>}
-      {session?.role !== 'technician' && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
+      {!seesOwnTechJobs(session) && <p className="muted">Showing every technician. Switch to a tech for one route.</p>}
       {showToday && (
         <section className="stack" data-testid="today-show-up">
           <h2>Today</h2>
@@ -116,7 +117,7 @@ export function JobsHome({ mode }: { mode: 'week' | 'today' | 'upcoming' | 'past
 function weekGroups(data: { jobs: Job[]; today: string }, session: { role: string; techId: string } | null) {
   const window = pilotWeekBounds(data.today)
   let jobs = data.jobs.filter((job) => job.date >= window.start && job.date <= window.end)
-  if (session?.role === 'technician') jobs = jobs.filter((job) => job.techId === session.techId)
+  if (seesOwnTechJobs(session)) jobs = jobs.filter((job) => job.techId === session?.techId)
   jobs.sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
   const groups = new Map<string, Job[]>()
   for (const job of jobs) {

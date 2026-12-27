@@ -8,7 +8,7 @@ import { INTEGRATIONS } from './adapters.ts'
 import { readiness } from './readiness.ts'
 import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
-import { signedOutPath } from '../shared/signIn.ts'
+import { signedInHome, signedOutPath } from '../shared/signIn.ts'
 import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
 import { stripHomeKeys } from '../shared/homePrivacy.ts'
 import { dispatcherMayCall, stripMoney } from './dispatchScope.ts'
@@ -330,7 +330,7 @@ export function createApp(dataFile: string, existing?: Store) {
     }
     try {
       const result = await store.finishGoogle(code, `${appBaseUrl(req)}/api/auth/google/callback`)
-      const next = result.needsName ? '/google-name' : result.viewer.role === 'technician' || result.viewer.techId ? '/today' : result.viewer.role === 'dispatcher' ? '/office/dispatch' : '/office'
+      const next = result.needsName ? '/google-name' : signedInHome(result.viewer.role)
       res.setHeader('set-cookie', [
         sessionCookie(req, result.token),
         `eas_google_state=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecure(req) ? '; Secure' : ''}`,

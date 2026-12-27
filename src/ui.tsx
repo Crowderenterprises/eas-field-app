@@ -5,7 +5,7 @@ import { ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { BRAND } from '../shared/brand.ts'
 import { PAY_LABEL, STATUS_LABEL } from '../shared/format.ts'
 import { payoutWeekdayLabel } from '../shared/payout.ts'
-import { signInRequiredMessage } from '../shared/signIn.ts'
+import { hasOfficeTechSwitch, signInRequiredMessage } from '../shared/signIn.ts'
 import type { JobPayState, JobStatus } from '../shared/types.ts'
 import { useData } from './data.tsx'
 import { useSession, type Session } from './session.tsx'
@@ -97,6 +97,7 @@ function Ribbon() {
 
 export function TechChrome({ children }: { children: ReactNode }) {
   const page = useContext(PageCtx)
+  const { session } = useSession()
   return (
     <div className="stage">
       <div className={page?.back ? 'phone has-thumb' : 'phone'}>
@@ -104,6 +105,7 @@ export function TechChrome({ children }: { children: ReactNode }) {
           {page?.back ? <BackButton /> : <Logo small />}
           <h1>{page?.title ?? 'Express Air'}</h1>
           <ThemeSwitch />
+          {hasOfficeTechSwitch(session) && <Link className="btn secondary inline" to="/office" data-testid="office-view">Office view</Link>}
           <AccountBar />
         </header>
         <Ribbon />
@@ -163,6 +165,7 @@ export function OfficeChrome({ children }: { children: ReactNode }) {
       <div className="office-main">
         <div className="office-top">
           <ThemeSwitch />
+          {hasOfficeTechSwitch(session) && <Link className="btn secondary inline" to="/today" data-testid="my-jobs">My jobs</Link>}
           <AccountBar />
         </div>
         <Ribbon />

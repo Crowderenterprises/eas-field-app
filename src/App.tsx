@@ -12,14 +12,14 @@ import { rememberTapTestReturn, TapTestPage } from './tapTest.tsx'
 import { CatalogScreen, Dashboard, Dispatch, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
 import { CustomersPage } from './customers.tsx'
 import { useSession } from './session.tsx'
-import { signedOutPath, sessionUsable } from '../shared/signIn.ts'
+import { signedInHome, signedOutPath, sessionUsable } from '../shared/signIn.ts'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
 
 function Home() {
   const { ready, session, authMode } = useSession()
   if (!ready) return <Loading />
   if (!sessionUsable(session, authMode)) return <Navigate to={signedOutPath(authMode)} replace />
-  return <Navigate to={session!.role === 'technician' ? '/today' : session!.role === 'dispatcher' ? '/office/dispatch' : '/office'} replace />
+  return <Navigate to={signedInHome(session!.role)} replace />
 }
 
 function RequireSession() {
