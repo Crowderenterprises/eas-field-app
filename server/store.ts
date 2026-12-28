@@ -3236,7 +3236,39 @@ export class Store {
       return { ignored: true as const, reason: 'test' }
     }
     const object = body.data?.object
-    if (body.type === 'payment_intent.succeeded' || body.type === 'charge.succeeded') {
+    if (body.type === 'charge.refunded') {
+      const charge = object as { id?: string; payment_intent?: string | { id?: string }; amount_refunded?: number } | undefined
+      const chargeId = charge?.id ?? ''
+      const intentId = typeof charge?.payment_intent === 'string' ? charge.payment_intent : charge?.payment_intent?.id ?? ''
+      const refundedCents = charge?.amount_refunded
+      if ((!chargeId && !intentId) || typeof refundedCents !== 'number' || !Number.isInteger(refundedCents) || refundedCents <= 0) {
+        return { ignored: true as const, reason: 'no_refund_amount' }
+      }
+      const totalRefunded = round2(refundedCents / 100)
+      return this.update((data) => {
+        const payment = data.payments.find((entry) => entry.status === 'succeeded' && (
+          (intentId && entry.reference === intentId) || (chargeId && entry.reference === chargeId)
+        ))
+        if (!payment) return { ignored: true as const, reason: 'payment_not_found' }
+        const already = payment.refundedAmount ?? 0
+        const originalTotal = round2(payment.amount + payment.surcharge + payment.tip)
+        const targetRefunded = round2(Math.min(originalTotal, totalRefunded))
+        if (targetRefunded <= already + 0.001) return { ignored: true as const, reason: 'duplicate' }
+        const delta = round2(targetRefunded - already)
+        const remainingSurcharge = round2(payment.surcharge - (payment.surchargeRefunded ?? 0))
+        const surchargePart = Math.min(remainingSurcharge, proportionalSurchargeRefund(payment.surcharge, originalTotal, delta))
+        payment.refundedAmount = targetRefunded
+        payment.surchargeRefunded = round2((payment.surchargeRefunded ?? 0) + surchargePart)
+        const invoice = (data.invoices ?? []).find((row) => row.paymentId === payment.id)
+        if (invoice) {
+          invoice.surcharge = round2(Math.max(0, payment.surcharge - (payment.surchargeRefunded ?? 0)))
+          invoice.total = round2(Math.max(0, originalTotal - payment.refundedAmount))
+        }
+        audit(data, 'payment', `Stripe webhook refund ${delta.toFixed(2)} on ${payment.reference} (total refunded ${targetRefunded.toFixed(2)}).`)
+        return { refunded: true as const, paymentId: payment.id, refundedAmount: payment.refundedAmount }
+      })
+    }
+        if (body.type === 'payment_intent.succeeded' || body.type === 'charge.succeeded') {
       const inPerson = this.inPersonEvent(body.type, object)
       if (inPerson) return this.recordInPersonPayment(inPerson)
     }

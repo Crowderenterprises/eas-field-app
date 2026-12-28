@@ -106,19 +106,22 @@ export function stripeModeReady(env: NodeJS.ProcessEnv = process.env): boolean {
 
 export function verifyStripeWebhook(rawBody: string, header: string, secret: string, now = Date.now()): boolean {
   if (!secret.trim() || !header || !rawBody) return false
-  const parts = Object.fromEntries(header.split(',').map((part) => {
+  let timestamp = NaN
+  const signatures: string[] = []
+  for (const part of header.split(',')) {
     const [key, ...rest] = part.trim().split('=')
-    return [key, rest.join('=')]
-  }))
-  const timestamp = Number(parts.t)
-  const signature = parts.v1 ?? ''
-  if (!Number.isFinite(timestamp) || !signature) return false
+    const value = rest.join('=')
+    if (key === 't') timestamp = Number(value)
+    if (key === 'v1' && value) signatures.push(value)
+  }
+  if (!Number.isFinite(timestamp) || signatures.length === 0) return false
   if (Math.abs(now / 1000 - timestamp) > 300) return false
   const expected = createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')
   const left = Buffer.from(expected, 'utf8')
-  const right = Buffer.from(signature, 'utf8')
-  if (left.length !== right.length) return false
-  return timingSafeEqual(left, right)
+  return signatures.some((signature) => {
+    const right = Buffer.from(signature, 'utf8')
+    return left.length === right.length && timingSafeEqual(left, right)
+  })
 }
 
 export function stripeCheckoutUrl(url: string): boolean {

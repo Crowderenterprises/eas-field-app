@@ -24,7 +24,7 @@ export function jobMoney(data: StoreData, job: Job): JobMoney {
   const payments = data.payments.filter((p) => p.jobId === job.id)
   const links = data.links.filter((l) => l.jobId === job.id)
   const succeeded = payments.filter((p) => p.status === 'succeeded')
-  const paidAmount = round2(succeeded.reduce((sum, p) => sum + p.amount, 0))
+  const paidAmount = round2(succeeded.reduce((sum, p) => sum + netService(p), 0))
   const tipAmount = round2(succeeded.reduce((sum, p) => sum + p.tip, 0))
   const balance = round2(Math.max(0, price - paidAmount))
   const pending = payments.some((p) => p.status === 'pending')
@@ -108,14 +108,16 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
       expressJobs.set(job.id, group)
       continue
     }
-    const partner = moneyMul(payment.amount, data.settings.misterBrushSplit)
+    const service = netService(payment)
+    const refunded = serviceRefund(payment)
+    const partner = moneyMul(service, data.settings.misterBrushSplit)
     const terms = job.payTerms
     const rate = terms?.commissionRate ?? tech.commissionRate
     const payMode = terms?.mode ?? tech.payMode ?? 'percent'
     const jobTotal = jobPrice(job)
     const materials = payMode === 'percent_after_materials' ? round2(materialsTotal(job, data.catalog)) : 0
-    const materialsShare = jobTotal > 0 ? round2(materials * (payment.amount / jobTotal)) : 0
-    const commissionable = round2(Math.max(0, payment.amount - materialsShare))
+    const materialsShare = jobTotal > 0 ? round2(materials * (service / jobTotal)) : 0
+    const commissionable = round2(Math.max(0, service - materialsShare))
     const commissionBase = round2(Math.max(0, commissionable - partner))
     let commission = moneyMul(commissionBase, rate)
     let calculation = `${payModeLabel(payMode)}. Job total ${jobTotal.toFixed(2)} before tips and the card fee. Commission base ${commissionBase.toFixed(2)} at ${Math.round(rate * 100)}%.`
@@ -133,6 +135,7 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
         calculation = `${payModeLabel('flat')}. Flat pay ${commission.toFixed(2)} for this job.`
       }
     }
+    if (refunded > 0) calculation += ` Refunded services ${refunded.toFixed(2)} came off first.`
     calculation += ` Mister Brush share ${partner.toFixed(2)} came off first.`
     lines.push({
       paymentId: payment.id,
@@ -141,7 +144,7 @@ export function techStatement(data: StoreData, techId: string, week?: PayWeek) {
       date: job.date,
       customerId: job.customerId,
       source: job.source,
-      amount: payment.amount,
+      amount: service,
       tip: payment.tip,
       partner,
       commission,
@@ -238,9 +241,9 @@ export function cashLedger(data: StoreData, techId: string, earned: number, week
 export function payoutBreakdown(data: StoreData, techId: string, week?: PayWeek) {
   const statement = techStatement(data, techId, week)
   if (!statement) return null
-  const expressJobIds = new Set(data.jobs.filter((job) => job.techId === techId && job.source !== 'mister_brush' && !job.paymentUnknown && !settledOutsideApp(job, data)).map((job) => job.id))
+  const techJobIds = new Set(data.jobs.filter((job) => job.techId === techId && !job.paymentUnknown && !settledOutsideApp(job, data)).map((job) => job.id))
   const refunds = round2(data.payments
-    .filter((payment) => payment.status === 'succeeded' && expressJobIds.has(payment.jobId) && inPayWeek(payment, week))
+    .filter((payment) => payment.status === 'succeeded' && techJobIds.has(payment.jobId) && inPayWeek(payment, week))
     .reduce((sum, payment) => sum + serviceRefund(payment), 0))
   const jobs = new Set(statement.lines.map((line) => line.jobId)).size
   const collected = round2(statement.lines.reduce((sum, line) => sum + line.amount, 0))
@@ -271,7 +274,7 @@ export function payoutGrandTotal(data: StoreData, week?: PayWeek) {
 
 export function settlementReport(data: StoreData, start: string, end: string) {
   const jobs = data.jobs
-    .filter((job) => job.source === 'mister_brush' && job.date >= start && job.date <= end)
+    .filter((job) => job.status !== 'cancelled' && job.source === 'mister_brush' && job.date >= start && job.date <= end)
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
   const settled = jobs.filter((job) => settledOutsideApp(job, data))
   const rows = jobs.filter((job) => !settledOutsideApp(job, data)).map((job) => {
@@ -309,7 +312,7 @@ export function dashboard(data: StoreData, todayISO: string): Dashboard {
     return day >= week.start && day <= week.end
   }
   const weekPayments = data.payments.filter((p) => p.status === 'succeeded' && inWeek(p.createdAt))
-  const revenue = round2(weekPayments.reduce((sum, p) => sum + p.amount, 0))
+  const revenue = round2(weekPayments.reduce((sum, p) => sum + netService(p), 0))
   const tips = round2(weekPayments.reduce((sum, p) => sum + p.tip, 0))
   const open = data.jobs.filter((job) => job.status === 'completed' && jobMoney(data, job).balance > 0 && jobMoney(data, job).state !== 'unknown')
   const unpaid = round2(open.reduce((sum, job) => sum + jobMoney(data, job).balance, 0))
@@ -322,7 +325,7 @@ export function dashboard(data: StoreData, todayISO: string): Dashboard {
     revenue: round2(
       data.payments
         .filter((p) => p.status === 'succeeded' && payDay(p.createdAt) === date)
-        .reduce((sum, p) => sum + p.amount, 0),
+        .reduce((sum, p) => sum + netService(p), 0),
     ),
   }))
   return {
