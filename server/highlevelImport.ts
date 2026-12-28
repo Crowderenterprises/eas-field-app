@@ -627,7 +627,7 @@ function correctUntouchedImportPrice(data: StoreData, job: Job, booked: BookedPr
   data.activity.push({
     id: `act_price_${job.id}_${now.getTime()}`.slice(0, 60),
     jobId: job.id,
-    text: `Price set to the booked price ${booked.price.toFixed(2)} from HighLevel (was the imported default ${previous.toFixed(2)}).`,
+    text: `Price set to the booked price $${booked.price.toFixed(2)} from HighLevel (was the imported default $${previous.toFixed(2)}).`,
     createdAt: now.toISOString(),
   })
   return true
