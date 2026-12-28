@@ -6274,7 +6274,7 @@ export class Store {
     const cache = new FetchCache(fetchImpl)
     const applyPull = async (data: StoreData, reads: typeof fetch) => {
       const beforePull = JSON.stringify(data)
-      const result = applyImportedAppointments(data, pulled.events, pulled.contacts)
+      const result = applyImportedAppointments(data, pulled.events, pulled.contacts, new Date(), process.env, { opportunities: pulled.opportunities })
       if (!sampleDataOn()) {
         const missing = await reconcileMissingWindowAppointments(data, pulledAppointmentIds(pulled.events), process.env, reads)
         result.updated += missing.updated

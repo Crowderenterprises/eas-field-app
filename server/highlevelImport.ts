@@ -161,13 +161,129 @@ function inferMisterBrushCatalogId(event: RemoteEvent, contact: RemoteContact | 
   return fallback
 }
 
-function lineFor(catalog: CatalogItem[], catalogId: string, price: number | null, jobId: string) {
+export type RemoteOpportunity = {
+  id?: string
+  name?: string
+  contactId?: string
+  contact?: { id?: string }
+  pipelineId?: string
+  status?: string
+  monetaryValue?: number | string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export type BookedPrice = {
+  price: number
+  coupon: boolean
+  source: 'opportunity' | 'note' | 'calendar' | 'catalog'
+  /** The opportunity value and the appointment text name different prices. */
+  conflict: boolean
+}
+
+type MoneyMention = { amount: number; coupon: boolean; estimate: boolean }
+
+const MONEY = /\$\s*([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)/g
+
+/** Dollar amounts written in text. Amounts that belong to an estimate are flagged so they are not taken as the booked price. */
+export function moneyMentions(text: string): MoneyMention[] {
+  const out: MoneyMention[] = []
+  const source = String(text ?? '')
+  for (const match of source.matchAll(MONEY)) {
+    const amount = Number(match[1].replace(/,/g, ''))
+    if (!Number.isFinite(amount)) continue
+    const index = match.index ?? 0
+    const before = source.slice(Math.max(0, index - 32), index).toLowerCase()
+    const after = source.slice(index + match[0].length, index + match[0].length + 16).toLowerCase()
+    out.push({
+      amount,
+      coupon: /^\s*\)?\s*coupon/.test(after) || /coupon\s*\(?\s*$/.test(before),
+      estimate: /estimate|\best[-\s]?\d/.test(before),
+    })
+  }
+  return out
+}
+
+/** One booked amount from text, or null when there is none or the text names more than one different amount. */
+export function bookedAmountInText(text: string): { amount: number; coupon: boolean } | null {
+  const mentions = moneyMentions(text).filter((mention) => !mention.estimate)
+  if (mentions.length === 0) return null
+  const distinct = new Set(mentions.map((mention) => mention.amount))
+  if (distinct.size !== 1) return null
+  return { amount: mentions[0].amount, coupon: mentions.some((mention) => mention.coupon) }
+}
+
+function opportunityContact(opportunity: RemoteOpportunity): string {
+  return String(opportunity.contactId || opportunity.contact?.id || '').trim()
+}
+
+function opportunityTime(opportunity: RemoteOpportunity): number {
+  const updated = Date.parse(String(opportunity.updatedAt ?? ''))
+  const created = Date.parse(String(opportunity.createdAt ?? ''))
+  return Math.max(Number.isFinite(updated) ? updated : 0, Number.isFinite(created) ? created : 0)
+}
+
+/** Most recent open opportunity for this contact. When a pipeline is given, only that pipeline counts. */
+export function openOpportunityForContact(opportunities: RemoteOpportunity[], contactId: string, pipelineId = ''): RemoteOpportunity | null {
+  if (!contactId) return null
+  const open = opportunities.filter((opportunity) => {
+    if (opportunityContact(opportunity) !== contactId) return false
+    if (String(opportunity.status ?? 'open').trim().toLowerCase() !== 'open') return false
+    if (pipelineId && opportunity.pipelineId && opportunity.pipelineId !== pipelineId) return false
+    return true
+  })
+  open.sort((a, b) => opportunityTime(b) - opportunityTime(a))
+  return open[0] ?? null
+}
+
+/**
+ * Booked price for an imported job, in order:
+ * 1. the contact's most recent open opportunity value, when it is above $0 and the appointment text does not name a different price
+ * 2. one dollar amount in the appointment title or notes
+ * 3. the calendar's fixed price
+ * 4. the catalog price (returned as null so the caller keeps the catalog price)
+ * An opportunity value of $0 means "not set" in HighLevel, so it falls through.
+ */
+export function resolveBookedPrice(input: {
+  opportunity: RemoteOpportunity | null
+  appointmentText: string
+  calendarPrice: number | null
+}): BookedPrice | null {
+  const note = bookedAmountInText(input.appointmentText)
+  const opportunity = input.opportunity
+  const value = opportunity ? Number(opportunity.monetaryValue) : NaN
+  const namePrice = opportunity ? bookedAmountInText(String(opportunity.name ?? '')) : null
+  const hasValue = Boolean(opportunity) && Number.isFinite(value) && value > 0
+  const conflictsWithNote = hasValue && note != null && Math.abs(note.amount - value) > 0.009
+  const conflictsWithName = hasValue && namePrice != null && Math.abs(namePrice.amount - value) > 0.009
+  const conflict = conflictsWithNote || conflictsWithName
+  if (hasValue && !conflict) {
+    return { price: value, coupon: Boolean(note?.coupon || namePrice?.coupon), source: 'opportunity', conflict }
+  }
+  if (note) return { price: note.amount, coupon: note.coupon, source: 'note', conflict }
+  if (namePrice && !hasValue) {
+    return { price: namePrice.amount, coupon: namePrice.coupon, source: 'opportunity', conflict }
+  }
+  if (input.calendarPrice != null) return { price: input.calendarPrice, coupon: false, source: 'calendar', conflict }
+  return null
+}
+
+function priceLabel(price: number): string {
+  return Number.isInteger(price) ? String(price) : price.toFixed(2)
+}
+
+export function couponLineName(baseName: string, price: number): string {
+  const base = baseName.replace(/\s*\(\$?[0-9.,]+\s*coupon\)\s*$/i, '').replace(/\s*\(coupon\)\s*$/i, '').trim()
+  return `${base} ($${priceLabel(price)} coupon)`
+}
+
+function lineFor(catalog: CatalogItem[], catalogId: string, price: number | null, jobId: string, coupon = false) {
   const item = catalog.find((entry) => entry.id === catalogId)
   const amount = price ?? item?.price ?? 0
   return {
     id: `${jobId}_line`,
     catalogId: item?.id ?? null,
-    name: item?.name ?? 'Service',
+    name: coupon && price != null ? couponLineName(item?.name ?? 'Service', amount) : (item?.name ?? 'Service'),
     description: item?.description ?? '',
     price: amount,
     quantity: 1,
@@ -239,6 +355,42 @@ async function pullCalendarEvents(
   return events
 }
 
+/** Read HighLevel opportunities (read only) so imported jobs can use the booked opportunity value. A failed read returns an empty list. */
+export async function fetchOpportunities(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+  requested: string[] = [],
+): Promise<RemoteOpportunity[]> {
+  const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
+  if (!token || !location) return []
+  const out: RemoteOpportunity[] = []
+  let url = `${API}/opportunities/search?location_id=${encodeURIComponent(location)}&limit=100`
+  for (let page = 0; page < 10 && url; page++) {
+    requested.push(url)
+    let response: Response
+    try {
+      response = await highLevelFetch(fetchImpl, url, { headers: headers(token) }, 'opportunities')
+    } catch (error) {
+      bootLog('highlevel-opportunities', { message: error instanceof Error ? error.message : String(error) })
+      return out
+    }
+    if (!response.ok) {
+      bootLog('highlevel-opportunities', { status: response.status })
+      return out
+    }
+    const body = await response.json().catch(() => ({})) as { opportunities?: RemoteOpportunity[]; meta?: { nextPageUrl?: string; startAfter?: number | string; startAfterId?: string } }
+    const rows = body.opportunities ?? []
+    out.push(...rows)
+    const meta = body.meta ?? {}
+    if (rows.length < 100) break
+    if (meta.nextPageUrl) url = meta.nextPageUrl
+    else if (meta.startAfterId) url = `${API}/opportunities/search?location_id=${encodeURIComponent(location)}&limit=100&startAfter=${encodeURIComponent(String(meta.startAfter ?? ''))}&startAfterId=${encodeURIComponent(meta.startAfterId)}`
+    else break
+  }
+  return out
+}
+
 async function loadContacts(events: RemoteEvent[], token: string, fetchImpl: FetchLike, requested: string[]) {
   const contacts = new Map<string, RemoteContact>()
   for (const event of events) {
@@ -277,7 +429,7 @@ export async function fetchUpcomingAppointments(
   env: NodeJS.ProcessEnv,
   fetchImpl: FetchLike,
   now = new Date(),
-): Promise<{ events: RemoteEvent[]; contacts: Map<string, RemoteContact>; requested: string[] }> {
+): Promise<{ events: RemoteEvent[]; contacts: Map<string, RemoteContact>; requested: string[]; opportunities: RemoteOpportunity[] }> {
   const token = env.HIGHLEVEL_TOKEN?.trim() ?? ''
   const location = env.HIGHLEVEL_LOCATION_ID?.trim() ?? ''
   const calendars = importCalendars(env)
@@ -301,7 +453,8 @@ export async function fetchUpcomingAppointments(
     }
   }
   const contacts = await loadContacts(events.filter((event) => !event.deleted), token, fetchImpl, requested)
-  return { events, contacts, requested }
+  const opportunities = await fetchOpportunities(env, fetchImpl, requested)
+  return { events, contacts, requested, opportunities }
 }
 
 /** Page the six allowed calendars from the business start through the end of today. Contacts are not required. */
@@ -431,6 +584,55 @@ function refreshImportedAddress(customer: Customer, contact: RemoteContact | und
   }
 }
 
+/**
+ * A job line that is still exactly what the import wrote: one catalog line at the catalog price, never edited.
+ * Lines edited in the app (price, name, quantity, extra lines) are not untouched.
+ */
+export function untouchedImportLine(data: StoreData, job: Job): boolean {
+  if (job.recordedByName !== 'HighLevel import') return false
+  if (!Array.isArray(job.lines) || job.lines.length !== 1) return false
+  const line = job.lines[0]
+  const item = data.catalog.find((entry) => entry.id === line.catalogId)
+  if (!item) return false
+  if (line.name !== item.name) return false
+  if ((line.quantity || 1) !== 1) return false
+  if (line.changedFromStandard) return false
+  if (line.price !== item.price) return false
+  if ((job.originalLines ?? []).length > 0) return false
+  return true
+}
+
+/**
+ * Correct an imported job that still has the untouched import price to the booked price.
+ * Only upcoming scheduled jobs with no payment, signature, or in-app work. Skipped when the CRM sources disagree.
+ */
+function correctUntouchedImportPrice(data: StoreData, job: Job, booked: BookedPrice | null, now: Date, remoteScheduled = true): boolean {
+  if (!booked || booked.conflict) return false
+  if (booked.source !== 'opportunity' && booked.source !== 'note') return false
+  if (job.status !== 'scheduled' || !remoteScheduled) return false
+  if (job.date < nyDateISO(now)) return false
+  if (job.paySignedAt || job.completedAt || job.arrivedAt) return false
+  if ((data.payments ?? []).some((payment) => payment.jobId === job.id && payment.status !== 'failed')) return false
+  if (hasInAppJobActivity(data, job)) return false
+  if (!untouchedImportLine(data, job)) return false
+  const line = job.lines[0]
+  const item = data.catalog.find((entry) => entry.id === line.catalogId)
+  const nextName = booked.coupon ? couponLineName(item?.name ?? line.name, booked.price) : line.name
+  if (line.price === booked.price && line.name === nextName) return false
+  const previous = line.price
+  line.price = booked.price
+  line.name = nextName
+  line.changedFromStandard = item != null ? booked.price !== item.price : true
+  if (!Array.isArray(data.activity)) data.activity = []
+  data.activity.push({
+    id: `act_price_${job.id}_${now.getTime()}`.slice(0, 60),
+    jobId: job.id,
+    text: `Price set to the booked price ${booked.price.toFixed(2)} from HighLevel (was the imported default ${previous.toFixed(2)}).`,
+    createdAt: now.toISOString(),
+  })
+  return true
+}
+
 const IN_APP_WORK = /Job started|Status set to (completed|started|on my way)|marked completed|Paid job/i
 
 /** In-app payment, arrival, start, signature, photos, or a settled imported visit. */
@@ -542,7 +744,7 @@ export function applyImportedAppointments(
   contacts: Map<string, RemoteContact>,
   now = new Date(),
   env: NodeJS.ProcessEnv = process.env,
-  options: { history?: boolean } = {},
+  options: { history?: boolean; opportunities?: RemoteOpportunity[] } = {},
 ): { created: number; updated: number; cancelled: number } {
   if (!Array.isArray(data.crmLinks)) data.crmLinks = []
   let created = 0
@@ -639,8 +841,18 @@ export function applyImportedAppointments(
         ? 'cancelled'
         : (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled')
     const existing = data.jobs.find((job) => job.id === jobId)
+    const catalogId = calendar.misterBrush ? inferMisterBrushCatalogId(event, contact, calendar.catalogId) : calendar.catalogId
+    const eventText = [event.title, event.notes, event.description].map((part) => String(part ?? '')).join('\n')
+    // Use the appointment's own words first. Contact notes are only read when the appointment names no price.
+    const appointmentText = bookedAmountInText(eventText) || !contact?.notes ? eventText : eventText + '\n' + contact.notes
+    const booked = resolveBookedPrice({
+      opportunity: openOpportunityForContact(options.opportunities ?? [], contactId),
+      appointmentText: appointmentText.trim() ? appointmentText : String(contact?.notes ?? ''),
+      calendarPrice: calendar.price,
+    })
     if (existing) {
       let changed = false
+      if (!history && correctUntouchedImportPrice(data, existing, booked, now, nextStatus === 'scheduled')) changed = true
       const oldDate = existing.date
       if (existing.date !== date) {
         existing.date = date
@@ -711,7 +923,7 @@ export function applyImportedAppointments(
       end: endText,
       status: nextStatus,
       source: brush ? 'mister_brush' : 'direct',
-      lines: [lineFor(data.catalog, calendar.misterBrush ? inferMisterBrushCatalogId(event, contact, calendar.catalogId) : calendar.catalogId, calendar.price, jobId)],
+      lines: [lineFor(data.catalog, catalogId, booked ? booked.price : calendar.price, jobId, Boolean(booked?.coupon))],
       customerNotes: visitNote(event, contact),
       officeNotes: brush ? 'Mister Brush - do not text' : `Imported from ${calendar.name}.`,
       createdAt: now.toISOString(),
