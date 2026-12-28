@@ -611,8 +611,8 @@ function amountOf(value: unknown, label = 'Amount'): number {
 
 function linePriceOf(value: unknown): number {
   const n = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(n) || n < 1 || n > 20000) {
-    throw new HttpError(400, 'Line price needs to be between $1 and $20,000.')
+  if (!Number.isFinite(n) || n < 0 || (n > 0 && n < 1) || n > 20000) {
+    throw new HttpError(400, 'Line price needs to be $0 or between $1 and $20,000.')
   }
   return round2(n)
 }
@@ -1106,8 +1106,11 @@ export class Store {
   }
 
   static async open(file: string): Promise<Store> {
-    bootLog('open', { status: 'started', sampleData: sampleDataOn(), highlevel: highlevelImportOn(), postgres: Boolean(process.env.DATABASE_URL) })
-    const url = process.env.DATABASE_URL
+    const runningTests = Boolean(process.env.NODE_TEST_CONTEXT) || process.argv.includes('--test') || process.execArgv.includes('--test')
+    const url = runningTests && process.env.DATABASE_URL !== process.env.GOLIVE_TEST_DATABASE_URL
+      ? undefined
+      : process.env.DATABASE_URL
+    bootLog('open', { status: 'started', sampleData: sampleDataOn(), highlevel: highlevelImportOn(), postgres: Boolean(url) })
     if (!url && pilotMemory()) {
       const store = new Store(file, { backend: 'memory' })
       bootLog('storage', { status: 'ok', backend: 'memory', jobs: store.data.jobs.length })
@@ -1376,13 +1379,25 @@ export class Store {
             weekCashHeld: weekStatement?.cashHeld ?? 0,
             weekHandedIn: weekStatement?.handedIn ?? 0,
             weekNet: weekStatement?.net ?? 0,
-            lines: (weekStatement?.lines ?? statement.lines).map((line) => ({
-              ...line,
-              techId,
-              source: 'direct' as const,
-              partner: 0,
-              calculation: line.partner ? `Commission ${line.commission.toFixed(2)}.` : line.calculation,
-            })),
+            lines: (weekStatement?.lines ?? statement.lines).map((line) => {
+              const hideBreakdown = line.source === 'mister_brush' || line.partner > 0
+              return {
+                ...line,
+                techId,
+                source: 'direct' as const,
+                partner: 0,
+                ...(hideBreakdown
+                  ? {
+                    amount: 0,
+                    jobTotal: 0,
+                    commissionBase: 0,
+                    rate: 0,
+                    hideBreakdown: true,
+                    calculation: `Commission ${line.commission.toFixed(2)}.`,
+                  }
+                  : {}),
+              }
+            }),
           }]
         })
         : undefined
@@ -4343,9 +4358,10 @@ export class Store {
     })
   }
 
-  payoutCsv(weekStartRaw: string, techIdRaw?: string) {
+  payoutCsv(weekStartRaw: string, techIdRaw?: string, demoRole?: string | null) {
     financeOnly()
     const viewer = currentViewer()
+    const technician = viewer?.role === 'technician' || (!viewer && demoRole === 'technician')
     const weekStart = text(weekStartRaw, 10)
     if (!/^\d{4}-\d{2}-\d{2}$/.test(weekStart)) throw new HttpError(400, 'Pick a pay week.')
     const requested = techIdRaw ? text(techIdRaw, 40) : ''
@@ -4359,7 +4375,7 @@ export class Store {
         start: weekStart,
         end: weekEnd,
         payoutDate: payoutDateForWeek(weekEnd, data.settings.payoutWeekday),
-      }, techId || undefined)
+      }, techId || undefined, { techView: technician })
     })
   }
 
@@ -5748,6 +5764,7 @@ export class Store {
     let imported: { mode: 'imported'; created: number; updated: number; cancelled: number }
     try {
       imported = await this.update(async (data) => {
+        const beforePull = JSON.stringify(data)
         const result = applyImportedAppointments(data, pulled.events, pulled.contacts)
         if (!sampleDataOn()) {
           const missing = await reconcileMissingWindowAppointments(data, pulledAppointmentIds(pulled.events), process.env, fetchImpl)
@@ -5757,14 +5774,16 @@ export class Store {
           restoreImportedCompletions(data)
           await rebuildPaymentsFromStripe(data, process.env, fetchImpl)
         }
-        data.syncPlan.push({
-          id: uid('sync'),
-          direction: 'in',
-          kind: 'pull',
-          summary: `Imported ${result.created} HighLevel appointments. Read only. Nothing was written back.`,
-          wouldSend: false,
-          createdAt: new Date().toISOString(),
-        })
+        if (result.created > 0 || result.updated > 0 || result.cancelled > 0 || JSON.stringify(data) !== beforePull) {
+          data.syncPlan.push({
+            id: uid('sync'),
+            direction: 'in',
+            kind: 'pull',
+            summary: `Imported ${result.created} HighLevel appointments. Read only. Nothing was written back.`,
+            wouldSend: false,
+            createdAt: new Date().toISOString(),
+          })
+        }
         return { mode: 'imported' as const, ...result }
       })
     } finally {

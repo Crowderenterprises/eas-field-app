@@ -65,6 +65,7 @@ export type StatementLine = {
   payMode: PayMode
   rate: number
   calculation: string
+  hideBreakdown?: boolean
 }
 
 function tipShareFor(tech: NonNullable<ReturnType<typeof techRecord>>, job: Job | undefined, tip: number): number {
@@ -277,15 +278,38 @@ export function settlementReport(data: StoreData, start: string, end: string) {
     .filter((job) => job.status !== 'cancelled' && job.source === 'mister_brush' && job.date >= start && job.date <= end)
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
   const settled = jobs.filter((job) => settledOutsideApp(job, data))
+  const statementByTech = new Map<string, ReturnType<typeof techStatement>>()
+  const techPayForJob = (job: Job) => {
+    if (!job.techId) return 0
+    if (!statementByTech.has(job.techId)) statementByTech.set(job.techId, techStatement(data, job.techId))
+    const statement = statementByTech.get(job.techId)
+    if (!statement) return 0
+    return round2(statement.lines.filter((line) => line.jobId === job.id).reduce((sum, line) => sum + line.commission, 0))
+  }
   const rows = jobs.filter((job) => !settledOutsideApp(job, data)).map((job) => {
     const money = jobMoney(data, job)
     const owed = moneyMul(money.paidAmount, data.settings.misterBrushSplit)
-    return { job, money, owed }
+    const tech = job.techId ? techRecord(data, job.techId) : null
+    const techRate = job.payTerms?.commissionRate ?? tech?.commissionRate ?? 0
+    const techPay = techPayForJob(job)
+    const ownerKeeps = round2(Math.max(0, money.paidAmount - owed - techPay))
+    return {
+      job,
+      money,
+      owed,
+      techId: job.techId,
+      techName: tech?.name ?? 'Unassigned',
+      techRate,
+      techPay,
+      ownerKeeps,
+    }
   })
   const owed = round2(rows.reduce((sum, row) => sum + row.owed, 0))
   const collected = round2(rows.reduce((sum, row) => sum + row.money.paidAmount, 0))
+  const techPay = round2(rows.reduce((sum, row) => sum + row.techPay, 0))
+  const ownerKeeps = round2(rows.reduce((sum, row) => sum + row.ownerKeeps, 0))
   const marked = data.settlements.find((s) => s.start === start && s.end === end) ?? null
-  return { start, end, rows, settled, owed, collected, marked }
+  return { start, end, rows, settled, owed, collected, techPay, ownerKeeps, marked }
 }
 
 export type Dashboard = {

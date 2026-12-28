@@ -154,7 +154,7 @@ export function PayHub() {
           {(linkNote || (payLink && !payLink.sentVia)) && (
             <p className="small" data-testid="pay-link-note">{linkNote || (payLinkSkip ? `Not texted. ${payLinkSkip}.` : 'Not texted')}</p>
           )}
-          {isDnd(job) && <p className="small" data-testid="pay-link-skip">{job.source === 'mister_brush' ? 'Not texted. Mister Brush.' : 'Not texted. Do not disturb.'}</p>}
+          {isDnd(job) && <p className="small" data-testid="pay-link-skip">{session?.role === 'office' && job.source === 'mister_brush' ? 'Not texted. Mister Brush.' : 'Not texted. Do not disturb.'}</p>}
           <section className="card stack" data-testid="take-payment-zelle">
             <ZellePanel
               name={data.settings.zelleName || 'CROWDER AIR SOLUTIONS LLC'}
@@ -699,7 +699,7 @@ export function LinkFlow() {
       {dnd ? (
         <div className="card stack">
           <strong>Do not text or email this customer.</strong>
-          <p>{session?.role === 'technician' ? 'They can still pay on this phone.' : 'Mister Brush jobs are do-not-disturb. They can still pay on this phone.'}</p>
+          <p>{session?.role === 'office' && job.source === 'mister_brush' ? 'Mister Brush jobs are do-not-disturb. They can still pay on this phone.' : 'They can still pay on this phone.'}</p>
         </div>
       ) : (
         <>

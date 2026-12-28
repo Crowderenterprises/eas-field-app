@@ -1,4 +1,5 @@
 import { jobPayCode } from '../shared/jobNumber.ts'
+import { scrubPartnerText } from '../shared/partnerPrivacy.ts'
 import { jobPrice, payoutBreakdown, techStatement } from '../shared/selectors.ts'
 import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import type { StoreData } from '../shared/types.ts'
@@ -42,7 +43,8 @@ export function invoicesCsv(data: StoreData) {
   )
 }
 
-export function payoutsCsv(data: StoreData, week: { start: string; end: string; payoutDate?: string }, techId?: string) {
+export function payoutsCsv(data: StoreData, week: { start: string; end: string; payoutDate?: string }, techId?: string, options?: { techView?: boolean }) {
+  const techView = options?.techView === true
   const techs = data.techs.filter((tech) => tech.active && (!techId || tech.id === techId))
   const rows: Array<Array<string | number | null | undefined>> = []
   for (const tech of techs) {
@@ -70,6 +72,7 @@ export function payoutsCsv(data: StoreData, week: { start: string; end: string; 
     ])
     for (const line of statement.lines) {
       const job = data.jobs.find((entry) => entry.id === line.jobId)
+      const hideMath = techView && (line.source === 'mister_brush' || line.partner > 0)
       rows.push([
         tech.name,
         week.start,
@@ -77,7 +80,7 @@ export function payoutsCsv(data: StoreData, week: { start: string; end: string; 
         week.payoutDate ?? '',
         status,
         '',
-        line.amount.toFixed(2),
+        hideMath ? '' : line.amount.toFixed(2),
         line.commission.toFixed(2),
         line.tip.toFixed(2),
         '',
@@ -86,7 +89,7 @@ export function payoutsCsv(data: StoreData, week: { start: string; end: string; 
         line.jobCode || (job ? jobPayCode(job) : line.jobId),
         line.date,
         data.customers.find((customer) => customer.id === line.customerId)?.name ?? '',
-        line.calculation,
+        hideMath ? '' : (techView ? scrubPartnerText(line.calculation) : line.calculation),
       ])
     }
     for (const job of data.jobs.filter((entry) => entry.techId === tech.id && settledOutsideApp(entry, data) && entry.date >= week.start && entry.date <= week.end)) {
@@ -110,10 +113,11 @@ export function payoutsCsv(data: StoreData, week: { start: string; end: string; 
       ])
     }
   }
-  return table(
+  const csv = table(
     ['technician', 'weekStart', 'weekEnd', 'payDate', 'status', 'jobs', 'services', 'commission', 'tips', 'refunds', 'cashHeldByTech', 'net', 'job', 'jobDate', 'customer', 'calculation'],
     rows,
   )
+  return techView ? scrubPartnerText(csv) : csv
 }
 
 export function paymentsCsv(data: StoreData) {

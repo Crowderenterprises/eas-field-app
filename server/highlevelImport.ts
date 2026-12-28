@@ -152,8 +152,8 @@ function normalizeState(raw: string | undefined, fallback = ''): string {
   return value.slice(0, 2).toUpperCase()
 }
 
-function inferMisterBrushCatalogId(event: RemoteEvent, fallback: string): string {
-  const text = `${event.title ?? ''} ${event.notes ?? ''} ${event.description ?? ''}`.toLowerCase()
+function inferMisterBrushCatalogId(event: RemoteEvent, contact: RemoteContact | undefined, fallback: string): string {
+  const text = `${event.title ?? ''} ${event.notes ?? ''} ${event.description ?? ''} ${contact?.notes ?? ''}`.toLowerCase()
   if (/air\s*duct|\bduct\b/.test(text)) return 'cat_duct'
   if (/dryer\s*vent|\bdryer\b/.test(text)) return 'cat_dryer'
   if (/inspect/.test(text) && !/sweep|chimney/.test(text)) return 'cat_inspect'
@@ -709,7 +709,7 @@ export function applyImportedAppointments(
       end: endText,
       status: nextStatus,
       source: brush ? 'mister_brush' : 'direct',
-      lines: [lineFor(data.catalog, calendar.misterBrush ? inferMisterBrushCatalogId(event, calendar.catalogId) : calendar.catalogId, calendar.price, jobId)],
+      lines: [lineFor(data.catalog, calendar.misterBrush ? inferMisterBrushCatalogId(event, contact, calendar.catalogId) : calendar.catalogId, calendar.price, jobId)],
       customerNotes: visitNote(event, contact),
       officeNotes: brush ? 'Mister Brush - do not text' : `Imported from ${calendar.name}.`,
       createdAt: now.toISOString(),

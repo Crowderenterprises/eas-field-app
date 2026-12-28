@@ -91,12 +91,14 @@ export async function withLockedDocument<T>(
   try {
     const locked = await db.query(LOCK_SQL, ['live'])
     const current = (locked.rows[0]?.document as StoreData | undefined) ?? null
+    const beforeJson = current ? JSON.stringify(current) : null
     const version = Number(locked.rows[0]?.version ?? 0)
     const next = await fn(current)
+    const afterJson = JSON.stringify(next.data)
     if (!current) {
-      await db.query(UPSERT_SQL, ['live', JSON.stringify(next.data)])
-    } else {
-      const updated = await db.query(VERSIONED_UPDATE_SQL, ['live', JSON.stringify(next.data), version])
+      await db.query(UPSERT_SQL, ['live', afterJson])
+    } else if (afterJson !== beforeJson) {
+      const updated = await db.query(VERSIONED_UPDATE_SQL, ['live', afterJson, version])
       if ((updated.rowCount ?? 0) < 1) throw new Error('The saved copy is out of date. Reload and try again.')
     }
     await db.query('COMMIT')

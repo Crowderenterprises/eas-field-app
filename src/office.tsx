@@ -1082,9 +1082,11 @@ export function SettlementPage() {
       </div>
       <h2>Mister Brush Sunday settlement</h2>
       <p className="muted">Mister Brush is owed {Math.round(data.settings.misterBrushSplit * 100)}% of what was actually collected. This partner split stays on Sunday and is not shown to technicians. Uncollected jobs are listed and not owed yet.</p>
-      <section className="stats">
+      <section className="stats" data-testid="mb-weekly-breakdown">
         <article className="stat"><span>Collected</span><b className="money">{money(report.collected)}</b></article>
-        <article className="stat"><span>Owed to Mister Brush</span><b className="money">{money(report.owed)}</b></article>
+        <article className="stat"><span>Mister Brush share</span><b className="money">{money(report.owed)}</b></article>
+        <article className="stat"><span>Tech pay</span><b className="money">{money(report.techPay)}</b></article>
+        <article className="stat"><span>Owner keeps</span><b className="money">{money(report.ownerKeeps)}</b></article>
       </section>
       {report.rows.length === 0 && report.settled.length === 0 && <p className="muted">No Mister Brush jobs this week.</p>}
       {report.settled.map((job) => {
@@ -1099,9 +1101,10 @@ export function SettlementPage() {
       {report.rows.map((row) => {
         const customer = data.customers.find((item) => item.id === row.job.customerId)
         return (
-          <article key={row.job.id} className="card">
-            <div className="between"><strong>{customer?.name}</strong><span className="money">{money(row.owed)}</span></div>
-            <p className="muted">{formatDay(row.job.date, false)} · collected {money(row.money.paidAmount)} · {row.money.state}</p>
+          <article key={row.job.id} className="card" data-testid={`mb-row-${row.job.id}`}>
+            <div className="between"><strong>{customer?.name}</strong><span className="money">MB {money(row.owed)}</span></div>
+            <p className="muted">{formatDay(row.job.date, false)} · {row.techName} · collected {money(row.money.paidAmount)} · {row.money.state}</p>
+            <p className="small muted">Mister Brush {money(row.owed)} · Tech pay {money(row.techPay)} · Owner keeps {money(row.ownerKeeps)}</p>
           </article>
         )
       })}
@@ -1109,7 +1112,7 @@ export function SettlementPage() {
         <p className="card">{report.marked.note}</p>
       ) : (
         <button className="btn" type="button" disabled={save.pending} onClick={() => save.run(() => save.post('/api/settlements', { start: report.start, end: report.end }))}>
-          Mark this Sunday settled (demo)
+          {data.sampleData ? 'Mark this Sunday settled (demo)' : 'Mark this Sunday settled'}
         </button>
       )}
       <ActionError message={save.error} />

@@ -183,6 +183,7 @@ export function JobDetail() {
   const address = customer ? formatAddress(customer) : ''
   const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer?.geocodeApproximate ? undefined : customer)
   const dnd = isDnd(job)
+  const officeMb = session?.role === 'office' && job.source === 'mister_brush'
   const photos = data.photos.filter((photo) => photo.jobId === job.id)
   const hasBefore = photos.some((photo) => photo.kind === 'before')
   const hasAfter = photos.some((photo) => photo.kind === 'after')
@@ -223,7 +224,7 @@ export function JobDetail() {
         <p>{address}</p>
         <p className="muted">{formatWindow(job.start, job.end)}</p>
         {notes && <p className="show-notes" data-testid="job-notes">{notes}</p>}
-        {dnd && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
+        {dnd && session?.role === 'office' && <p className="small">{officeMb ? 'Mister Brush - do not text' : 'Do not text'}</p>}
         {settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
         <div className="show-contact">
           {call ? <a href={call} data-testid="job-call">Call</a> : <span>Call</span>}
@@ -352,7 +353,7 @@ export function JobDetail() {
           {(linkNote || (payLink && !payLink.sentVia)) && (
             <p className="small" data-testid="pay-link-note">{linkNote || (payLinkSkip ? `Not texted. ${payLinkSkip}.` : 'Not texted')}</p>
           )}
-          {dnd && <p className="small" data-testid="pay-link-skip">{job.source === 'mister_brush' ? 'Not texted. Mister Brush.' : 'Not texted. Do not disturb.'}</p>}
+          {dnd && <p className="small" data-testid="pay-link-skip">{officeMb ? 'Not texted. Mister Brush.' : 'Not texted. Do not disturb.'}</p>}
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/pay`} data-testid="show-zelle-qr">Zelle</Link>
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/zelle`} data-testid="zelle-pending-link">Customer sent Zelle</Link>
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/cash`} data-testid="job-cash">Cash</Link>

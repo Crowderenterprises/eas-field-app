@@ -1,3 +1,4 @@
+import { hidePartnerFromTech } from '../shared/partnerPrivacy.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, StoreData } from '../shared/types.ts'
 
@@ -71,7 +72,7 @@ export function scopeDispatcher(data: StoreData): StoreData {
     signedTotal: null,
     payTerms: null,
   }))
-  return stripMoney({
+  return hidePartnerFromTech(stripMoney({
     ...data,
     jobs,
     payments: [],
@@ -106,7 +107,7 @@ export function scopeDispatcher(data: StoreData): StoreData {
     sessions: [],
     googleAllowlist: [],
     activity: data.activity.filter((entry) => !/\$\d/.test(entry.text) && !/commission|payout|zelle|invoice|surcharge|tip|cash/i.test(entry.text)),
-  })
+  }))
 }
 
 export function dispatcherMayCall(method: string, pathName: string) {

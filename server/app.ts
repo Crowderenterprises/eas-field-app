@@ -202,7 +202,7 @@ export function createApp(dataFile: string, existing?: Store) {
       const office = viewer?.role === 'office' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'office')
       if (customerFacing || office) body = stripHomeKeys(body)
       if (technician && !customerFacing) return send(hidePartnerFromTech(body))
-      if (dispatcher) return send(stripMoney(body))
+      if (dispatcher) return send(hidePartnerFromTech(stripMoney(body)))
       return send(body)
     }) as typeof res.json
     next()
@@ -763,7 +763,7 @@ export function createApp(dataFile: string, existing?: Store) {
   }))
 
   app.get('/api/payouts.csv', asyncRoute(async (req, res) => {
-    const csv = await store.payoutCsv(String(req.query.start ?? ''), String(req.query.techId ?? ''))
+    const csv = await store.payoutCsv(String(req.query.start ?? ''), String(req.query.techId ?? ''), req.get('x-demo-role'))
     res.setHeader('content-type', 'text/csv; charset=utf-8')
     res.setHeader('content-disposition', 'attachment; filename="payout.csv"')
     res.send(csv)
@@ -793,16 +793,16 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     const viewer = currentViewer()
-    const technician = viewer?.role === 'technician' || (!viewer && authPlan().mode === 'demo' && _req.get('x-demo-role') === 'technician')
+    const hidePartner = viewer?.role === 'technician' || viewer?.role === 'dispatcher' || (!viewer && authPlan().mode === 'demo' && (_req.get('x-demo-role') === 'technician' || _req.get('x-demo-role') === 'dispatcher'))
     if (error instanceof HttpError || error instanceof AccessError) {
-      const body: Record<string, unknown> = { error: technician ? scrubPartnerText(error.message) : error.message }
+      const body: Record<string, unknown> = { error: hidePartner ? scrubPartnerText(error.message) : error.message }
       if (error instanceof HttpError && error.extra) Object.assign(body, error.extra)
       res.status(error.status).json(body)
       return
     }
     const message = error instanceof Error ? error.message : 'Something went wrong.'
     void store.recordServerError(error, _req.path).catch(() => undefined)
-    res.status(500).json({ error: technician ? scrubPartnerText(message) : message })
+    res.status(500).json({ error: hidePartner ? scrubPartnerText(message) : message })
   })
 
   return { app, store }

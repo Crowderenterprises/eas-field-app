@@ -350,7 +350,7 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
         <p className="small muted">Cash tips stay with the technician. They are shown here and are not added or subtracted. Tips go 100% to this technician.</p>
         <details data-testid="how-calculated">
           <summary>How this is calculated</summary>
-          <p className="small">Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds stay out of that base, and a refunded service amount reduces it. The office sets each technician’s rate. The current default is 30%. Commission is rounded to the cent once per job. Mister Brush jobs keep the existing split: the partner share comes off first, and that commission math is unchanged.</p>
+          <p className="small">Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds stay out of that base, and a refunded service amount reduces it. The office sets each technician’s rate. The current default is 30%. Commission is rounded to the cent once per job.{techView ? '' : ' Mister Brush jobs keep the existing split: the partner share comes off first, and that commission math is unchanged.'}</p>
           <p className="small">Net = commission + tips on card, tap, and Zelle − cash held. Cash held is cash collected for jobs, minus cash handed in. A cash tip stays with the technician.</p>
         </details>
         <div className="between"><span>Sample payouts</span><span className="money">{money(statement.paidOut)}</span></div>
@@ -358,11 +358,18 @@ export function Statement({ techId, allowPayout = false }: { techId: string; all
       </section>
       {(techView ? statement.lines : (weekStatement?.lines ?? [])).map((line) => {
         const customer = data.customers.find((item) => item.id === line.customerId)
+        const hideMath = techView && Boolean(line.hideBreakdown)
         return (
           <article key={line.paymentId} className="card" data-testid={`job-line-${line.jobId}`}>
             <div className="between"><strong>{line.jobCode} · {customer?.name}</strong><span className="money">{money(line.commission)}</span></div>
-            <p className="muted">{formatDay(line.date, false)} · services {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
-            <p className="small muted">{line.calculation}</p>
+            {hideMath ? (
+              <p className="muted">{formatDay(line.date, false)}{line.tip > 0 ? ` · tip ${money(line.tip)}` : ''}</p>
+            ) : (
+              <>
+                <p className="muted">{formatDay(line.date, false)} · services {money(line.amount)} · {Math.round(line.rate * 100)}% · tip {money(line.tip)}{!techView && line.partner ? ` · partner ${money(line.partner)}` : ''}</p>
+                <p className="small muted">{line.calculation}</p>
+              </>
+            )}
           </article>
         )
       })}

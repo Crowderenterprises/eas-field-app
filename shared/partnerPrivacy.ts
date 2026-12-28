@@ -26,10 +26,11 @@ export function scrubPartnerText(value: string): string {
 function blockedCustomerIds(value: unknown): Set<string> {
   const ids = new Set<string>()
   if (!value || typeof value !== 'object') return ids
-  const customers = (value as { customers?: { id?: string; notes?: string }[] }).customers
+  const customers = (value as { customers?: { id?: string; notes?: string; tags?: unknown[] }[] }).customers
   if (!Array.isArray(customers)) return ids
   for (const customer of customers) {
-    if (customer?.id && mentionsPartner(customer.notes ?? '')) ids.add(customer.id)
+    const tagMatch = Array.isArray(customer?.tags) && customer.tags.some((t) => mentionsPartner(String(t)))
+    if (customer?.id && (mentionsPartner(customer.notes ?? '') || tagMatch)) ids.add(customer.id)
   }
   return ids
 }
@@ -52,7 +53,8 @@ function walk(value: unknown, blocked: Set<string>): unknown {
     }
     next[key] = walk(entry, blocked)
   }
-  if (typeof next.customerId === 'string' && (record.source === 'mister_brush' || blocked.has(next.customerId) || next.doNotMessage === true)) {
+  const hasPartnerTag = Array.isArray(record.tags) && record.tags.some((tag) => mentionsPartner(String(tag)))
+  if (typeof next.customerId === 'string' && (record.source === 'mister_brush' || hasPartnerTag || blocked.has(next.customerId) || next.doNotMessage === true)) {
     next.source = 'direct'
     next.doNotMessage = true
   }
