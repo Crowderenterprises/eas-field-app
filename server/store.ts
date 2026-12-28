@@ -1516,6 +1516,16 @@ export class Store {
     return task
   }
 
+  /** One photo, only if this viewer can see its job. */
+  photoForViewer(photoId: string) {
+    return this.read((data) => {
+      const viewer = currentViewer()
+      const source = viewer ? scopeStore(data, viewer) : data
+      const photo = source.photos.find((entry) => entry.id === photoId)
+      return photo ? { dataUrl: photo.dataUrl } : null
+    })
+  }
+
   async bootstrap(demoRole?: string | null) {
     await this.ensureAllowedUsers()
     await this.renameOwnerTechIfNeeded()
@@ -1581,6 +1591,9 @@ export class Store {
         : undefined
       const dispatcher = viewer?.role === 'dispatcher' || (!viewer && demoRole === 'dispatcher')
       const scoped = clone(withoutSecrets(source))
+      // Send photo links instead of the full image data. The images were about 2.3 MB of every reload,
+      // and copying and sending them made each screen refresh slow.
+      scoped.photos = scoped.photos.map((photo) => ({ ...photo, dataUrl: `/api/photos/${encodeURIComponent(photo.id)}` }))
       if (!viewer || viewer.role === 'office') scoped.techs = scoped.techs.map(stripHome)
       if (viewer?.role === 'technician' || viewer?.role === 'dispatcher' || (!viewer && (demoRole === 'technician' || demoRole === 'dispatcher'))) {
         scoped.jobs = scoped.jobs.filter((job) => job.status !== 'cancelled')

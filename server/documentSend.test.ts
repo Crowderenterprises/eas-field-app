@@ -25,7 +25,8 @@ describe('document send and pilot store', { concurrency: false }, () => {
     const data = await store.bootstrap()
     const job = data.jobs.find((entry) => entry.id === 'job_ivy')
     assert.ok(job)
-    const built = await buildJobDocument(data, job!, 'invoice')
+    const preview = await store.previewDocument(job!.id, 'invoice')
+    const built = { fileName: preview.fileName, labels: preview.labels, pdf: Buffer.from(preview.pdfBase64, 'base64') }
     const text = pdfPlainText(built.pdf)
     assert.match(built.fileName, /^Invoice_Ivy_Chen_/)
     assert.match(text, /INVOICE/)

@@ -95,7 +95,9 @@ describe('estimate layout, descriptions, and photos', { concurrency: false }, ()
 
     const customer = data.customers.find((entry) => entry.id === andre!.customerId)
     assert.ok(customer)
-    const payload = estimateCreatePayload(data, andre!, customer!)
+    // Bootstrap now sends photo links, so build the signing payload from the stored photos, as the server does.
+    const stored = JSON.parse(readFileSync(path.join(dir, 'store.json'), 'utf8')) as typeof data
+    const payload = estimateCreatePayload(stored.photos ? stored : data, andre!, customer!)
     assert.equal(payload.line_items[0]?.description, 'AC disinfection')
     assert.match(payload.line_items[0]?.explanation ?? '', /condensate drain/)
     assert.ok(payload.photos.length >= 2)
@@ -103,7 +105,7 @@ describe('estimate layout, descriptions, and photos', { concurrency: false }, ()
     assert.ok((payload.photos[0]?.data_base64 ?? '').length > 100)
     assert.match(payload.photos[0]?.caption ?? '', /BEFORE|AFTER/)
 
-    const built = await buildJobDocument(data, andre!, 'estimate')
+    const built = await buildJobDocument(stored.photos ? stored : data, andre!, 'estimate')
     assert.ok(built.document.photos.length >= 2)
   })
 

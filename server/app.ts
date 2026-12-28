@@ -467,6 +467,18 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.bootstrap(req.get('x-demo-role')))
   }))
 
+  app.get('/api/photos/:id', asyncRoute(async (req, res) => {
+    const photo = await store.photoForViewer(String(req.params.id))
+    const match = photo ? /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(photo.dataUrl) : null
+    if (!match) {
+      res.status(404).json({ error: 'Photo not found.' })
+      return
+    }
+    res.setHeader('Content-Type', match[1].toLowerCase())
+    res.setHeader('Cache-Control', 'private, max-age=86400')
+    res.send(Buffer.from(match[2], 'base64'))
+  }))
+
   app.get('/api/route', asyncRoute(async (req, res) => {
     res.json(await lookupRoute(String(req.query.coords ?? '')))
   }))

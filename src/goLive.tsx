@@ -325,7 +325,7 @@ export function AuditPage() {
       {rows?.length === 0 && <p>Nothing recorded yet.</p>}
       {[...(rows ?? [])].reverse().map((row) => (
         <article key={row.id} className="card stack">
-          <strong>{row.action.replaceAll('_', ' ')}</strong>
+          <strong>{String(row.action ?? (row as { kind?: string }).kind ?? 'change').replaceAll('_', ' ')}</strong>
           <p>{row.detail}</p>
           <p className="muted">{row.actor} · {row.role} · {row.at}</p>
         </article>
