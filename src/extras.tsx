@@ -173,7 +173,9 @@ export function RoutePage() {
         <p className="muted" data-testid="route-jumped">Nothing today. Showing the next day with jobs.</p>
       )}
       {home && (
-        <p className="muted" data-testid="route-home">Home · {home.address}</p>
+        dispatcher
+          ? <p className="muted" data-testid="route-home">{techShortName(selectedTech?.name)}'s start</p>
+          : <p className="muted" data-testid="route-home">Home · {home.address}</p>
       )}
       {homeMissing && (
         <p className="card" data-testid="route-no-home">

@@ -10,7 +10,7 @@ import { verifyStripeWebhook } from './stripeCheckout.ts'
 import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './rateLimit.ts'
 import { signedInHome, signedOutPath } from '../shared/signIn.ts'
 import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
-import { stripHomeKeys } from '../shared/homePrivacy.ts'
+import { stripHomeAddress, stripHomeKeys } from '../shared/homePrivacy.ts'
 import { dispatcherMayCall, dispatcherMayOpenPage, stripMoney } from './dispatchScope.ts'
 import { HttpError, Store } from './store.ts'
 import { lookupGeocode, lookupRoute } from './routeLookup.ts'
@@ -202,7 +202,7 @@ export function createApp(dataFile: string, existing?: Store) {
       const office = viewer?.role === 'office' || (!viewer && authPlan().mode === 'demo' && req.get('x-demo-role') === 'office')
       if (customerFacing || office) body = stripHomeKeys(body)
       if (technician && !customerFacing) return send(hidePartnerFromTech(body))
-      if (dispatcher) return send(hidePartnerFromTech(stripMoney(body)))
+      if (dispatcher) return send(stripHomeAddress(hidePartnerFromTech(stripMoney(body))))
       return send(body)
     }) as typeof res.json
     next()

@@ -6,6 +6,7 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { createApp } from './app.ts'
 import { dispatcherMayCall, dispatcherMayOpenPage } from './dispatchScope.ts'
+import { SAMPLE_HOMES } from './seed.ts'
 
 function listen(file: string) {
   const { app } = createApp(file)
@@ -148,6 +149,42 @@ describe('dispatcher access: Jobs, Dispatch, Routes, Customers, New job', { conc
       }
       const ownerPage = await fetch(`${base}/office/money`, { headers: { 'x-demo-role': 'office' } })
       assert.notEqual(ownerPage.status, 403)
+    } finally {
+      await close()
+    }
+  })
+
+  test('dispatcher never receives a technician home street address, but keeps the map start point', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-dispatcher-home-'))
+    const { port, close } = await listen(path.join(dir, 'store.json'))
+    const base = `http://127.0.0.1:${port}`
+    const owner = { 'content-type': 'application/json', 'x-demo-role': 'owner' }
+    try {
+      const boot = await j(`${base}/api/bootstrap`, { headers: dispatcher })
+      assert.equal(boot.status, 200)
+      const techs = boot.body.techs as { id: string; homeAddress?: string; homeLat?: number; homeLng?: number; homeSet?: boolean }[]
+      assert.ok(techs.length > 0)
+      for (const tech of techs) assert.equal('homeAddress' in tech, false, tech.id)
+      for (const home of Object.values(SAMPLE_HOMES)) assert.equal(boot.text.includes(home.homeAddress), false, home.homeAddress)
+      assert.equal(boot.text.includes('Sample home'), false)
+      const marcus = techs.find((tech) => tech.id === 'tech_marcus')
+      assert.equal(marcus?.homeLat, SAMPLE_HOMES.tech_marcus.homeLat)
+      assert.equal(marcus?.homeLng, SAMPLE_HOMES.tech_marcus.homeLng)
+      assert.equal(marcus?.homeSet, true)
+
+      const today = String(boot.body.today)
+      const optimize = await j(`${base}/api/dispatch/optimize?techId=tech_marcus&date=${today}`, { headers: dispatcher })
+      assert.equal(optimize.text.includes('Sample home'), false)
+      const hints = await j(`${base}/api/office/assign-hints`, { headers: dispatcher })
+      assert.equal(hints.text.includes('Sample home'), false)
+      const customers = await j(`${base}/api/office/customers`, { headers: dispatcher })
+      assert.equal(customers.text.includes('Sample home'), false)
+
+      const ownerBoot = await j(`${base}/api/bootstrap`, { headers: owner })
+      const ownerMarcus = (ownerBoot.body.techs as { id: string; homeAddress?: string }[]).find((tech) => tech.id === 'tech_marcus')
+      assert.equal(ownerMarcus?.homeAddress, SAMPLE_HOMES.tech_marcus.homeAddress)
+      const techBoot = await j(`${base}/api/bootstrap`, { headers: { 'x-demo-role': 'technician', 'x-demo-tech': 'tech_marcus' } })
+      assert.equal((techBoot.body.techs as { id: string; homeAddress?: string }[]).find((tech) => tech.id === 'tech_marcus')?.homeAddress, SAMPLE_HOMES.tech_marcus.homeAddress)
     } finally {
       await close()
     }

@@ -39,3 +39,19 @@ export function techHome(tech: Pick<Tech, 'homeAddress' | 'homeLat' | 'homeLng'>
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) return null
   return { lat, lng, address: tech.homeAddress?.trim() || 'Home' }
 }
+
+/** Dispatcher responses keep the home coordinates for the route map but never the street address. */
+export function stripHomeAddress<T>(value: T): T {
+  return stripAddress(value) as T
+}
+
+function stripAddress(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripAddress)
+  if (!value || typeof value !== 'object') return value
+  const next: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (key === 'homeAddress') continue
+    next[key] = stripAddress(entry)
+  }
+  return next
+}

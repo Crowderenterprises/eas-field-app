@@ -1,3 +1,4 @@
+import { stripHomeAddress, techHome } from '../shared/homePrivacy.ts'
 import { hidePartnerFromTech } from '../shared/partnerPrivacy.ts'
 import { jobMoney } from '../shared/selectors.ts'
 import type { Job, StoreData } from '../shared/types.ts'
@@ -90,7 +91,8 @@ export function scopeDispatcher(data: StoreData): StoreData {
     surchargeRefunds: [],
     catalog: data.catalog.map((item) => ({ ...item, price: 0 })),
     techs: data.techs.map((tech) => ({
-      ...tech,
+      ...stripHomeAddress(tech),
+      homeSet: Boolean(techHome(tech)),
       commissionRate: 0,
       flatByItem: {},
       tipsEnabled: false,

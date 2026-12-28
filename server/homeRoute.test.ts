@@ -79,7 +79,9 @@ describe('tech home base routing', { concurrency: false }, () => {
       assert.equal(ownerTechs.find((tech) => tech.id === 'tech_alicia')?.homeLat, SAMPLE_HOMES.tech_alicia.homeLat)
 
       const dispatcherBoot = await j(`${base}/api/bootstrap`, { headers: dispatcher })
-      assert.equal((dispatcherBoot.body.techs as { homeAddress?: string }[]).some((tech) => tech.homeAddress === SAMPLE_HOMES.tech_devin.homeAddress), true)
+      // The dispatcher never receives a tech's home street address (owner privacy, Dec 28, 2026).
+      assert.equal((dispatcherBoot.body.techs as { homeAddress?: string }[]).some((tech) => tech.homeAddress != null), false)
+      for (const home of Object.values(SAMPLE_HOMES)) assert.equal(dispatcherBoot.text.includes(home.homeAddress), false)
 
       const officeBoot = await j(`${base}/api/bootstrap`, { headers: office })
       assert.deepEqual(homeHits(officeBoot.body), [])
