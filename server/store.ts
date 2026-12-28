@@ -1464,6 +1464,9 @@ export class Store {
     const task = this.queue.then(async () => {
       if (this.backend === 'postgres') {
         if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+        // Hand over a copy of the in-memory document. When the stored version still matches,
+        // the lock reads only the version instead of downloading the whole document (photos included).
+        const cached = this.documentVersion > 0 ? { document: structuredClone(this.data), version: this.documentVersion } : null
         const result = await withLockedDocument(this.db, async (loaded) => {
           const data = loaded ?? this.data
           ensureCollections(data)
@@ -1471,7 +1474,7 @@ export class Store {
           const result = await runWithDeferredCrm(async () => fn(data))
           this.data = data
           return { data, result }
-        })
+        }, cached)
         const version = await readAppVersion(this.db)
         if (version !== null) this.documentVersion = version
         return result

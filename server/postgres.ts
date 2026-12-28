@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS app_document (
 const SELECT_SQL = 'SELECT document, version FROM app_document WHERE id = $1'
 const VERSION_SQL = 'SELECT version FROM app_document WHERE id = $1'
 const LOCK_SQL = 'SELECT document, version FROM app_document WHERE id = $1 FOR UPDATE'
+const LOCK_VERSION_SQL = 'SELECT version FROM app_document WHERE id = $1 FOR UPDATE'
+const LOCKED_DOCUMENT_SQL = 'SELECT document FROM app_document WHERE id = $1'
 const UPSERT_SQL = `
 INSERT INTO app_document (id, document, version, updated_at)
 VALUES ($1, $2::jsonb, 1, now())
@@ -94,17 +96,42 @@ export async function writeAppDocumentIfVersion(db: Db, data: StoreData, expecte
   return expectedVersion + 1
 }
 
+/**
+ * Lock the live row and hand its document to fn.
+ * When the caller passes the copy it already holds (cached) and the locked row still has that
+ * version, the full document is not downloaded again: only the version number crosses the network.
+ * The cached copy is used as given, so the caller passes a copy it is safe to change.
+ */
 export async function withLockedDocument<T>(
   db: Db,
   fn: (current: StoreData | null) => Promise<{ data: StoreData; result: T }> | { data: StoreData; result: T },
+  cached?: { document: StoreData; version: number } | null,
 ): Promise<T> {
   await migrate(db)
   await db.query('BEGIN')
   try {
-    const locked = await db.query(LOCK_SQL, ['live'])
-    const current = (locked.rows[0]?.document as StoreData | undefined) ?? null
+    let current: StoreData | null
+    let version: number
+    if (cached && cached.version > 0) {
+      const locked = await db.query(LOCK_VERSION_SQL, ['live'])
+      if (!locked.rows[0]) {
+        current = null
+        version = 0
+      } else {
+        version = Number(locked.rows[0].version ?? 0)
+        if (version === cached.version) {
+          current = cached.document
+        } else {
+          const full = await db.query(LOCKED_DOCUMENT_SQL, ['live'])
+          current = (full.rows[0]?.document as StoreData | undefined) ?? null
+        }
+      }
+    } else {
+      const locked = await db.query(LOCK_SQL, ['live'])
+      current = (locked.rows[0]?.document as StoreData | undefined) ?? null
+      version = Number(locked.rows[0]?.version ?? 0)
+    }
     const beforeJson = current ? JSON.stringify(current) : null
-    const version = Number(locked.rows[0]?.version ?? 0)
     const next = await fn(current)
     const afterJson = JSON.stringify(next.data)
     if (!current) {
