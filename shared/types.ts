@@ -139,6 +139,8 @@ export type Job = {
   estimateRemoteId: string
   estimateRemoteNumber: string
   estimateRemoteStatus: string
+  /** Set when the customer signed the estimate remotely on the estimates site. Drives the in-app signed notice. */
+  remoteSignedAt?: string | null
   routeOrder?: number
   payLabel?: 'Paid' | 'Awaiting payment' | 'Payment unknown'
   /** Imported from the CRM with no paid tag, note, or invoice. */
@@ -208,6 +210,8 @@ export type Payment = {
   recordedByUserId: string | null
   surchargeRefunded?: number
   refundedAmount?: number
+  /** Set when a card receipt was queued for this payment, so it is never sent twice. */
+  receiptQueuedAt?: string
 }
 
 export type CashHandoff = {

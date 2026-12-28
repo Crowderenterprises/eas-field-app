@@ -99,7 +99,7 @@ import { applyOfficeConfig } from './officeConfig.ts'
 import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
-import { readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
+import { estimatesConfigured, readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
 import { applyDemoTechUsers } from './demoTechUsers.ts'
 import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './googleAuth.ts'
@@ -323,33 +323,137 @@ async function notifyZelleReceived(data: StoreData, job: Job, amount: number) {
   const phone = customer.phone?.trim() ?? ''
   const email = customer.email?.trim() ?? ''
   const canText = phone.replace(/\D/g, '').length >= 10
-  const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+  // Owner rule (Dec 28, 2026): when the customer has an email, always send it to both text and email.
+  const canEmail = email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
   if (!canText && !canEmail) return
   const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
   const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
   if (!contactId || !token) return
   const message = zelleReceivedMessage({ customerName: customer.name, amount })
-  await fetch('https://services.leadconnectorhq.com/conversations/messages', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-    body: JSON.stringify(canText ? {
-      type: 'SMS',
-      contactId,
-      message,
-      fromNumber: '+14704704078',
-      toNumber: phone,
-    } : {
-      type: 'Email',
-      contactId,
-      emailFrom: BRAND.email,
-      emailTo: email,
-      subject: 'We received your Zelle payment',
-      html: `<p>${message}</p>`,
-    }),
-  })
+  if (canText) {
+    await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+      body: JSON.stringify({
+        type: 'SMS',
+        contactId,
+        message,
+        fromNumber: '+14704704078',
+        toNumber: phone,
+      }),
+    })
+  }
+  if (canEmail) {
+    await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+      body: JSON.stringify({
+        type: 'Email',
+        contactId,
+        emailFrom: BRAND.email,
+        emailTo: email,
+        subject: 'We received your Zelle payment',
+        html: `<p>${message}</p>`,
+      }),
+    })
+  }
+}
+
+/** Card / payment-link / Tap to Pay receipt, text and email, sent once per payment after it is saved. */
+async function notifyCardReceived(data: StoreData, job: Job, payment: Payment) {
+  if (sampleDataOn() || !highlevelSendOn()) return
+  if (isDnd(job)) {
+    data.activity.push({ id: uid('act'), jobId: job.id, text: 'Not sent (Mister Brush/DND)', createdAt: new Date().toISOString() })
+    return
+  }
+  const customer = data.customers.find((entry) => entry.id === job.customerId)
+  if (!customer) return
+  const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+  const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+  if (!contactId || !token) {
+    data.activity.push({ id: uid('act'), jobId: job.id, text: 'Receipt not sent. Customer is not linked to the CRM.', createdAt: new Date().toISOString() })
+    return
+  }
+  let phone = customer.phone?.trim() ?? ''
+  let email = customer.email?.trim() ?? ''
+  let tags: string[] = []
+  let dnd = false
+  let checkFailed = false
+  try {
+    const contactRes = await fetch(`https://services.leadconnectorhq.com/contacts/${encodeURIComponent(contactId)}`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
+      signal: AbortSignal.timeout(15000),
+    })
+    if (!contactRes.ok) checkFailed = true
+    const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
+    const contact = contactBody.contact ?? contactBody
+    if (typeof contact.phone === 'string' && contact.phone.trim()) phone = contact.phone.trim()
+    if (typeof contact.email === 'string' && contact.email.trim()) email = contact.email.trim()
+    tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
+    dnd = contact.dnd === true
+  } catch {
+    checkFailed = true
+  }
+  // If the CRM contact could not be checked, do not risk messaging a Mister Brush customer.
+  if (checkFailed) {
+    data.activity.push({ id: uid('act'), jobId: job.id, text: 'Receipt not sent. Could not check the CRM contact.', createdAt: new Date().toISOString() })
+    return
+  }
+  if (reviewIsBlocked({ misterBrush: isDnd(job), dnd, tags })) {
+    data.activity.push({ id: uid('act'), jobId: job.id, text: 'Not sent (Mister Brush/DND)', createdAt: new Date().toISOString() })
+    return
+  }
+  const canText = phone.replace(/\D/g, '').length >= 10
+  const canEmail = email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+  if (!canText && !canEmail) {
+    data.activity.push({ id: uid('act'), jobId: job.id, text: 'Receipt not sent. No phone number or email.', createdAt: new Date().toISOString() })
+    return
+  }
+  const first = customer.name.trim().split(/\s+/)[0] || ''
+  const paidTotal = Math.round((payment.amount + (payment.tip || 0) + Math.max(0, payment.surcharge - (payment.surchargeRefunded ?? 0))) * 100) / 100
+  const message = `${first ? `Hi ${first},` : 'Hi there,'} we received your card payment of $${paidTotal.toFixed(2)}. Thank you for choosing Express Air Solutions! Questions? Call (470) 470-4078.`
+  let texted = false
+  let emailed = false
+  if (canText) {
+    try {
+      const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+        body: JSON.stringify({ type: 'SMS', contactId, message, fromNumber: '+14704704078', toNumber: phone }),
+        signal: AbortSignal.timeout(20000),
+      })
+      texted = response.ok
+    } catch { texted = false }
+  }
+  if (canEmail) {
+    try {
+      const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+        body: JSON.stringify({ type: 'Email', contactId, emailFrom: BRAND.email, emailTo: email, subject: 'Your Express Air Solutions receipt', html: `<p>${message}</p>` }),
+        signal: AbortSignal.timeout(20000),
+      })
+      emailed = response.ok
+    } catch { emailed = false }
+  }
+  const parts = [canText ? (texted ? 'texted' : 'not texted') : '', canEmail ? (emailed ? 'emailed' : 'not emailed') : ''].filter(Boolean)
+  data.activity.push({ id: uid('act'), jobId: job.id, text: `Receipt ${parts.join(' and ')}.`, createdAt: new Date().toISOString() })
 }
 
 async function storeRemoteSignature(data: StoreData, job: Job, input: { signerName: string; signedAt: string | null; signerIp: string; signatureDataUrl: string }) {
+  // Owner request (Dec 28, 2026): the tech gets a clear in-app notice whenever the customer signs remotely.
+  if (!job.remoteSignedAt) {
+    const signedAt = input.signedAt || new Date().toISOString()
+    job.remoteSignedAt = signedAt
+    const customer = data.customers.find((entry) => entry.id === job.customerId)
+    const name = customer?.name?.trim() || input.signerName || 'The customer'
+    data.activity.push({
+      id: uid('act'),
+      jobId: job.id,
+      text: `✅ ${name} signed the estimate – you can start / take payment`,
+      createdAt: signedAt,
+    })
+  }
   job.paySignName = input.signerName || job.paySignName || 'Signed'
   job.paySignedAt = input.signedAt || job.paySignedAt || new Date().toISOString()
   if (input.signerIp) job.paySignIp = input.signerIp.slice(0, 80)
@@ -1291,6 +1395,14 @@ export class Store {
   }
 
   /** Wait until background sends and CRM notes finish. Used by tests and shutdown. */
+  private tapReceiptQueue: string[] = []
+
+  private sendQueuedTapReceipts<T>(saved: T): T {
+    const ids = this.tapReceiptQueue.splice(0)
+    for (const id of ids) this.trackBackground(this.afterCardPayment(id))
+    return saved
+  }
+
   async flushBackground(): Promise<void> {
     for (let i = 0; i < 50; i++) {
       if (this.crmFlushTimer) {
@@ -2825,7 +2937,7 @@ export class Store {
       const phone = customer?.phone?.trim() ?? ''
       const email = customer?.email?.trim() ?? ''
       const canText = phone.replace(/\D/g, '').length >= 10
-      const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+      const canEmail = email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
       const message = zelleSendMessage({
         customerName: customer?.name ?? '',
         amount: balance,
@@ -2850,42 +2962,56 @@ export class Store {
     const qr = zelleQrUrl(origin)
     let texted = false
     let emailed = false
-    let detail = prep.canEmail ? 'Zelle instructions are ready. Nothing was emailed.' : 'Zelle instructions are ready. Nothing was texted.'
+    let detail = prep.canText && prep.canEmail ? 'Zelle instructions are ready. Nothing was texted or emailed.' : prep.canEmail ? 'Zelle instructions are ready. Nothing was emailed.' : 'Zelle instructions are ready. Nothing was texted.'
     if (prep.skip) detail = `${detail} ${prep.skip}.`
     if (!prep.skip && !sampleDataOn() && highlevelSendOn() && (prep.canText || prep.canEmail)) {
       const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
       if (prep.contactId && token) {
-        try {
-          const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-            body: JSON.stringify(prep.canText ? {
-              type: 'SMS',
-              contactId: prep.contactId,
-              message: prep.message,
-              attachments: [qr],
-              fromNumber: '+14704704078',
-              toNumber: prep.phone,
-            } : {
-              type: 'Email',
-              contactId: prep.contactId,
-              emailFrom: BRAND.email,
-              emailTo: prep.email,
-              subject: 'Your Express Air Solutions Zelle payment',
-              html: `<p>${prep.message.replaceAll('\n', '<br>')}</p><p><img src="${qr}" alt="Zelle QR code"></p>`,
-              attachments: [qr],
-            }),
-          })
-          if (prep.canText) {
+        // Owner rule (Dec 28, 2026): when the customer has an email, always send it to both text and email.
+        const lines: string[] = []
+        if (prep.canText) {
+          try {
+            const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+              body: JSON.stringify({
+                type: 'SMS',
+                contactId: prep.contactId,
+                message: prep.message,
+                attachments: [qr],
+                fromNumber: '+14704704078',
+                toNumber: prep.phone,
+              }),
+            })
             texted = response.ok
-            detail = texted ? 'Zelle instructions texted from (470) 470-4078.' : 'The Zelle instructions were not texted. Nothing was sent.'
-          } else {
-            emailed = response.ok
-            detail = emailed ? 'Zelle instructions emailed from support@expressairsolutions.com.' : 'The Zelle instructions were not emailed. Nothing was sent.'
+            lines.push(texted ? 'Zelle instructions texted from (470) 470-4078.' : 'The Zelle instructions were not texted.')
+          } catch {
+            lines.push('The Zelle instructions could not be texted (timeout). Try again.')
           }
-        } catch {
-          detail = prep.canText ? 'The Zelle instructions could not be texted (timeout). Try again.' : 'The Zelle instructions could not be emailed (timeout). Try again.'
         }
+        if (prep.canEmail) {
+          try {
+            const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+              body: JSON.stringify({
+                type: 'Email',
+                contactId: prep.contactId,
+                emailFrom: BRAND.email,
+                emailTo: prep.email,
+                subject: 'Your Express Air Solutions Zelle payment',
+                html: `<p>${prep.message.replaceAll('\n', '<br>')}</p><p><img src="${qr}" alt="Zelle QR code"></p>`,
+                attachments: [qr],
+              }),
+            })
+            emailed = response.ok
+            lines.push(emailed ? 'Zelle instructions emailed from support@expressairsolutions.com.' : 'The Zelle instructions were not emailed.')
+          } catch {
+            lines.push('The Zelle instructions could not be emailed (timeout). Try again.')
+          }
+        }
+        detail = lines.join(' ') || detail
+        if (!texted && !emailed && lines.length) detail += ' Nothing was sent.'
       }
     }
     const sent = texted || emailed
@@ -3070,7 +3196,7 @@ export class Store {
       const phone = customer?.phone?.trim() ?? ''
       const email = customer?.email?.trim() ?? ''
       const canText = phone.replace(/\D/g, '').length >= 10
-      const canEmail = !canText && email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
+      const canEmail = email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
       const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
       const skip = customerMessageSkip({
         sampleDataOn: sampleDataOn(),
@@ -3095,40 +3221,54 @@ export class Store {
     })
     let texted = false
     let emailed = false
-    let detail = prep.canEmail ? 'Pay link is ready. Nothing was emailed.' : 'Pay link is ready. Nothing was texted.'
+    let detail = prep.canText && prep.canEmail ? 'Pay link is ready. Nothing was texted or emailed.' : prep.canEmail ? 'Pay link is ready. Nothing was emailed.' : 'Pay link is ready. Nothing was texted.'
     if (prep.skip) detail = `${detail} ${prep.skip}.`
     if (!prep.skip && !sampleDataOn() && highlevelSendOn() && (prep.canText || prep.canEmail)) {
       const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
       if (prep.contactId && token) {
-        try {
-          const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-            body: JSON.stringify(prep.canText ? {
-              type: 'SMS',
-              contactId: prep.contactId,
-              message: prep.message,
-              fromNumber: '+14704704078',
-              toNumber: prep.phone,
-            } : {
-              type: 'Email',
-              contactId: prep.contactId,
-              emailFrom: BRAND.email,
-              emailTo: prep.email,
-              subject: 'Your Express Air Solutions payment link',
-              html: `<p>${prep.message.replaceAll('\n', '<br>')}</p>`,
-            }),
-          })
-          if (prep.canText) {
+        // Owner rule (Dec 28, 2026): when the customer has an email, always send it to both text and email.
+        const lines: string[] = []
+        if (prep.canText) {
+          try {
+            const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+              body: JSON.stringify({
+                type: 'SMS',
+                contactId: prep.contactId,
+                message: prep.message,
+                fromNumber: '+14704704078',
+                toNumber: prep.phone,
+              }),
+            })
             texted = response.ok
-            detail = texted ? 'Pay link texted from (470) 470-4078.' : 'The pay link was not texted. Nothing was sent.'
-          } else {
-            emailed = response.ok
-            detail = emailed ? 'Pay link emailed from support@expressairsolutions.com.' : 'The pay link was not emailed. Nothing was sent.'
+            lines.push(texted ? 'Pay link texted from (470) 470-4078.' : 'The pay link was not texted.')
+          } catch {
+            lines.push('The pay link could not be texted (timeout). Try again.')
           }
-        } catch {
-          detail = prep.canText ? 'The pay link could not be texted (timeout). Try again.' : 'The pay link could not be emailed (timeout). Try again.'
         }
+        if (prep.canEmail) {
+          try {
+            const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+              body: JSON.stringify({
+                type: 'Email',
+                contactId: prep.contactId,
+                emailFrom: BRAND.email,
+                emailTo: prep.email,
+                subject: 'Your Express Air Solutions payment link',
+                html: `<p>${prep.message.replaceAll('\n', '<br>')}</p>`,
+              }),
+            })
+            emailed = response.ok
+            lines.push(emailed ? 'Pay link emailed from support@expressairsolutions.com.' : 'The pay link was not emailed.')
+          } catch {
+            lines.push('The pay link could not be emailed (timeout). Try again.')
+          }
+        }
+        detail = lines.join(' ') || detail
+        if (!texted && !emailed && lines.length) detail += ' Nothing was sent.'
       }
     }
     return this.update((data) => {
@@ -3973,7 +4113,7 @@ export class Store {
         attempt.paymentRef = payment.reference
       }
       return { matched: true as const, jobId, paymentId: payment.id }
-    })
+    }).then((saved) => this.sendQueuedTapReceipts(saved))
   }
 
   private async refundTapSurcharge(data: StoreData, payment: Payment, funding: string, chargeId: string) {
@@ -4115,6 +4255,10 @@ export class Store {
       customerContact: customerContactFor(job),
     })
     await completeIfPaid(data, job, 'Paid job marked completed.')
+    if (!payment.receiptQueuedAt) {
+      payment.receiptQueuedAt = new Date().toISOString()
+      this.tapReceiptQueue.push(payment.id)
+    }
     return payment
   }
 
@@ -4301,7 +4445,7 @@ export class Store {
       attempt.usedAt = new Date().toISOString()
       attempt.paymentRef = payment.reference
       return tapSuccessPayload(data, jobId, payment.reference, false)
-    })
+    }).then((saved) => this.sendQueuedTapReceipts(saved))
   }
 
   listUnmatched() {
@@ -4326,7 +4470,7 @@ export class Store {
       data.unmatchedPayments = data.unmatchedPayments.filter((entry) => entry.id !== id)
       audit(data, 'payment', `Office attached Tap to Pay ${row.stripePaymentId} to ${jobId}.`)
       return { payment: clone(payment) }
-    })
+    }).then((saved) => this.sendQueuedTapReceipts(saved))
   }
 
   async markTapPaid(jobId: string, input: { stripePaymentId?: string; amount?: number; funding?: string }) {
@@ -4352,7 +4496,7 @@ export class Store {
       if (!data.processedStripeIds.includes(payment.reference)) data.processedStripeIds.push(payment.reference)
       audit(data, 'payment', `Office marked ${jobId} paid by Tap to Pay ${payment.reference}.`)
       return { payment: clone(payment), already: false as const }
-    })
+    }).then((saved) => this.sendQueuedTapReceipts(saved))
   }
 
   private requireStripeTest() {
@@ -4395,6 +4539,7 @@ export class Store {
     status: 'pending' | 'succeeded' | 'failed',
     surchargeCents?: number,
   ) {
+    let receiptPaymentId: string | null = null
     return this.update(async (data) => {
       const view = this.publicPay(data, token)
       const job = must(data.jobs.find((entry) => entry.id === view.jobId), 'Job not found.')
@@ -4449,6 +4594,10 @@ export class Store {
       }
       const saved = existing ?? payment
       if (status === 'succeeded') issueInvoice(data, saved)
+      if (status === 'succeeded' && !saved.receiptQueuedAt) {
+        saved.receiptQueuedAt = new Date().toISOString()
+        receiptPaymentId = saved.id
+      }
       audit(data, 'payment', stripePayCopy(`Stripe test payment ${saved.reference} ${status} for ${saved.amount.toFixed(2)}.`, `Stripe payment ${saved.reference} ${status} for ${saved.amount.toFixed(2)}.`))
       data.activity.push({
         id: uid('act'),
@@ -4470,7 +4619,27 @@ export class Store {
         await completeIfPaid(data, job, 'Paid job marked completed.')
       }
       return { paid: status === 'succeeded', view: this.publicPay(data, token) }
+    }).then((saved) => {
+      const target = receiptPaymentId as string | null
+      if (target) this.trackBackground(this.afterCardPayment(target))
+      return saved
     })
+  }
+
+  /** Card receipt text/email, run after a successful card, payment-link, or Tap to Pay payment is saved. */
+  private async afterCardPayment(paymentId: string) {
+    try {
+      const scratch = await this.read((data) => clone(data))
+      const payment = scratch.payments.find((entry) => entry.id === paymentId)
+      const job = payment && scratch.jobs.find((entry) => entry.id === payment.jobId)
+      if (!payment || !job || payment.status !== 'succeeded') return
+      const before = scratch.activity.length
+      await notifyCardReceived(scratch, job, payment)
+      const added = scratch.activity.slice(before)
+      if (added.length) await this.update((data) => { data.activity.push(...added) })
+    } catch (error) {
+      bootLog('card-receipt-send', { paymentId, status: 'error', message: bootErrorMessage(error) })
+    }
   }
 
   async addMessage(input: { jobId?: string; authorName?: string; authorRole?: Role; body?: string }) {
@@ -6512,6 +6681,43 @@ export class Store {
       }
       return { signed: signedJob(job, data), status: job.estimateRemoteStatus, signUrl: job.estimateSignUrl }
     })
+  }
+
+  /** Checks the estimates site for jobs whose signing link went out but is not signed yet, so a remote signature shows up without opening the job. */
+  async checkPendingSignatures(fetchImpl: typeof fetch = globalThis.fetch) {
+    if (!estimatesConfigured()) return { checked: 0, signed: 0 }
+    const today = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    const pending = await this.read((data) => data.jobs
+      .filter((job) => job.estimateSignToken && job.estimateRemoteStatus !== 'approved' && !job.remoteSignedAt && !(job.paySignedAt && job.paySignName))
+      .filter((job) => job.status !== 'cancelled' && job.date >= today)
+      .slice(0, 15)
+      .map((job) => ({ id: job.id, token: job.estimateSignToken })))
+    const found: { id: string; remote: Awaited<ReturnType<typeof readRemoteEstimate>>; signatureDataUrl: string }[] = []
+    for (const item of pending) {
+      try {
+        const remote = await readRemoteEstimate(item.token, process.env, timedFetch(fetchImpl, 10_000))
+        if (remote.status !== 'approved') continue
+        const signatureDataUrl = await readRemoteSignature(item.token, remote, process.env, timedFetch(fetchImpl, 10_000)).catch(() => '')
+        found.push({ id: item.id, remote, signatureDataUrl })
+      } catch {
+        // A slow or failed lookup is retried on the next check.
+      }
+    }
+    if (!found.length) return { checked: pending.length, signed: 0 }
+    await this.update(async (data) => {
+      for (const item of found) {
+        const job = data.jobs.find((entry) => entry.id === item.id)
+        if (!job || job.remoteSignedAt) continue
+        job.estimateRemoteStatus = 'approved'
+        await storeRemoteSignature(data, job, {
+          signerName: item.remote.signerName,
+          signedAt: item.remote.signedAt,
+          signerIp: item.remote.signerIp,
+          signatureDataUrl: item.signatureDataUrl,
+        })
+      }
+    })
+    return { checked: pending.length, signed: found.length }
   }
 
   async applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string; signerIp?: string; signatureDataUrl?: string }, fetchImpl: typeof fetch = globalThis.fetch) {

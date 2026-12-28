@@ -183,9 +183,12 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
       const confirmed = await runAs({ role: 'office', techId: null, name: 'Office', userId: 'office' }, () => store.receiveZelle(job!.id, {}))
       assert.equal(confirmed.paid, true)
       await store.flushBackground()
-      assert.equal(sent.length, 1)
+      // Owner rule (Dec 28, 2026): a customer with a phone and an email gets both.
+      assert.equal(sent.length, 2)
       assert.equal(sent[0]?.type, 'SMS')
       assert.equal(sent[0]?.toNumber, '4705550101')
+      assert.equal((sent[1] as { type?: string; emailTo?: string })?.type, 'Email')
+      assert.equal((sent[1] as { type?: string; emailTo?: string })?.emailTo, 'helen@example.com')
       assert.match(String(sent[0]?.message), /^Hi Helen, we received your Zelle payment of \$/)
       assert.match(String(sent[0]?.message), /Thank you for choosing Express Air Solutions! Questions\? Call \(470\) 470-4078\.$/)
     } finally {

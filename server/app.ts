@@ -597,6 +597,10 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.sendCustomerDocument(req.params.id, req.body ?? {}))
   }))
 
+  app.post('/api/estimates/check-pending', asyncRoute(async (_req, res) => {
+    res.json(await store.checkPendingSignatures())
+  }))
+
   app.post('/api/jobs/:id/estimate-status', asyncRoute(async (req, res) => {
     res.json(await store.refreshEstimateSignature(String(req.params.id)))
   }))

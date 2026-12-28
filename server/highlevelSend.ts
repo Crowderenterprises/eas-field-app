@@ -185,7 +185,8 @@ export async function sendDocument(input: {
   const phone = String(contact.phone ?? '').trim()
   const email = String(contact.email ?? '').trim()
   const sendText = usablePhone(phone)
-  const sendEmail = input.kind === 'invoice' ? !sendText && usableEmail(email) : usableEmail(email)
+  // Owner rule (Dec 28, 2026): when the customer has an email, always send it to both text and email.
+  const sendEmail = usableEmail(email)
   if (!sendText && !sendEmail) {
     return { sends: [], blocked: 'This contact has no usable phone or email, so the document was not sent.' }
   }

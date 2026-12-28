@@ -13,6 +13,7 @@ import { techShortName } from '../shared/names.ts'
 import type { Job, JobSource, JobStatus, Tech } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { ActivityFeed } from './activityFeed.tsx'
+import { SignedNotice } from './signedNotice.tsx'
 import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
 import { CustomerSearch } from './customers.tsx'
@@ -302,6 +303,7 @@ function DispatchJob() {
       }}
     >
       <h1>{customer.name}</h1>
+      <SignedNotice job={job} />
       <p>{customer.phone}</p>
       <p>{customer.line1}, {customer.city} {customer.zip}</p>
       <div className="chips">
@@ -396,6 +398,7 @@ export function DispatcherJobs() {
               <Link key={job.id} to={`/office/jobs/${job.id}`} className="card" data-testid={`dispatcher-job-card-${job.id}`}>
                 <div className="between"><strong>{formatTime(job.start)} · {customer?.name ?? 'Customer'}</strong><span>{tech ? techShortName(tech.name) : 'Unassigned'}</span></div>
                 <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
+                <SignedNotice job={job} compact />
                 <div className="chips">
                   <StatusChip status={job.status} />
                   {job.payLabel && <span className="chip">{job.payLabel}</span>}
@@ -646,6 +649,7 @@ function OfficeJobForm() {
         {job && <Link to={`/jobs/${job.id}`}>Open tech view</Link>}
       </div>
       {job && settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
+      {job && <SignedNotice job={job} />}
       <label className="field">Customer
         <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} required>
           <option value="">Choose</option>

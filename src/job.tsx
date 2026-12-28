@@ -20,6 +20,7 @@ import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
 import { GrowTextarea } from './growText.tsx'
 import { customerMessageSkip, navigateLinks, notSentLine, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import { JobWeek } from './jobWeek.tsx'
+import { SignedNotice } from './signedNotice.tsx'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -176,10 +177,19 @@ export function JobDetail() {
     const timer = window.setInterval(() => { void reload({ quiet: true }) }, 4000)
     return () => window.clearInterval(timer)
   }, [reload, openBalance, payState])
+  const waitingForSignature = Boolean(job?.estimateSignToken) && job?.estimateRemoteStatus !== 'approved' && !(job?.paySignedAt && job?.paySignName)
+  const signatureJobId = job?.id ?? ''
   useEffect(() => {
-    if (!job?.estimateSignToken || job.estimateRemoteStatus === 'approved' || (job.paySignedAt && job.paySignName)) return
-    void save.run(() => save.post(`/api/jobs/${job.id}/estimate-status`, {}))
-  }, [job?.id, job?.estimateSignToken, job?.estimateRemoteStatus, job?.paySignedAt, job?.paySignName])
+    if (!waitingForSignature || !signatureJobId) return
+    const check = () => {
+      if (document.visibilityState !== 'visible') return
+      void save.run(() => save.post(`/api/jobs/${signatureJobId}/estimate-status`, {}))
+    }
+    check()
+    // Keep checking while the job is open, so a remote signature shows up without reopening the job.
+    const timer = window.setInterval(check, 15_000)
+    return () => window.clearInterval(timer)
+  }, [waitingForSignature, signatureJobId])
   if (!job || !summary) return <div className="pad"><h1>That job isn’t in the sample data.</h1></div>
   const customer = data.customers.find((item) => item.id === job.customerId)
   const address = customer ? formatAddress(customer) : ''
@@ -249,6 +259,7 @@ export function JobDetail() {
 
   return (
     <div className="pad stack" data-testid="job-screen">
+      <SignedNotice job={job} />
       <section className="card stack">
         <h2>{customer?.name}</h2>
         <p>{address}</p>

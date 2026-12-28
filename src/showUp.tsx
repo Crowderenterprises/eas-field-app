@@ -7,6 +7,7 @@ import type { Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { ActionError, Sheet } from './ui.tsx'
 import { useSession } from './session.tsx'
+import { SignedNotice } from './signedNotice.tsx'
 
 export function jobIsSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: Job) {
   if (job.paySignedAt && job.paySignName) return true
@@ -49,6 +50,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
       </div>
       {session?.role !== 'technician' && !job.techId && <span className="chip" data-testid={`unassigned-${job.id}`}>Unassigned</span>}
       <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
+      <SignedNotice job={job} compact />
       <p>{address}</p>
       {legLabel && <p className="small" data-testid={`leg-${job.id}`}>{legLabel}</p>}
       {started && <p className="muted">{job.lines.map((line) => line.name).join(', ')}</p>}
