@@ -575,7 +575,7 @@ export function EstimatePage() {
           </label>
           <label className="row">
             <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} style={{ width: 22, height: 22 }} />
-            <span>This is a sample signature for the demo. It is not a legal contract.</span>
+            <span>{data.sampleData ? 'This is a sample signature for the demo. It is not a legal contract.' : 'I approve this estimate and authorize Express Air Solutions to perform the work listed above.'}</span>
           </label>
           <ActionError message={save.error} />
           <button className="btn secondary" type="button" disabled={save.pending || !customerId} onClick={() => saveDraft()}>Save draft</button>

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
 import { payoutDateForWeek, settlementWeek } from '../shared/payout.ts'
+import { weekRange } from '../shared/format.ts'
 import { techStatement } from '../shared/selectors.ts'
 import type { StoreData } from '../shared/types.ts'
 import { createApp } from './app.ts'
@@ -63,7 +64,8 @@ describe('Monday tech payout', () => {
       })
       assert.equal(paid.status, 200)
       const boot = await fetch(`${base}/api/bootstrap`, { headers: owner }).then((res) => res.json()) as { today: string; settings: { payoutWeekday: string } }
-      const week = settlementWeek(boot.today, boot.settings.payoutWeekday)
+      const currentWeek = weekRange(boot.today)
+      const week = { start: currentWeek.start, end: currentWeek.end, payoutDate: payoutDateForWeek(currentWeek.end, boot.settings.payoutWeekday) }
       const handoff = await fetch(`${base}/api/cash-handoffs`, {
         method: 'POST',
         headers: owner,
@@ -96,7 +98,7 @@ describe('Monday tech payout', () => {
         settlements: unknown[]
       }
       assert.equal(techBoot.techPay[0]?.payoutWeekday, 'monday')
-      assert.equal(techBoot.techPay[0]?.payoutDate, week.payoutDate)
+      assert.equal(techBoot.techPay[0]?.payoutDate, settlementWeek(boot.today, boot.settings.payoutWeekday).payoutDate)
       assert.equal((techBoot.settlements ?? []).length, 0)
       assert.equal(JSON.stringify(techBoot.settlements ?? []).includes('Mister Brush'), false)
     } finally {

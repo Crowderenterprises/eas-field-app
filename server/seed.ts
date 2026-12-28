@@ -383,7 +383,7 @@ export function createSeed(today: string): StoreData {
     makeJob({ id: 'job_samira', customerId: 'cust_samira', techId: 'tech_marcus', date: addDays(today, 3), start: '08:00', end: '10:00', status: 'scheduled', catalogIds: ['cat_duct'] }),
     makeJob({ id: 'job_owen', customerId: 'cust_owen', techId: 'tech_marcus', date: yesterday, start: '08:00', end: '10:00', status: 'completed', catalogIds: ['cat_duct'], doneCount: 7 }),
     makeJob({ id: 'job_paul', customerId: 'cust_paul', techId: 'tech_marcus', date: addDays(today, -2), start: '13:00', end: '15:00', status: 'completed', catalogIds: ['cat_ac'], doneCount: 5 }),
-    makeJob({ id: 'job_lina', customerId: 'cust_lina', techId: 'tech_alicia', date: monday === today ? today : monday, start: '11:00', end: '13:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5, officeNotes: 'Mister Brush. Paid on the test pay page.' }),
+    makeJob({ id: 'job_lina', customerId: 'cust_lina', techId: 'tech_alicia', date: monday === today ? yesterday : monday, start: '11:00', end: '13:00', status: 'completed', source: 'mister_brush', catalogIds: ['cat_sweep'], doneCount: 5, officeNotes: 'Mister Brush. Paid on the test pay page.' }),
     makeJob({ id: 'job_blake', customerId: 'cust_blake', techId: 'tech_devin', date: yesterday, start: '09:00', end: '10:30', status: 'completed', catalogIds: ['cat_dryer'], doneCount: 5, officeNotes: 'Customer said they sent Zelle. Office has not checked the bank.' }),
     makeJob({ id: 'job_ivy', customerId: 'cust_ivy', techId: 'tech_alicia', date: yesterday, start: '15:00', end: '16:30', status: 'completed', catalogIds: ['cat_ac'], doneCount: 5, officeNotes: 'Test pay link was recorded as sent. The customer has not paid.' }),
     makeJob({ id: 'job_hope', customerId: 'cust_nina', techId: 'tech_devin', date: yesterday, start: '11:00', end: '13:30', status: 'completed', catalogIds: ['cat_duct', 'cat_dryer', 'cat_ac'], doneCount: 5, officeNotes: 'Sample balance at or over the pay-over-time amount. The customer has not paid.' }),
@@ -397,7 +397,7 @@ export function createSeed(today: string): StoreData {
     paid('pay_owen', 'job_owen', 'tap_to_pay', 349, 20, timestampNY(yesterday, 10, 5)),
     paid('pay_paul', 'job_paul', 'tap_to_pay', 179, 15, timestampNY(addDays(today, -2), 15, 10)),
     paid('pay_greg', 'job_greg', 'card', 349, 0, timestampNY(addDays(prev.start, 4), 12, 15)),
-    paid('pay_lina', 'job_lina', 'apple_pay', 219, 0, timestampNY(monday === today ? today : monday, 13, 20)),
+    paid('pay_lina', 'job_lina', 'apple_pay', 219, 0, timestampNY(monday === today ? yesterday : monday, 13, 20)),
     paid('pay_elena', 'job_elena', 'card', 219, 0, timestampNY(prev.end, 11, 10)),
     paid('pay_tasha', 'job_tasha', 'zelle', 129, 0, timestampNY(prev.start, 10, 0)),
     {

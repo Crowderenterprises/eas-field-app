@@ -43,7 +43,7 @@ function TapTestGate() {
 function DataGate() {
   const { data, loading, error, reload } = useDataState()
   if (loading && !data) return <Loading />
-  if (!data) return <LoadError message={error?.includes('Sign-in not configured') ? 'Sign-in not configured' : (error ?? 'Could not load the demo.')} onRetry={() => void reload()} />
+  if (!data) return <LoadError message={error?.includes('Sign-in not configured') ? 'Sign-in not configured' : (error ?? 'Could not load the app.')} onRetry={() => void reload()} />
   return <Outlet />
 }
 

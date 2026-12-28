@@ -173,12 +173,12 @@ export function JobDetail() {
   const payState = summary?.state ?? ''
   useEffect(() => {
     if (payState === 'paid' || openBalance <= 0) return
-    const timer = window.setInterval(() => { void reload() }, 4000)
+    const timer = window.setInterval(() => { void reload({ quiet: true }) }, 4000)
     return () => window.clearInterval(timer)
   }, [reload, openBalance, payState])
   useEffect(() => {
     if (!job?.estimateSignToken || job.estimateRemoteStatus === 'approved' || (job.paySignedAt && job.paySignName)) return
-    void save.run(() => save.post(`/api/jobs/${job.id}/estimate-status`, {})).then(() => reload())
+    void save.run(() => save.post(`/api/jobs/${job.id}/estimate-status`, {}))
   }, [job?.id, job?.estimateSignToken, job?.estimateRemoteStatus, job?.paySignedAt, job?.paySignName])
   if (!job || !summary) return <div className="pad"><h1>That job isn’t in the sample data.</h1></div>
   const customer = data.customers.find((item) => item.id === job.customerId)
@@ -585,7 +585,8 @@ export function SendDocumentPage() {
       )}
       {!preview.sendArmed && <p className="muted">Sending stays off until HIGHLEVEL_SEND=1. The preview is ready.</p>}
       {preview.prior.map((row) => <p key={`${row.channel}-${row.messageId}`} className="small">Sent by {row.channel}: {row.messageId || 'pending'} · {row.status}</p>)}
-      <ActionError message={save.error || sent} />
+      <ActionError message={save.error} />
+      {sent && <p className="chip pay-paid" data-testid="document-sent">{sent}</p>}
       <button
         className="btn"
         type="button"
@@ -593,8 +594,11 @@ export function SendDocumentPage() {
         disabled={save.pending}
         onClick={() => {
           setSent('')
-          void save.run(() => save.post(`/api/jobs/${id}/document/send`, { kind, estimateId, message, confirmSend: confirm, resend })).then((result) => {
-            if (result) setSent(kind === 'estimate' ? 'Sent. The estimate signing link was texted and emailed to the customer.' : 'Sent. The PDF is filed on the contact.')
+          void save.run(() => save.post<{ signUrl?: string }>(`/api/jobs/${id}/document/send`, { kind, estimateId, message, confirmSend: confirm, resend })).then((result) => {
+            if (result) {
+              if (result.signUrl) setPreview((current) => current ? { ...current, signUrl: result.signUrl } : current)
+              setSent(kind === 'estimate' ? 'Sent. The estimate signing link was texted and emailed to the customer.' : 'Sent. The PDF is filed on the contact.')
+            }
           })
         }}
       >

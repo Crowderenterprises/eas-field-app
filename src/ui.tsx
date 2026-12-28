@@ -531,7 +531,7 @@ export function LoadError({ message, onRetry }: { message: string; onRetry: () =
     <div className="welcome">
       <div className="welcome-inner">
         <Logo />
-        <h1>{signIn ? 'Sign in is required' : 'The demo didn’t load'}</h1>
+        <h1>{signIn ? 'Sign in is required' : 'The app didn’t load'}</h1>
         <p className="error">{message}</p>
         {signIn
           ? <a className="btn" href="/google-sign-in" data-testid="sign-in-google">Sign in with Google</a>

@@ -113,7 +113,7 @@ export function PayHub() {
           surcharge={round2(latest.surcharge - (latest.surchargeRefunded ?? 0))}
           surchargePercent={latest.surchargePercent}
           disclosureVisible={data.surchargePlan.disclosureVisible}
-          method={methodName(latest)}
+          method={methodName(latest, Boolean(data.liveCharges))}
           when={formatWhen(latest.createdAt)}
           reference={latest.reference}
           last4={latest.last4}
@@ -137,6 +137,7 @@ export function PayHub() {
       )}
       {summary.balance > 0 && !pending && jobSigned(data, job) && !pendingOrder && (
         <section className="stack" data-testid="pay-hub-actions">
+          <ActionError message={save.error} />
           <Link className="btn tap-launch" to={`/jobs/${job.id}/tap-stripe`} data-testid="tap-pay-hub">Tap to Pay</Link>
           <button
             className="btn"
@@ -677,10 +678,10 @@ export function LinkFlow() {
     <div className="pad stack">
       <p className="tiny">Payment link. The customer can add a tip on the pay page. Zelle stays available.</p>
       {summary.balance >= (data.settings.payOverTimeMinimum ?? 500) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
-      <p className="small muted">The customer opens this link. This app does not text or email them.</p>
+      <p className="small muted">{!data.sampleData && data.customerTexts ? 'Send this link to the customer, or let them scan the QR code.' : 'The customer opens this link. This app does not text or email them.'}</p>
       <SurchargeNotice visible={data.surchargePlan.disclosureVisible} />
       {loadError && <p className="error">{loadError}</p>}
-      {qr && <img className="qr" src={qr} alt="QR code for the test pay page" />}
+      {qr && <img className="qr" src={qr} alt="QR code for the payment page" />}
       <p className="small" style={{ wordBreak: 'break-all' }}>{url}</p>
       <button
         className="btn secondary"
@@ -714,11 +715,11 @@ export function LinkFlow() {
             type="button"
             data-testid="link-send"
             disabled={!link || save.pending}
-            onClick={() => link && save.run(() => save.post(`/api/links/${link.token}/sent`, { via: channel }))}
+            onClick={() => link && save.run(() => (!data.sampleData && data.customerTexts ? save.post(`/api/jobs/${job.id}/pay-link/send`, {}) : save.post(`/api/links/${link.token}/sent`, { via: channel })))} 
           >
-            Record demo {channel === 'sms' ? 'text' : 'email'}
+            {!data.sampleData && data.customerTexts ? 'Send payment link' : `Record demo ${channel === 'sms' ? 'text' : 'email'}`}
           </button>
-          {link?.sentAt && <p className="muted">A demo send was recorded. Nothing left this phone.</p>}
+          {link?.sentAt && <p className="muted">{!data.sampleData && data.customerTexts ? `Payment link sent (${link.sentVia === 'email' ? 'email' : 'text'}).` : 'A demo send was recorded. Nothing left this phone.'}</p>}
         </>
       )}
       {link && <Link className="btn secondary" to={`/pay/${link.token}`} data-testid="link-open">Open the pay page</Link>}

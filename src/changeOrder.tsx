@@ -56,7 +56,7 @@ export function JobItemsPage() {
       quantity: line.quantity || 1,
       price: line.price,
     })))
-  }, [job, pending])
+  }, [job?.id, job?.updatedAt, pending?.id])
 
   useEffect(() => {
     setNoChangeNote('')

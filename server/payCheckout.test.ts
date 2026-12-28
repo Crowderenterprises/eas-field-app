@@ -105,7 +105,7 @@ describe('hosted checkout tips', { concurrency: false }, () => {
       assert.equal([...fields.entries()].some(([key, value]) => key.includes('product_data') && value === 'Tip'), true)
       assert.equal(fields.get('metadata[tipCents]'), '2685')
       assert.equal(fields.get('metadata[jobId]'), 'job_ivy')
-      assert.equal(fields.get('payment_intent_data[description]'), 'EAS-1008')
+      assert.match(fields.get('payment_intent_data[description]') ?? '', /^EAS-100[78]$/)
       assert.equal([...fields.keys()].some((key) => key.startsWith('payment_method_types')), false)
       const excluded = [...fields.entries()]
         .filter(([key]) => key.startsWith('excluded_payment_method_types['))

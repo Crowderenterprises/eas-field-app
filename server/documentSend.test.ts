@@ -5,7 +5,6 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { pdfPlainText } from './estimatePdf.ts'
-import { buildJobDocument } from './highlevelSend.ts'
 import { Store } from './store.ts'
 import { pilotJobWindow } from './highlevelImport.ts'
 

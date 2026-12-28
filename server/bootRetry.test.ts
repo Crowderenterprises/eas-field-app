@@ -8,6 +8,7 @@ import { retryOnStaleCopy } from './bootRetry.ts'
 import { withGoliveDbLock } from './goliveDbLock.ts'
 import { openDatabase, readAppRecord, writeAppDocument } from './postgres.ts'
 import { createSeed } from './seed.ts'
+import { nyDateISO } from '../shared/format.ts'
 import { Store } from './store.ts'
 
 function restore(previous: Record<string, string | undefined>) {
@@ -53,7 +54,7 @@ describe('boot defaults and stale copies', { concurrency: false }, () => {
     process.env.SAMPLE_DATA = 'on'
     const dir = mkdtempSync(path.join(tmpdir(), 'eas-boot-defaults-'))
     const file = path.join(dir, 'store.json')
-    const seed = createSeed('2026-12-27')
+    const seed = createSeed(nyDateISO())
     stripOnMyWayDefaults(seed)
     seed.tapTestLog ??= []
     seed.problemReports ??= []

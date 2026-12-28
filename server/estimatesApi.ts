@@ -35,7 +35,7 @@ function photoPayload(photos: Photo[]) {
 }
 
 export function estimateCreatePayload(data: StoreData, job: Job, customer: Customer) {
-  const email = customer.email.toLowerCase().includes('gmail.com') || customer.email.toLowerCase().includes('enterprisescrowder') ? '' : customer.email
+  const email = customer.email.toLowerCase().includes('enterprisescrowder') ? '' : customer.email
   return {
     date: job.date,
     contact: {
