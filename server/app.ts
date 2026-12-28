@@ -11,7 +11,7 @@ import { clearLoginFailures, loginBlocked, loginKey, noteLoginFailure } from './
 import { signedInHome, signedOutPath } from '../shared/signIn.ts'
 import { hidePartnerFromTech, scrubPartnerText } from '../shared/partnerPrivacy.ts'
 import { stripHomeKeys } from '../shared/homePrivacy.ts'
-import { dispatcherMayCall, stripMoney } from './dispatchScope.ts'
+import { dispatcherMayCall, dispatcherMayOpenPage, stripMoney } from './dispatchScope.ts'
 import { HttpError, Store } from './store.ts'
 import { lookupGeocode, lookupRoute } from './routeLookup.ts'
 
@@ -536,6 +536,10 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.createCustomer(req.body ?? {}))
   }))
 
+  app.patch('/api/customers/:id', asyncRoute(async (req, res) => {
+    res.json(await store.updateCustomer(String(req.params.id), req.body ?? {}))
+  }))
+
   app.post('/api/catalog', asyncRoute(async (req, res) => {
     res.json(await store.saveCatalog(req.body ?? {}))
   }))
@@ -793,6 +797,26 @@ export function createApp(dataFile: string, existing?: Store) {
   const indexHtml = path.join(dist, 'index.html')
   if (existsSync(indexHtml)) {
     app.use(express.static(dist))
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api')) return next()
+      if (/\.[a-z0-9]+$/i.test(req.path)) return next()
+      try {
+        const plan = authPlan()
+        let dispatcher = false
+        if (plan.mode === 'demo') dispatcher = req.get('x-demo-role') === 'dispatcher'
+        else if (plan.mode === 'google' || plan.mode === 'local') {
+          const viewer = await store.viewerForToken(requestToken(req))
+          dispatcher = viewer?.role === 'dispatcher'
+        }
+        if (dispatcher && !dispatcherMayOpenPage(req.path)) {
+          res.status(403).type('html').send('<!doctype html><html><head><meta charset="utf-8"><title>Not available</title></head><body><h1>Not available</h1><p>The dispatcher can open Jobs, Dispatch, Customers and New job.</p><p><a href="/office/dispatch">Go to Dispatch</a></p></body></html>')
+          return
+        }
+      } catch {
+        // Fall through to the app, which handles sign-in itself.
+      }
+      next()
+    })
     app.use((req, res, next) => {
       if (req.method !== 'GET' || req.path.startsWith('/api')) return next()
       if (authPlan().mode === 'unconfigured' && !req.path.startsWith('/pay/') && req.path !== '/tap/return') {

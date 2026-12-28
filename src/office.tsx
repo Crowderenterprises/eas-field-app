@@ -146,7 +146,7 @@ export function Dispatch() {
     <div className="stack" style={{ marginTop: 16 }}>
       <div className="between">
         <h1>Dispatch</h1>
-        {!dispatcher && <Link className="btn inline" to={`/office/jobs/new?date=${date}`}>New job</Link>}
+        <Link className="btn inline" to={`/office/jobs/new?date=${date}`}>New job</Link>
       </div>
       <div className="chips" data-testid="dispatch-week">
         {week.map((day) => (
@@ -193,7 +193,6 @@ export function Dispatch() {
           )
         })}
       </div>
-      {dispatcher && <Link className="card" to="/office/report-problem" data-testid="report-problem">Report a problem</Link>}
       {dispatcher && <SignOutCard />}
     </div>
   )
@@ -275,13 +274,20 @@ function DispatchJob() {
   const [start, setStart] = useState(job?.start ?? '09:00')
   const [end, setEnd] = useState(job?.end ?? '11:00')
   const [techId, setTechId] = useState(job?.techId ?? '')
+  const [customerId, setCustomerId] = useState(job?.customerId ?? '')
+  const [customerNotes, setCustomerNotes] = useState(job?.customerNotes ?? '')
+  const [officeNotes, setOfficeNotes] = useState(job?.officeNotes ?? '')
+  const [savedNote, setSavedNote] = useState('')
   useEffect(() => {
     if (!job) return
     setDate(job.date)
     setStart(job.start)
     setEnd(job.end)
     setTechId(job.techId ?? '')
-  }, [job?.id, job?.date, job?.start, job?.end, job?.techId])
+    setCustomerId(job.customerId)
+    setCustomerNotes(job.customerNotes ?? '')
+    setOfficeNotes(job.officeNotes ?? '')
+  }, [job?.id, job?.date, job?.start, job?.end, job?.techId, job?.customerId, job?.customerNotes, job?.officeNotes])
   if (!job || !customer) return <div className="pad">Job not found.</div>
   return (
     <form
@@ -290,7 +296,9 @@ function DispatchJob() {
       data-testid="dispatcher-job"
       onSubmit={(event) => {
         event.preventDefault()
-        void save.run(() => save.patch(`/api/jobs/${job.id}`, { date, start, end, techId: techId || null }), job.id)
+        setSavedNote('')
+        void save.run(() => save.patch(`/api/jobs/${job.id}`, { date, start, end, techId: techId || null, customerId, customerNotes, officeNotes }), job.id)
+          .then((result) => { if (result) setSavedNote('Saved.') })
       }}
     >
       <h1>{customer.name}</h1>
@@ -302,16 +310,23 @@ function DispatchJob() {
       </div>
       <p>{job.lines.map((line) => line.name).join(', ')}</p>
       {job.lines.map((line) => line.description ? <p key={line.id} className="small muted keep-lines">{line.description}</p> : null)}
-      {job.customerNotes && <p className="muted keep-lines">{job.customerNotes}</p>}
-      {job.officeNotes && <p className="muted keep-lines">{job.officeNotes}</p>}
+      <label className="field">Customer
+        <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} data-testid="dispatcher-job-customer">
+          {[...data.customers].sort((a, b) => a.name.localeCompare(b.name)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>
       <div className="btn-row">
         <label className="field">Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} /></label>
         <label className="field">Start<input type="time" value={start} onChange={(event) => setStart(event.target.value)} /></label>
         <label className="field">End<input type="time" value={end} onChange={(event) => setEnd(event.target.value)} /></label>
       </div>
       <TechPickField jobId={job.id} techId={techId} onPick={setTechId} testId="dispatcher-tech" />
+      <label className="field">Visit note<GrowTextarea data-testid="dispatcher-visit-note" value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
+      <label className="field">Office note<GrowTextarea data-testid="dispatcher-office-note" value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
       <ActionError message={save.errorFor(job.id)} />
-      <button className="btn" type="submit" disabled={save.pending}>Save schedule</button>
+      {savedNote && <p className="small" data-testid="dispatcher-saved">{savedNote}</p>}
+      <button className="btn" type="submit" disabled={save.pending}>{save.pending ? 'Saving…' : 'Save job'}</button>
+      <CustomerEditCard customerId={customer.id} />
       <ActivityFeed jobId={job?.id} />
     </form>
   )
@@ -319,8 +334,248 @@ function DispatchJob() {
 
 export function JobForm() {
   const { session } = useSession()
-  if (session?.role === 'dispatcher') return <DispatchJob />
+  const { id } = useParams()
+  if (session?.role === 'dispatcher') return id ? <DispatchJob /> : <DispatcherNewJob />
   return <OfficeJobForm />
+}
+
+export function DispatcherJobs() {
+  usePage('Jobs')
+  const { data } = useData()
+  const [params, setParams] = useSearchParams()
+  const [techFilter, setTechFilter] = useState('all')
+  const [showPast, setShowPast] = useState(false)
+  const weekParam = params.get('week') ?? ''
+  const weekStart = /^\d{4}-\d{2}-\d{2}$/.test(weekParam) ? weekParam : mondayOf(data.today)
+  const weekEnd = addDays(weekStart, 6)
+  const jobs = data.jobs
+    .filter((job) => job.status !== 'cancelled' && job.date >= weekStart && job.date <= weekEnd)
+    .filter((job) => showPast || job.status !== 'completed' || job.date >= data.today)
+    .filter((job) => techFilter === 'all' || (techFilter === 'none' ? !job.techId : job.techId === techFilter))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
+  const groups = new Map<string, Job[]>()
+  for (const job of jobs) groups.set(job.date, [...(groups.get(job.date) ?? []), job])
+  function moveWeek(next: string) {
+    const copy = new URLSearchParams(params)
+    copy.set('week', next)
+    setParams(copy)
+  }
+  return (
+    <div className="stack" style={{ marginTop: 16 }} data-testid="dispatcher-jobs">
+      <div className="between">
+        <h1>Jobs</h1>
+        <Link className="btn inline" to="/office/jobs/new">New job</Link>
+      </div>
+      <div className="between">
+        <button className="btn secondary inline" type="button" data-testid="jobs-prev-week" onClick={() => moveWeek(addDays(weekStart, -7))}>Previous week</button>
+        <strong data-testid="jobs-week-range">{formatDay(weekStart, false)} – {formatDay(weekEnd, false)}</strong>
+        <button className="btn secondary inline" type="button" data-testid="jobs-next-week" onClick={() => moveWeek(addDays(weekStart, 7))}>Next week</button>
+      </div>
+      <button className="btn secondary inline" type="button" data-testid="jobs-this-week" onClick={() => moveWeek(mondayOf(data.today))}>This week</button>
+      <div className="chips" data-testid="jobs-tech-filter">
+        <button type="button" className={techFilter === 'all' ? 'chip selected' : 'chip'} onClick={() => setTechFilter('all')}>All</button>
+        <button type="button" className={techFilter === 'none' ? 'chip selected' : 'chip'} onClick={() => setTechFilter('none')}>Unassigned</button>
+        {data.techs.filter((tech) => tech.active).map((tech) => (
+          <button key={tech.id} type="button" className={techFilter === tech.id ? 'chip selected' : 'chip'} onClick={() => setTechFilter(tech.id)}>
+            <span className="dot" style={{ background: tech.color }} /> {techShortName(tech.name)}
+          </button>
+        ))}
+      </div>
+      <label className="row">
+        <input type="checkbox" checked={showPast} onChange={(event) => setShowPast(event.target.checked)} data-testid="jobs-show-completed" />
+        <span>Show completed jobs</span>
+      </label>
+      {jobs.length === 0 && <p className="muted">No jobs this week.</p>}
+      {[...groups.entries()].map(([date, list]) => (
+        <section className="stack" key={date}>
+          <h2>{formatDay(date)}</h2>
+          {list.map((job) => {
+            const customer = data.customers.find((item) => item.id === job.customerId)
+            const tech = data.techs.find((item) => item.id === job.techId)
+            return (
+              <Link key={job.id} to={`/office/jobs/${job.id}`} className="card" data-testid={`dispatcher-job-card-${job.id}`}>
+                <div className="between"><strong>{formatTime(job.start)} · {customer?.name ?? 'Customer'}</strong><span>{tech ? techShortName(tech.name) : 'Unassigned'}</span></div>
+                <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
+                <div className="chips">
+                  <StatusChip status={job.status} />
+                  {job.payLabel && <span className="chip">{job.payLabel}</span>}
+                </div>
+              </Link>
+            )
+          })}
+        </section>
+      ))}
+    </div>
+  )
+}
+
+export function CustomerEditCard({ customerId }: { customerId: string }) {
+  const { data, reload } = useData()
+  const save = useSave()
+  const customer = data.customers.find((item) => item.id === customerId)
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState({ name: '', phone: '', email: '', line1: '', city: '', zip: '', notes: '' })
+  const [done, setDone] = useState('')
+  if (!customer) return null
+  if (!open) {
+    return (
+      <button
+        className="btn secondary"
+        type="button"
+        data-testid={`customer-edit-open-${customer.id}`}
+        onClick={() => {
+          setDraft({ name: customer.name, phone: customer.phone, email: customer.email ?? '', line1: customer.line1, city: customer.city, zip: customer.zip, notes: customer.notes ?? '' })
+          setDone('')
+          setOpen(true)
+        }}
+      >
+        Edit customer details
+      </button>
+    )
+  }
+  return (
+    <div className="card stack" data-testid={`customer-edit-${customer.id}`}>
+      <strong>Edit customer</strong>
+      <label className="field">Name<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+      <label className="field">Phone<input value={draft.phone} onChange={(event) => setDraft({ ...draft, phone: event.target.value })} /></label>
+      <label className="field">Email<input value={draft.email} onChange={(event) => setDraft({ ...draft, email: event.target.value })} /></label>
+      <label className="field">Street<input value={draft.line1} onChange={(event) => setDraft({ ...draft, line1: event.target.value })} /></label>
+      <div className="btn-row">
+        <label className="field">City<input value={draft.city} onChange={(event) => setDraft({ ...draft, city: event.target.value })} /></label>
+        <label className="field">ZIP<input value={draft.zip} onChange={(event) => setDraft({ ...draft, zip: event.target.value })} /></label>
+      </div>
+      <label className="field">Notes<GrowTextarea value={draft.notes} onChange={(event) => setDraft({ ...draft, notes: event.target.value })} /></label>
+      <ActionError message={save.errorFor(`customer-${customer.id}`)} />
+      <div className="btn-row">
+        <button
+          className="btn"
+          type="button"
+          disabled={save.pending}
+          data-testid={`customer-edit-save-${customer.id}`}
+          onClick={() => {
+            void save.run(() => patch(`/api/customers/${customer.id}`, draft), `customer-${customer.id}`).then(async (result) => {
+              if (!result) return
+              await reload({ quiet: true })
+              setDone('Customer saved.')
+              setOpen(false)
+            })
+          }}
+        >
+          {save.pending ? 'Saving…' : 'Save customer'}
+        </button>
+        <button className="btn secondary" type="button" onClick={() => setOpen(false)}>Cancel</button>
+      </div>
+      {done && <p className="small">{done}</p>}
+    </div>
+  )
+}
+
+function mondayOf(date: string) {
+  const day = new Date(`${date}T12:00:00Z`).getUTCDay()
+  return addDays(date, -((day + 6) % 7))
+}
+
+function DispatcherNewJob() {
+  usePage('New job')
+  const [params] = useSearchParams()
+  const { data } = useData()
+  const save = useSave()
+  const navigate = useNavigate()
+  const [customerId, setCustomerId] = useState('')
+  const [date, setDate] = useState(params.get('date') ?? data.today)
+  const [start, setStart] = useState('09:00')
+  const [end, setEnd] = useState('11:00')
+  const [techId, setTechId] = useState('')
+  const [catalogIds, setCatalogIds] = useState<string[]>([])
+  const [customerNotes, setCustomerNotes] = useState('')
+  const [officeNotes, setOfficeNotes] = useState('')
+  const [fresh, setFresh] = useState({ name: '', phone: '', line1: '', city: 'Atlanta', zip: '' })
+  const [error, setError] = useState('')
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault()
+    setError('')
+    if (catalogIds.length === 0) {
+      setError('Pick at least one service.')
+      return
+    }
+    let nextCustomer = customerId
+    if (customerId === 'new') {
+      const created = await save.run(() => save.post<{ id: string }>('/api/customers', { ...fresh, email: '' }))
+      if (!created) return
+      nextCustomer = created.id
+    }
+    const result = await save.run(() => save.post<{ id: string }>('/api/jobs', {
+      customerId: nextCustomer,
+      date,
+      start,
+      end,
+      techId: techId || null,
+      catalogIds,
+      customerNotes,
+      officeNotes,
+    }))
+    if (result) navigate(`/office/jobs/${result.id}`)
+  }
+
+  return (
+    <form className="stack" style={{ marginTop: 16 }} onSubmit={onSubmit} data-testid="dispatcher-new-job">
+      <h1>New job</h1>
+      <label className="field">Customer
+        <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} required data-testid="new-job-customer">
+          <option value="">Choose</option>
+          <option value="new">New customer</option>
+          {[...data.customers].sort((a, b) => a.name.localeCompare(b.name)).map((customer) => <option key={customer.id} value={customer.id}>{customer.name}</option>)}
+        </select>
+      </label>
+      {customerId === 'new' && (
+        <div className="card stack">
+          <input placeholder="Name" value={fresh.name} onChange={(event) => setFresh({ ...fresh, name: event.target.value })} required data-testid="new-customer-name" />
+          <input placeholder="Phone" value={fresh.phone} onChange={(event) => setFresh({ ...fresh, phone: event.target.value })} />
+          <input placeholder="Street" value={fresh.line1} onChange={(event) => setFresh({ ...fresh, line1: event.target.value })} />
+          <div className="btn-row">
+            <input placeholder="City" value={fresh.city} onChange={(event) => setFresh({ ...fresh, city: event.target.value })} />
+            <input placeholder="ZIP" value={fresh.zip} onChange={(event) => setFresh({ ...fresh, zip: event.target.value })} />
+          </div>
+        </div>
+      )}
+      <div className="btn-row">
+        <label className="field">Date<input type="date" value={date} onChange={(event) => setDate(event.target.value)} required /></label>
+        <label className="field">Start<input type="time" value={start} onChange={(event) => setStart(event.target.value)} required /></label>
+        <label className="field">End<input type="time" value={end} onChange={(event) => setEnd(event.target.value)} required /></label>
+      </div>
+      <div className="chips">
+        {[['08:00', '10:00'], ['10:00', '12:00'], ['13:00', '15:00'], ['15:00', '17:00']].map(([from, to]) => (
+          <button key={from} className="chip" type="button" onClick={() => { setStart(from); setEnd(to) }}>{formatTime(from)}</button>
+        ))}
+      </div>
+      <TechPickField jobId="" techId={techId} onPick={setTechId} testId="dispatcher-new-tech" />
+      <div className="card stack" data-testid="dispatcher-new-services">
+        <h2>Services</h2>
+        {catalogIds.map((id) => (
+          <div className="between" key={id}>
+            <span>{data.catalog.find((item) => item.id === id)?.name ?? 'Service'}</span>
+            <button className="btn ghost" type="button" onClick={() => setCatalogIds(catalogIds.filter((item) => item !== id))}>Remove</button>
+          </div>
+        ))}
+        <select
+          value=""
+          data-testid="dispatcher-add-service"
+          onChange={(event) => {
+            if (event.target.value) setCatalogIds([...catalogIds, event.target.value])
+          }}
+        >
+          <option value="">Add a service</option>
+          {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </div>
+      <label className="field">Visit note<GrowTextarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
+      <label className="field">Office note<GrowTextarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
+      {error && <p className="error" role="alert">{error}</p>}
+      <ActionError message={save.error} />
+      <button className="btn" type="submit" disabled={save.pending} data-testid="dispatcher-save-new-job">{save.pending ? 'Saving…' : 'Save job'}</button>
+    </form>
+  )
 }
 
 function OfficeJobForm() {

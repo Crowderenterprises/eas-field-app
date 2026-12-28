@@ -132,7 +132,10 @@ export async function syncAppointmentAssignment(data: StoreData, job: Job, env: 
       toNotify: false,
     }),
   })
-  if (!updated.ok) throw new Error('HighLevel did not accept the technician assignment.')
+  if (!updated.ok) {
+    const detail = await updated.text().catch(() => '')
+    throw new Error(`HighLevel did not accept the technician assignment (${updated.status}${detail ? ': ' + detail.replace(/\s+/g, ' ').slice(0, 200) : ''}).`)
+  }
   return { synced: true as const, detail: assignedUserId ? 'Appointment assignment updated in HighLevel.' : 'Appointment updated. This technician has no HighLevel user id.' }
 }
 

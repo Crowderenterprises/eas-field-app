@@ -636,6 +636,36 @@ function text(value: unknown, max: number): string {
   return String(value ?? '').trim().slice(0, max)
 }
 
+/** Dispatcher creates jobs from catalog services only, at the catalog price, and never marks Mister Brush. */
+function dispatcherNewJobInput(input: Record<string, unknown>): Record<string, unknown> {
+  const lines = Array.isArray(input.lines) ? input.lines as { catalogId?: unknown; quantity?: unknown }[] : []
+  const catalogIds = Array.isArray(input.catalogIds)
+    ? input.catalogIds.map((id) => String(id))
+    : lines.map((line) => (line.catalogId ? String(line.catalogId) : ''))
+  if (catalogIds.length === 0 || catalogIds.some((id) => !id)) throw new HttpError(400, 'Pick at least one service from the list.')
+  return {
+    customerId: input.customerId,
+    date: input.date,
+    start: input.start,
+    end: input.end,
+    techId: input.techId,
+    customerNotes: input.customerNotes,
+    officeNotes: input.officeNotes,
+    status: 'scheduled',
+    source: 'direct',
+    catalogIds,
+  }
+}
+
+/** Dispatcher edits the schedule, the technician, the customer, and notes. Prices and services stay with the office. */
+function dispatcherJobPatch(input: Record<string, unknown>): Record<string, unknown> {
+  const patch: Record<string, unknown> = {}
+  for (const key of ['techId', 'date', 'start', 'end', 'customerId', 'customerNotes', 'officeNotes']) {
+    if (input[key] !== undefined) patch[key] = input[key]
+  }
+  return patch
+}
+
 function minutesBetween(start: string, end: string) {
   const [startHour, startMinute] = start.split(':').map(Number)
   const [endHour, endMinute] = end.split(':').map(Number)
@@ -1716,6 +1746,7 @@ export class Store {
   }
 
   async createCustomer(input: Partial<Customer>) {
+    dispatchOnly()
     const name = text(input.name, 80)
     if (!name) throw new HttpError(400, 'Customer name is required.')
     const email = text(input.email, 120)
@@ -1725,7 +1756,6 @@ export class Store {
     if (sampleDataOn() && email && !email.endsWith('@example.com')) {
       throw new HttpError(400, 'Use a sample email ending in @example.com. This demo does not store real customer emails.')
     }
-    officeOnly()
     const created = await this.update((data) => {
       const customer: Customer = {
         id: uid('cust'),
@@ -1746,6 +1776,37 @@ export class Store {
     })
     await this.geocodeCustomer(created.id, { quiet: true, force: true })
     return this.read((data) => clone(must(data.customers.find((entry) => entry.id === created.id), 'Customer not found.')))
+  }
+
+  async updateCustomer(id: string, input: Record<string, unknown>) {
+    dispatchOnly()
+    const saved = await this.update((data) => {
+      const customer = data.customers.find((entry) => entry.id === id)
+      if (!customer) throw new HttpError(404, 'Customer not found.')
+      const before = formatAddress(customer)
+      if (input.name !== undefined) {
+        const name = text(input.name, 80)
+        if (!name) throw new HttpError(400, 'Customer name is required.')
+        customer.name = name
+      }
+      if (input.phone !== undefined) customer.phone = text(input.phone, 30)
+      if (input.email !== undefined) {
+        const email = text(input.email, 120)
+        if (email.toLowerCase().includes('enterprisescrowder')) throw new HttpError(400, 'That email cannot be stored.')
+        customer.email = email
+      }
+      if (input.line1 !== undefined) customer.line1 = text(input.line1, 120)
+      if (input.city !== undefined) customer.city = text(input.city, 60) || customer.city
+      if (input.zip !== undefined) customer.zip = text(input.zip, 10) || customer.zip
+      if (input.notes !== undefined) customer.notes = text(input.notes, 1000)
+      if (formatAddress(customer) !== before) {
+        customer.geocodedAddress = undefined
+        customer.geocodeApproximate = false
+      }
+      return { customer: clone(customer), moved: formatAddress(customer) !== before }
+    })
+    if (saved.moved) await this.geocodeCustomer(id, { quiet: true, force: true })
+    return this.read((data) => clone(data.customers.find((entry) => entry.id === id) ?? saved.customer))
   }
 
   async geocodeCustomer(id: string, options: { quiet?: boolean; force?: boolean } = {}) {
@@ -2036,7 +2097,8 @@ export class Store {
   }
 
   async createJob(input: Record<string, unknown>) {
-    officeOnly()
+    dispatchOnly()
+    if (currentViewer()?.role === 'dispatcher') input = dispatcherNewJobInput(input)
     return this.update(async (data) => {
       const job = this.jobFrom(data, input)
       job.jobNumber = nextJobNumber(data.jobs)
@@ -2053,7 +2115,7 @@ export class Store {
     dispatchOnly()
     const viewer = currentViewer()
     const patch = viewer?.role === 'dispatcher'
-      ? { techId: input.techId, date: input.date, start: input.start, end: input.end }
+      ? dispatcherJobPatch(input)
       : input
     let bgSync: { data: StoreData; job: Job } | null = null
     const saved = await this.update(async (data) => {

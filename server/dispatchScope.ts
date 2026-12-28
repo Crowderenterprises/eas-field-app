@@ -119,5 +119,17 @@ export function dispatcherMayCall(method: string, pathName: string) {
   if (pathName === '/api/office/assign-hints' && method === 'GET') return true
   if (/^\/api\/customers\/[^/]+\/geocode$/.test(pathName) && method === 'POST') return true
   if (/^\/api\/jobs\/[^/]+$/.test(pathName) && method === 'PATCH') return true
+  if (pathName === '/api/jobs' && method === 'POST') return true
+  if (pathName === '/api/customers' && method === 'POST') return true
+  if (/^\/api\/customers\/[^/]+$/.test(pathName) && method === 'PATCH') return true
+  return false
+}
+
+/** Pages a dispatcher may open. Everything else in the app is blocked for her. */
+export function dispatcherMayOpenPage(pathName: string) {
+  const path = pathName.replace(/\/+$/, '') || '/'
+  if (path === '/' || path === '/office/jobs' || path === '/office/dispatch' || path === '/office/customers') return true
+  if (/^\/office\/jobs\/[^/]+$/.test(path)) return true
+  if (['/google-sign-in', '/google-name', '/account-not-setup', '/welcome'].includes(path)) return true
   return false
 }

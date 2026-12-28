@@ -5,6 +5,8 @@ import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ActionError, Sheet, usePage } from './ui.tsx'
+import { CustomerEditCard } from './office.tsx'
+import { Link } from 'react-router-dom'
 
 const PAGE_SIZE = 50
 
@@ -50,6 +52,7 @@ function customerUrl(query: string, offset: number) {
 }
 
 export function CustomerSearch({ compact = false }: { compact?: boolean }) {
+  const { session } = useSession()
   const { data, reload } = useData()
   const save = useSave()
   const listOnOpen = !compact
@@ -150,6 +153,7 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
           <strong>{customer.name}</strong>
           <p className="muted">{customer.phone}{customer.email ? ` · ${customer.email}` : ''}</p>
           <p className="muted">{customer.address}</p>
+          {session?.role === 'dispatcher' && <CustomerEditCard customerId={customer.id} />}
           {customer.jobs.length === 0 && <p className="muted">No jobs.</p>}
           {customer.jobs.map((job) => (
             <div key={job.id} className="stack" data-testid={`customer-job-${job.id}`}>
@@ -158,6 +162,7 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
                 <span>{job.techName}</span>
               </div>
               <p className="small muted">{job.code} · {job.status.replaceAll('_', ' ')}{job.misterBrush ? ' · Mister Brush' : ''}</p>
+              {session?.role === 'dispatcher' && <Link className="small" to={`/office/jobs/${job.id}`} data-testid={`customer-open-job-${job.id}`}>Open job</Link>}
               {job.status !== 'completed' && job.status !== 'cancelled' && (
               <button
                 className="btn secondary"
