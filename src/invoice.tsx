@@ -5,6 +5,7 @@ import { lineAmount } from '../shared/selectors.ts'
 import { api } from './api.ts'
 import { InvoiceNote, InvoicePaidLines, ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { Logo, usePage } from './ui.tsx'
+import { InvoiceSignatures } from './invoiceSignatures.tsx'
 
 export type InvoiceView = {
   id: string
@@ -99,21 +100,7 @@ export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: Invoi
       )}
       <p>{invoice.methodLabel}{invoice.last4 ? ` · ending ${invoice.last4}` : ''}</p>
       <p className="muted">{new Date(invoice.createdAt).toLocaleString()}</p>
-      {invoice.signatureName ? (
-        <div className="stack" data-testid="invoice-signature">
-          <p>Approved and signed by {invoice.signatureName}{invoice.signedAt ? ` on ${new Date(invoice.signedAt).toLocaleString()}` : ''}</p>
-          <p className="small">Customer signature (from approved estimate {invoice.estimateNumber || invoice.number}). Signing the estimate also signs this invoice.</p>
-          {invoice.signatureDataUrl.startsWith('data:image/') && <img className="sign-image" src={invoice.signatureDataUrl} alt={`Signature of ${invoice.signatureName}`} />}
-          {(invoice.changeOrderSignatures ?? []).map((order) => (
-            <div key={order.number} className="stack">
-              <p>Change order CO{order.number} signed by {order.name}{order.signedAt ? ` on ${new Date(order.signedAt).toLocaleString()}` : ''}</p>
-              {order.signatureDataUrl.startsWith('data:image/') && <img className="sign-image" src={order.signatureDataUrl} alt={`Signature of ${order.name}`} />}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="muted">No estimate signature on file.</p>
-      )}
+      <InvoiceSignatures name={invoice.signatureName} image={invoice.signatureDataUrl} signedAt={invoice.signedAt} changeOrders={invoice.changeOrderSignatures} />
       {invoice.photos.length > 0 && (
         <div className="invoice-photos">
           {invoice.photos.map((photo) => (

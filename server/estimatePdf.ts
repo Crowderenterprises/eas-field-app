@@ -253,47 +253,101 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
     page.drawText(lineText, { x: LEFT + 16, y: baseline(top + lineIndex * 12, 9), size: 9, font, color: ink })
   })
   top += agreeLines.length * 12 + 10
-  page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
-  top += 22
-  if (top > PAGE_H - BOTTOM - 160) {
-    page = addPage()
-    top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
-  }
-
-  if (input.kind === 'invoice' && input.signatureName) {
-    const approved = `Approved and signed by ${input.signatureName}${input.signedAt ? ` on ${signedWhen(input.signedAt)}` : ''}`
-    wrap(approved, bold, 10, RIGHT - LEFT).forEach((lineText, lineIndex) => {
-      page.drawText(lineText, { x: LEFT, y: baseline(top + lineIndex * 13, 10), size: 10, font: bold, color: navy })
-    })
-    top += 28
-  }
-
-  const colW = (RIGHT - LEFT) / 3
-  drawSignatureColumn(page, LEFT, top, colW - 10, input.signatureName || input.customerName, 'Customer name (printed)', font, bold)
-  if (signature) {
-    const sigW = Math.min(colW - 16, (signature.width / signature.height) * 36)
-    page.drawImage(signature, { x: LEFT + colW, y: PAGE_H - top - 36, width: sigW, height: 36 })
-  }
-  page.drawLine({ start: { x: LEFT + colW, y: PAGE_H - top - 40 }, end: { x: LEFT + colW * 2 - 12, y: PAGE_H - top - 40 }, thickness: 0.6, color: navy })
-  const signatureCaption = input.kind === 'invoice'
-    ? `Customer signature (from approved estimate ${input.estimateNumber || input.number}). Signing the estimate also signs this invoice.`
-    : 'Customer signature (I accept this Estimate and the terms)'
-  wrap(signatureCaption, font, 7.5, colW - 12).forEach((lineText, lineIndex) => {
-    page.drawText(lineText, { x: LEFT + colW, y: baseline(top + 44 + lineIndex * 9, 7.5), size: 7.5, font, color: muted })
-  })
-  drawSignatureColumn(page, LEFT + colW * 2, top, colW - 8, input.signedAt ? signedWhen(input.signedAt) : '', 'Date', font, bold)
-  top += 78
-  for (const order of input.changeOrderSignatures ?? []) {
-    const orderImage = order.png ? await doc.embedPng(order.png).catch(() => null) : null
-    const line = `Change order CO${order.number} signed by ${order.name}${order.signedAt ? ` on ${signedWhen(order.signedAt)}` : ''}`
-    page.drawText(win(line), { x: LEFT, y: baseline(top, 9), size: 9, font: bold, color: navy })
-    top += 14
-    if (orderImage) {
-      const sigW = Math.min(140, (orderImage.width / orderImage.height) * 28)
-      page.drawImage(orderImage, { x: LEFT, y: PAGE_H - top - 28, width: sigW, height: 28 })
-      top += 34
+  if (input.kind === 'invoice') {
+    const embed = async (bytes: Buffer | null): Promise<PDFImage | null> => {
+      if (!bytes) return null
+      try {
+        return bytes[0] === 0xff && bytes[1] === 0xd8 ? await doc.embedJpg(new Uint8Array(bytes)) : await doc.embedPng(bytes)
+      } catch {
+        return null
+      }
     }
-  }
+    const col = (RIGHT - LEFT) / 3
+    const blocks = [
+      ...(input.signatureName ? [{ title: 'Approved and signed by ' + input.signatureName + (input.signedAt ? ' on ' + signedWhen(input.signedAt) : ''), name: input.signatureName, image: await embed(input.signaturePng), signedAt: input.signedAt }] : []),
+      ...(await Promise.all((input.changeOrderSignatures ?? []).map(async (order) => ({
+        title: 'Change order CO' + order.number + ' signed by ' + order.name + (order.signedAt ? ' on ' + signedWhen(order.signedAt) : ''),
+        name: order.name,
+        image: await embed(order.png),
+        signedAt: order.signedAt,
+      })))),
+    ]
+    if (input.signatureName) {
+      if (top > PAGE_H - BOTTOM - 160) {
+        page = addPage()
+        top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+      }
+      page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
+      top += 22
+    }
+    for (const block of blocks) {
+      const titleLines = wrap(block.title, bold, 10, RIGHT - LEFT)
+      const nameLines = wrap(block.name, bold, 9, col - 10)
+      const dateLines = wrap(block.signedAt ? signedWhen(block.signedAt) : '', bold, 9, col - 8)
+      const rowH = Math.max(48, nameLines.length * 11, dateLines.length * 11)
+      const height = titleLines.length * 13 + 6 + rowH + 30
+      if (top + height > PAGE_H - BOTTOM) {
+        page = addPage()
+        top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+      }
+      titleLines.forEach((lineText, index) => {
+        page.drawText(lineText, { x: LEFT, y: baseline(top + index * 13, 10), size: 10, font: bold, color: navy })
+      })
+      top += titleLines.length * 13 + 6
+      nameLines.forEach((lineText, index) => {
+        page.drawText(lineText, { x: LEFT, y: baseline(top + index * 11, 9), size: 9, font: bold, color: ink })
+      })
+      if (block.image) {
+        const scale = Math.min((col - 16) / block.image.width, rowH / block.image.height)
+        page.drawImage(block.image, { x: LEFT + col, y: PAGE_H - top - block.image.height * scale, width: block.image.width * scale, height: block.image.height * scale })
+      } else {
+        page.drawText('Signed electronically', { x: LEFT + col, y: baseline(top, 9), size: 9, font: bold, color: ink })
+      }
+      dateLines.forEach((lineText, index) => {
+        page.drawText(lineText, { x: LEFT + col * 2, y: baseline(top + index * 11, 9), size: 9, font: bold, color: ink })
+      })
+      const labels = ['Customer name (printed)', 'Customer signature', 'Date and time signed']
+      labels.forEach((label, index) => {
+        if (index === 2 && !block.signedAt) return
+        const x = LEFT + col * index
+        page.drawLine({ start: { x, y: PAGE_H - top - rowH - 3 }, end: { x: x + col - 12, y: PAGE_H - top - rowH - 3 }, thickness: 0.6, color: navy })
+        page.drawText(label, { x, y: baseline(top + rowH + 8, 7.5), size: 7.5, font, color: muted })
+      })
+      top += rowH + 30
+    }
+  } else {
+    page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
+    top += 22
+    if (top > PAGE_H - BOTTOM - 160) {
+      page = addPage()
+      top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+    }
+    const colW = (RIGHT - LEFT) / 3
+    drawSignatureColumn(page, LEFT, top, colW - 10, input.signatureName || input.customerName, 'Customer name (printed)', font, bold)
+    if (signature) {
+      const sigW = Math.min(colW - 16, (signature.width / signature.height) * 36)
+      page.drawImage(signature, { x: LEFT + colW, y: PAGE_H - top - 36, width: sigW, height: 36 })
+    }
+    page.drawLine({ start: { x: LEFT + colW, y: PAGE_H - top - 40 }, end: { x: LEFT + colW * 2 - 12, y: PAGE_H - top - 40 }, thickness: 0.6, color: navy })
+    const signatureCaption = 'Customer signature (I accept this Estimate and the terms)'
+    wrap(signatureCaption, font, 7.5, colW - 12).forEach((lineText, lineIndex) => {
+      page.drawText(lineText, { x: LEFT + colW, y: baseline(top + 44 + lineIndex * 9, 7.5), size: 7.5, font, color: muted })
+    })
+    drawSignatureColumn(page, LEFT + colW * 2, top, colW - 8, input.signedAt ? signedWhen(input.signedAt) : '', 'Date', font, bold)
+    top += 78
+    for (const order of input.changeOrderSignatures ?? []) {
+      const orderImage = order.png ? await doc.embedPng(order.png).catch(() => null) : null
+      const line = `Change order CO${order.number} signed by ${order.name}${order.signedAt ? ` on ${signedWhen(order.signedAt)}` : ''}`
+      page.drawText(win(line), { x: LEFT, y: baseline(top, 9), size: 9, font: bold, color: navy })
+      top += 14
+      if (orderImage) {
+        const sigW = Math.min(140, (orderImage.width / orderImage.height) * 28)
+        page.drawImage(orderImage, { x: LEFT, y: PAGE_H - top - 28, width: sigW, height: 28 })
+        top += 34
+      }
+    }
+    }
+
 
   page = addPage()
   top = drawMiniHeader(page, 'PHOTOS', input.number, logo, font, bold)

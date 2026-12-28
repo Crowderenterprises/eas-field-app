@@ -10,6 +10,7 @@ import { documentName, splitClientName } from './pilotPdf.ts'
 import { sampleDataOn } from './sampleData.ts'
 import { formatAddress } from '../shared/format.ts'
 import { jobPayCode } from '../shared/jobNumber.ts'
+import { invoiceChangeSignatures, localInvoiceSignature, resolveInvoiceSignature } from './invoiceSignature.ts'
 
 const API = 'https://services.leadconnectorhq.com'
 export const DEFAULT_DOCUMENT_MESSAGE = 'Hi <First>, here is your invoice from Express Air Solutions with photos of the work. Questions? Call (470) 470-4078.'
@@ -34,7 +35,7 @@ function addDays(iso: string, days: number) {
   return next.toISOString().slice(0, 10)
 }
 
-export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice' | 'estimate' | 'change_order', estimate?: Estimate, changeOrderId?: string) {
+export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice' | 'estimate' | 'change_order', estimate?: Estimate, changeOrderId?: string, remote: { env?: NodeJS.ProcessEnv; fetchImpl?: typeof fetch; localOnly?: boolean } = {}) {
   const customer = data.customers.find((entry) => entry.id === (estimate?.customerId ?? job.customerId))
   if (!customer) throw new Error('Customer not found.')
   const pages = photoPages(data, job.id)
@@ -64,6 +65,10 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
     : []
   const paidAmount = payments.reduce((sum, payment) => sum + payment.amount, 0)
   const total = kind === 'invoice' ? Math.max(0, subtotal + surcharge + money.tipAmount - paidAmount) : (order?.newTotal ?? subtotal)
+  const invoiceSignature = kind === 'invoice'
+    ? (remote.localOnly ? localInvoiceSignature(data, job, estimate) : await resolveInvoiceSignature(data, job, estimate, remote.env ?? process.env, remote.fetchImpl ?? globalThis.fetch))
+    : null
+  const invoiceChanges = kind === 'invoice' ? invoiceChangeSignatures(data, job.id) : []
   const pdf = await renderDocumentPdf({
     kind,
     number: kind === 'change_order' && order ? `${number}-CO${order.number}` : number,
@@ -78,15 +83,15 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
     total: kind === 'invoice' && paid ? subtotal + surcharge + money.tipAmount : total,
     paid: kind === 'invoice' && paid,
     payments,
-    signatureName: kind === 'invoice' ? (job.paySignName || estimate?.signatureName || '') : (order?.signatureName || estimate?.signatureName || job.paySignName),
-    signaturePng: pngFromDataUrl(kind === 'invoice' ? (job.paySignDataUrl || estimate?.signatureDataUrl || '') : (order?.signatureDataUrl || estimate?.signatureDataUrl || job.paySignDataUrl)),
-    signedAt: kind === 'invoice' ? (job.paySignedAt || estimate?.signedAt || null) : (order?.signedAt || estimate?.signedAt || job.paySignedAt),
+    signatureName: invoiceSignature ? invoiceSignature.name : (order?.signatureName || estimate?.signatureName || job.paySignName),
+    signaturePng: invoiceSignature ? (imageFromDataUrl(invoiceSignature.image)?.bytes ?? null) : pngFromDataUrl(order?.signatureDataUrl || estimate?.signatureDataUrl || job.paySignDataUrl),
+    signedAt: invoiceSignature ? invoiceSignature.signedAt : (order?.signedAt || estimate?.signedAt || job.paySignedAt),
     estimateNumber: job.estimateRemoteNumber || estimate?.id || '',
     changeOrderSignatures: kind === 'invoice'
-      ? (data.changeOrders ?? []).filter((entry) => entry.jobId === job.id && entry.status === 'signed').map((entry) => ({
+      ? invoiceChanges.map((entry) => ({
         number: entry.number,
-        name: entry.signatureName,
-        png: pngFromDataUrl(entry.signatureDataUrl),
+        name: entry.name,
+        png: imageFromDataUrl(entry.signatureDataUrl)?.bytes ?? null,
         signedAt: entry.signedAt,
       }))
       : undefined,
@@ -125,8 +130,9 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
       total: kind === 'invoice' && paid ? subtotal + surcharge + money.tipAmount : total,
       paid: kind === 'invoice' && paid,
       payments,
-      signatureName: kind === 'invoice' ? (job.paySignName || estimate?.signatureName || '') : (order?.signatureName || estimate?.signatureName || job.paySignName),
-      signedAt: kind === 'invoice' ? (job.paySignedAt || estimate?.signedAt || null) : (order?.signedAt || estimate?.signedAt || job.paySignedAt),
+      signatureName: invoiceSignature ? invoiceSignature.name : (order?.signatureName || estimate?.signatureName || job.paySignName),
+      signedAt: invoiceSignature ? invoiceSignature.signedAt : (order?.signedAt || estimate?.signedAt || job.paySignedAt),
+      ...(invoiceSignature ? { signatureDataUrl: invoiceSignature.image, changeOrderSignatures: invoiceChanges } : {}),
       estimateNumber: job.estimateRemoteNumber || estimate?.id || '',
       photosHeading: 'Before and after photos',
       photos: pages.map((page) => ({ caption: page.label, dataUrl: page.dataUrl })),
@@ -167,7 +173,7 @@ export async function sendDocument(input: {
     return { sends: [], blocked: 'Sending stays off until HIGHLEVEL_SEND=1. Nothing was sent.' }
   }
   if (input.kind === 'estimate') return sendEstimateLink(input)
-  const built = await buildJobDocument(input.data, input.job, input.kind, input.estimate)
+  const built = await buildJobDocument(input.data, input.job, input.kind, input.estimate, undefined, { env: input.env, fetchImpl: input.fetchImpl })
   const token = input.env.HIGHLEVEL_TOKEN?.trim() ?? ''
   const contactId = contactRemote(input.data, built.customer)
   if (!contactId) return { sends: [], blocked: 'This job is not linked to a HighLevel contact.' }

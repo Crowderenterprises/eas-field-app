@@ -99,6 +99,8 @@ import { applyOfficeConfig } from './officeConfig.ts'
 import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
+import { invoiceChangeSignatures, localInvoiceSignature, resolveInvoiceSignature } from './invoiceSignature.ts'
+import { isSignatureImage } from '../shared/signature.ts'
 import { estimatesConfigured, readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
 import { applyDemoTechUsers } from './demoTechUsers.ts'
@@ -171,6 +173,19 @@ const SOURCES: JobSource[] = ['direct', 'mister_brush']
 
 export function uid(prefix: string): string {
   return `${prefix}_${randomBytes(4).toString('hex')}`
+}
+
+function localViewSignature(data: StoreData, invoice: Invoice, job: Job | undefined) {
+  if (job) {
+    const current = localInvoiceSignature(data, job)
+    if (current.signed) return { signatureName: current.name, signatureDataUrl: current.image, signedAt: current.signedAt }
+  }
+  if (isSignatureImage(invoice.signatureDataUrl)) return { signatureName: invoice.signatureName || invoice.customerName, signatureDataUrl: invoice.signatureDataUrl, signedAt: invoice.signedAt }
+  if (invoice.signedAt || invoice.signatureName) {
+    const name = invoice.signatureName && invoice.signatureName !== 'Signed in CRM' && invoice.signatureName !== 'Signed' ? invoice.signatureName : invoice.customerName
+    return { signatureName: name, signatureDataUrl: '', signedAt: invoice.signedAt }
+  }
+  return { signatureName: '', signatureDataUrl: '', signedAt: null }
 }
 
 function clone<T>(value: T): T {
@@ -3426,22 +3441,38 @@ export class Store {
     })
   }
 
-  invoiceForToken(token: string) {
-    return this.read((data) => {
+  async invoiceForToken(token: string) {
+    return this.withInvoiceSignature(await this.read((data) => {
       const link = must(data.links.find((entry) => entry.token === token), 'This pay link is not in the sample data.')
       const invoice = [...(data.invoices ?? [])].reverse().find((entry) => entry.jobId === link.jobId)
       if (!invoice) throw new HttpError(404, 'No invoice is ready for this job yet.')
-      return this.invoiceView(data, invoice)
-    })
+      return this.invoiceSnapshot(data, invoice)
+    }))
   }
 
-  invoiceById(id: string) {
-    return this.read((data) => {
+  async invoiceById(id: string) {
+    return this.withInvoiceSignature(await this.read((data) => {
       const invoice = must((data.invoices ?? []).find((entry) => entry.id === id), 'Invoice not found.')
       const job = must(data.jobs.find((entry) => entry.id === invoice.jobId), 'Job not found.')
       ownJob(data, job.id)
-      return this.invoiceView(data, invoice)
-    })
+      return this.invoiceSnapshot(data, invoice)
+    }))
+  }
+
+  private invoiceSnapshot(data: StoreData, invoice: Invoice) {
+    const job = data.jobs.find((entry) => entry.id === invoice.jobId)
+    return {
+      view: this.invoiceView(data, invoice),
+      context: job ? clone({ jobs: [job], customers: data.customers.filter((entry) => entry.id === job.customerId), estimates: data.estimates.filter((entry) => entry.jobId === job.id) }) as unknown as StoreData : null,
+    }
+  }
+
+  private async withInvoiceSignature(snapshot: { view: ReturnType<Store['invoiceView']>; context: StoreData | null }) {
+    const context = snapshot.context
+    if (!context) return snapshot.view
+    const signature = await resolveInvoiceSignature(context, context.jobs[0])
+    if (!signature.signed) return snapshot.view
+    return { ...snapshot.view, signatureName: signature.name, signatureDataUrl: signature.image, signedAt: signature.signedAt }
   }
 
   private invoiceView(data: StoreData, invoice: Invoice) {
@@ -3483,16 +3514,9 @@ export class Store {
       legalName: BRAND.legalName,
       reviewUrl: data.settings.reviewUrl || REVIEW_URL,
       showReview: invoice.delivery !== 'suppressed',
-      signatureName: invoice.signatureName || job?.paySignName || '',
-      signatureDataUrl: invoice.signatureDataUrl || job?.paySignDataUrl || '',
-      signedAt: invoice.signedAt || job?.paySignedAt || null,
+      ...localViewSignature(data, invoice, job),
       estimateNumber: job?.estimateRemoteNumber || '',
-      changeOrderSignatures: (data.changeOrders ?? []).filter((order) => order.jobId === invoice.jobId && order.status === 'signed').map((order) => ({
-        number: order.number,
-        name: order.signatureName,
-        signedAt: order.signedAt,
-        signatureDataUrl: order.signatureDataUrl,
-      })),
+      changeOrderSignatures: invoiceChangeSignatures(data, invoice.jobId),
     }
   }
 
@@ -6646,7 +6670,24 @@ export class Store {
     return this.update((data) => ({ changed: restoreImportedCompletions(data, today) > 0 }))
   }
 
-  previewDocument(jobId: string, kind: 'invoice' | 'estimate', estimateId = '') {
+  async previewDocument(jobId: string, kind: 'invoice' | 'estimate', estimateId = '') {
+    // Read any missing remote signature before taking the database lock.
+    if (kind === 'invoice') {
+      const snapshot = await this.read((data) => {
+        const job = data.jobs.find((entry) => entry.id === jobId)
+        if (!job) return null
+        ownJob(data, job.id)
+        const estimate = estimateId ? data.estimates.find((entry) => entry.id === estimateId) : data.estimates.find((entry) => entry.jobId === job.id)
+        return clone({ jobs: [job], customers: data.customers.filter((entry) => entry.id === job.customerId), estimates: estimate ? [estimate] : [] })
+      })
+      if (snapshot) {
+        try {
+          await resolveInvoiceSignature(snapshot as unknown as StoreData, snapshot.jobs[0], snapshot.estimates[0])
+        } catch {
+          // The invoice still renders with what the app has saved.
+        }
+      }
+    }
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, job.id)

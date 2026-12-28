@@ -1,4 +1,6 @@
 import { BRAND } from '../shared/brand.ts'
+import type { InvoiceChangeSignature } from '../shared/signature.ts'
+import { InvoiceSignatures } from './invoiceSignatures.tsx'
 
 const TERMS = [
   { title: 'Work and price', body: 'By signing, you authorize the work and price on this Estimate/Invoice. Extra work or charges require your separate written approval (signature, text, or email).' },
@@ -28,6 +30,8 @@ export type EstimateSheetDocument = {
   payments: { label: string; amount: number }[]
   signatureName: string
   signedAt: string | null
+  signatureDataUrl?: string
+  changeOrderSignatures?: InvoiceChangeSignature[]
   photosHeading: string
   photos: { caption: string; dataUrl: string }[]
 }
@@ -151,8 +155,19 @@ export function EstimateSheet({ document }: { document: EstimateSheetDocument })
               </div>
             ))}
           </div>
-          <p className="est-accept">By signing, I accept this Estimate/Invoice and these terms.</p>
-          {document.signatureName ? <p className="est-signed">Signed by {document.signatureName}</p> : null}
+          {document.kind === 'invoice' ? (
+            document.signatureName || document.changeOrderSignatures?.length ? (
+              <>
+                {document.signatureName ? <p className="est-accept">By signing, I accept this Estimate/Invoice and these terms.</p> : null}
+                <InvoiceSignatures name={document.signatureName} image={document.signatureDataUrl} signedAt={document.signedAt} changeOrders={document.changeOrderSignatures} />
+              </>
+            ) : null
+          ) : (
+            <>
+              <p className="est-accept">By signing, I accept this Estimate/Invoice and these terms.</p>
+              {document.signatureName ? <p className="est-signed">Signed by {document.signatureName}</p> : null}
+            </>
+          )}
         </section>
 
         <section className="est-page" data-testid="estimate-photos">

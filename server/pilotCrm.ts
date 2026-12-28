@@ -218,7 +218,9 @@ export async function fileJobDocuments(data: StoreData, env: NodeJS.ProcessEnv, 
     const money = jobMoney(data, job)
     const invoiceNo = jobPayCode(job)
     const orders = (data.changeOrders ?? []).filter((order) => order.jobId === job.id)
-    const invoiceDoc = await buildJobDocument(data, job, 'invoice')
+    const needsInvoice = ((job.status === 'completed' || money.state === 'paid') && !alreadyFiled(data, 'invoice:' + job.id))
+      || (money.state === 'paid' && !alreadyFiled(data, 'invoice-paid:' + job.id))
+    const invoiceDoc = await buildJobDocument(data, job, 'invoice', undefined, undefined, { env, fetchImpl, localOnly: !needsInvoice })
     if (job.status === 'completed' || money.state === 'paid') {
       await fileOne(data, job, `invoice:${job.id}`, invoiceDoc.fileName.replace(/_PAID\.pdf$/, '.pdf'), invoiceDoc.pdf, 'application/pdf', env, fetchImpl, log)
     }
