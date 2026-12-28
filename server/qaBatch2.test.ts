@@ -299,4 +299,35 @@ describe('QA batch 2: Mister Brush privacy, owner breakdown, no-op writes, impor
       await close()
     }
   })
+
+  test('an appointment that is already cancelled is not counted as cancelled again on the next pull', () => {
+    const data = createSeed('2026-12-28')
+    data.jobs = []
+    data.customers = []
+    data.crmLinks = []
+    const now = new Date('2026-12-28T05:00:00.000Z')
+    const events = [
+      {
+        id: 'ev_cancelled_once',
+        calendarId: 'wEAEErenKMTa4CU0Z6ae',
+        contactId: 'c_cancelled',
+        startTime: '2026-12-28T14:00:00.000Z',
+        endTime: '2026-12-28T17:00:00.000Z',
+        title: 'Mister Brush Appointment',
+        appointmentStatus: 'cancelled',
+      },
+    ]
+    const contacts = new Map([
+      ['c_cancelled', { id: 'c_cancelled', name: 'Cancelled Customer', notes: '' }],
+    ])
+    const first = applyImportedAppointments(data, events, contacts, now, { SAMPLE_DATA: 'off' })
+    assert.equal(first.created, 1)
+    assert.equal(data.jobs[0].status, 'cancelled')
+    const before = JSON.stringify(data)
+    const second = applyImportedAppointments(data, events, contacts, now, { SAMPLE_DATA: 'off' })
+    assert.equal(second.created, 0)
+    assert.equal(second.updated, 0)
+    assert.equal(second.cancelled, 0)
+    assert.equal(JSON.stringify(data), before)
+  })
 })

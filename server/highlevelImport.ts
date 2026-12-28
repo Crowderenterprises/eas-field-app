@@ -638,7 +638,6 @@ export function applyImportedAppointments(
       : event.deleted || appointmentCancelled(event.appointmentStatus)
         ? 'cancelled'
         : (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled')
-    if (nextStatus === 'cancelled') cancelled += 1
     const existing = data.jobs.find((job) => job.id === jobId)
     if (existing) {
       let changed = false
@@ -674,6 +673,9 @@ export function applyImportedAppointments(
         if (existing.status !== 'cancelled') {
           existing.status = 'cancelled'
           changed = true
+          // Count only a job that actually became cancelled. Counting every cancelled
+          // appointment on every pull made each idle pull look like a change and save again.
+          cancelled += 1
         }
       } else if (history && nextStatus === 'completed' && existing.status !== 'started' && existing.status !== 'on_my_way') {
         if (existing.status !== 'completed') {
