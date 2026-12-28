@@ -89,7 +89,8 @@ a { color: var(--teal); }
 .tiny { font-size: 0.75rem; letter-spacing: 0.04em; text-transform: uppercase; font-weight: 650; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .pad { padding: 16px; }
-.row { display: flex; gap: 8px; align-items: center; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.row > * { min-width: 0; }
 .stepper { display: flex; align-items: center; gap: 8px; }
 .stepper input { text-align: center; min-width: 64px; min-height: 44px; }
 .step {

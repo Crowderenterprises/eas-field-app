@@ -191,8 +191,9 @@ export function PayHub() {
   )
 }
 
-function methodName(payment: Payment): string {
-  return METHOD_LABEL[payment.method] ?? 'Card on pay page (TEST)'
+function methodName(payment: Payment, live = false): string {
+  const label = METHOD_LABEL[payment.method] ?? 'Card on pay page (TEST)'
+  return live ? label.replace(/ \(TEST\)$/, '') : label
 }
 
 function PendingCard({ payment }: { payment: Payment }) {

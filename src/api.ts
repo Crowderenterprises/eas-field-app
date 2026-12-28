@@ -26,9 +26,22 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (token && !headers.has('authorization')) headers.set('authorization', `Bearer ${token}`)
   if (session?.role && !headers.has('x-demo-role')) headers.set('x-demo-role', session.role)
   if (session?.role === 'technician' && session.techId && !headers.has('x-demo-tech')) headers.set('x-demo-tech', session.techId)
-  const res = await fetch(path, { ...init, headers })
+  let res: Response
+  try {
+    res = await fetch(path, { ...init, headers })
+  } catch {
+    throw new Error('Connection lost. Check your signal and try again.')
+  }
   const text = await res.text()
-  const body = text ? (JSON.parse(text) as { error?: string }) : {}
+  let body: { error?: string } = {}
+  if (text) {
+    try {
+      body = JSON.parse(text) as { error?: string }
+    } catch {
+      if (!res.ok) throw new Error('The server is taking a moment to respond. Please try again.')
+      throw new Error('Received an unexpected response from the server. Please try again.')
+    }
+  }
   if (res.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth')) {
     const hadSession = Boolean(savedSession())
     localStorage.removeItem('eas-demo-session-v1')

@@ -66,6 +66,14 @@ export function timestampNY(isoDate: string, hour: number, minute: number): stri
     const ny = nyDateTime(dt)
     if (ny.date === isoDate && ny.hour === hour && ny.minute === minute) return dt.toISOString()
   }
+  // DST spring-forward gap (e.g. 02:xx on spring-forward Sunday): advance to the next valid hour.
+  if (hour >= 0 && hour < 23) {
+    for (let utcHour = -12; utcHour <= 36; utcHour++) {
+      const dt = new Date(Date.UTC(y, m - 1, d, utcHour, minute, 0))
+      const ny = nyDateTime(dt)
+      if (ny.date === isoDate && ny.hour === hour + 1 && ny.minute === minute) return dt.toISOString()
+    }
+  }
   throw new Error(`Could not place ${isoDate} ${hour}:${minute} in New York time`)
 }
 

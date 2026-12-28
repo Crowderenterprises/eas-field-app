@@ -2020,6 +2020,10 @@ export class Store {
       data.messages = data.messages.filter((entry) => entry.jobId !== id)
       data.photos = data.photos.filter((entry) => entry.jobId !== id)
       data.reviews = data.reviews.filter((entry) => entry.jobId !== id)
+      data.invoices = (data.invoices ?? []).filter((entry) => entry.jobId !== id)
+      data.changeOrders = (data.changeOrders ?? []).filter((entry) => entry.jobId !== id)
+      data.documentSends = (data.documentSends ?? []).filter((entry) => entry.jobId !== id)
+      data.tapAttempts = (data.tapAttempts ?? []).filter((entry) => entry.jobId !== id)
       for (const estimate of data.estimates) if (estimate.jobId === id) estimate.jobId = null
       data.activity.push({ id: uid('act'), jobId: null, text: `Removed sample job ${job.id}.`, createdAt: new Date().toISOString() })
       return { ok: true as const }
@@ -3954,22 +3958,22 @@ export class Store {
       }
       const saved = existing ?? payment
       if (status === 'succeeded') issueInvoice(data, saved)
-      audit(data, 'payment', `Stripe test payment ${saved.reference} ${status} for $${saved.amount.toFixed(2)}.`)
+      audit(data, 'payment', stripePayCopy(`Stripe test payment ${saved.reference} ${status} for ${saved.amount.toFixed(2)}.`, `Stripe payment ${saved.reference} ${status} for ${saved.amount.toFixed(2)}.`))
       data.activity.push({
         id: uid('act'),
         jobId: view.jobId,
         text: status === 'succeeded'
-          ? 'Customer paid on the Stripe TEST checkout. No live charge was made.'
+          ? stripePayCopy('Customer paid on the Stripe TEST checkout. No live charge was made.', 'Customer paid on Stripe Checkout.')
           : status === 'pending'
-            ? 'Stripe TEST payment is processing. The invoice waits until it settles. No live charge was made.'
-            : 'Stripe TEST payment failed. No invoice was created.',
+            ? stripePayCopy('Stripe TEST payment is processing. The invoice waits until it settles. No live charge was made.', 'Stripe payment is processing. The invoice waits until it settles.')
+            : stripePayCopy('Stripe TEST payment failed. No invoice was created.', 'Stripe payment failed. No invoice was created.'),
         createdAt: new Date().toISOString(),
       })
       if (status === 'succeeded') {
         await queueCrm(data, {
           kind: 'payment_recorded',
           jobId: view.jobId,
-          summary: 'Stripe test payment recorded on the pay link. No live charge was made.',
+          summary: stripePayCopy('Stripe test payment recorded on the pay link. No live charge was made.', 'Stripe payment recorded on the pay link.'),
           customerContact: customerContactFor(job),
         })
         await completeIfPaid(data, job, 'Paid job marked completed.')

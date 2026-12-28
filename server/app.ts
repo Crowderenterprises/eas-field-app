@@ -318,7 +318,7 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.get('/api/auth/google/start', asyncRoute(async (req, res) => {
     const state = randomBytes(16).toString('hex')
-    res.setHeader('set-cookie', `eas_google_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600`)
+    res.setHeader('set-cookie', `eas_google_state=${state}; HttpOnly; SameSite=Lax; Path=/; Max-Age=600${cookieSecure(req) ? '; Secure' : ''}`)
     const started = store.googleStart(`${appBaseUrl(req)}/api/auth/google/callback`, state)
     res.redirect(started.url)
   }))

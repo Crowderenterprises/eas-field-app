@@ -144,6 +144,23 @@ function contactName(contact: RemoteContact) {
   return (contact.name || joined || 'Customer').slice(0, 80)
 }
 
+function normalizeState(raw: string | undefined, fallback = ''): string {
+  const value = String(raw ?? '').trim()
+  if (!value) return fallback
+  if (value.length === 2) return value.toUpperCase()
+  if (/^georgia$/i.test(value)) return 'GA'
+  return value.slice(0, 2).toUpperCase()
+}
+
+function inferMisterBrushCatalogId(event: RemoteEvent, fallback: string): string {
+  const text = `${event.title ?? ''} ${event.notes ?? ''} ${event.description ?? ''}`.toLowerCase()
+  if (/air\s*duct|\bduct\b/.test(text)) return 'cat_duct'
+  if (/dryer\s*vent|\bdryer\b/.test(text)) return 'cat_dryer'
+  if (/inspect/.test(text) && !/sweep|chimney/.test(text)) return 'cat_inspect'
+  if (/chimney|sweep/.test(text)) return 'cat_sweep'
+  return fallback
+}
+
 function lineFor(catalog: CatalogItem[], catalogId: string, price: number | null, jobId: string) {
   const item = catalog.find((entry) => entry.id === catalogId)
   const amount = price ?? item?.price ?? 0
@@ -396,7 +413,7 @@ function refreshImportedAddress(customer: Customer, contact: RemoteContact | und
   if (!contact) return
   const line1 = (contact.address1 || '').slice(0, 120)
   const city = (contact.city || '').slice(0, 60)
-  const state = (contact.state || '').slice(0, 2)
+  const state = normalizeState(contact.state)
   const zip = (contact.postalCode || '').slice(0, 10)
   const before = `${customer.line1}|${customer.city}|${customer.state}|${customer.zip}`
   if (line1) customer.line1 = line1
@@ -583,7 +600,7 @@ export function applyImportedAppointments(
         email: brush ? '' : (contact?.email || '').slice(0, 120),
         line1: (contact?.address1 || '').slice(0, 120),
         city: (contact?.city || '').slice(0, 60),
-        state: (contact?.state || 'GA').slice(0, 2),
+        state: normalizeState(contact?.state, 'GA'),
         zip: (contact?.postalCode || '').slice(0, 10),
         neighborhood: (contact?.city || '').slice(0, 60),
         lat: PLACEHOLDER_COORDS.lat,
@@ -594,6 +611,16 @@ export function applyImportedAppointments(
       customer = next
     } else {
       refreshImportedAddress(customer, contact)
+      if (contact) {
+        const nextName = contactName(contact)
+        if (nextName && nextName !== 'Customer' && customer.name !== nextName) customer.name = nextName
+        if (!brush) {
+          const nextPhone = (contact.phone || '').slice(0, 30)
+          const nextEmail = (contact.email || '').slice(0, 120)
+          if (nextPhone && customer.phone !== nextPhone) customer.phone = nextPhone
+          if (nextEmail && customer.email !== nextEmail) customer.email = nextEmail
+        }
+      }
       if (brush && !customer.notes.includes('Mister Brush')) {
         customer.notes = `${customer.notes} Mister Brush - do not text`.trim()
       }
@@ -682,7 +709,7 @@ export function applyImportedAppointments(
       end: endText,
       status: nextStatus,
       source: brush ? 'mister_brush' : 'direct',
-      lines: [lineFor(data.catalog, calendar.catalogId, calendar.price, jobId)],
+      lines: [lineFor(data.catalog, calendar.misterBrush ? inferMisterBrushCatalogId(event, calendar.catalogId) : calendar.catalogId, calendar.price, jobId)],
       customerNotes: visitNote(event, contact),
       officeNotes: brush ? 'Mister Brush - do not text' : `Imported from ${calendar.name}.`,
       createdAt: now.toISOString(),
