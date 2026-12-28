@@ -455,6 +455,7 @@ export type GoogleAllowEntry = {
   active: boolean
   commissionRate?: number
   homeAddress?: string
+  phone?: string
 }
 
 export type UnmatchedPayment = {

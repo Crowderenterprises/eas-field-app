@@ -11,6 +11,7 @@ export type AllowedUser = {
   name: string
   commissionRate?: number
   homeAddress?: string
+  phone?: string
   active: boolean
 }
 
@@ -44,6 +45,7 @@ export function parseAllowedUsers(raw: string | undefined): AllowedUser[] {
       name: String(item.name ?? '').trim().slice(0, 80),
       commissionRate: Number.isFinite(commission) ? commission : undefined,
       homeAddress: typeof item.homeAddress === 'string' ? item.homeAddress.trim().slice(0, 160) : undefined,
+      ...(typeof item.phone === 'string' && item.phone.trim() ? { phone: item.phone.trim().slice(0, 40) } : {}),
       active: item.active !== false,
     })
   }
@@ -58,6 +60,7 @@ export function allowedUsersJson(entries: GoogleAllowEntry[]): string {
     name: entry.name,
     commissionRate: entry.commissionRate,
     homeAddress: entry.homeAddress,
+    ...(entry.phone ? { phone: entry.phone } : {}),
     active: true,
   })))
 }
@@ -136,6 +139,7 @@ export function applyAllowedUsers(data: StoreData, users: AllowedUser[], ownerTe
       existing.active = user.active
       if (user.commissionRate != null) existing.commissionRate = user.commissionRate
       if (user.homeAddress != null) existing.homeAddress = user.homeAddress
+      if (user.phone) existing.phone = user.phone
     } else {
       data.googleAllowlist.push({
         id: `gacc_${user.email.replace(/[^a-z0-9]/g, '').slice(0, 16) || 'user'}`,
@@ -146,6 +150,7 @@ export function applyAllowedUsers(data: StoreData, users: AllowedUser[], ownerTe
         active: user.active,
         commissionRate: user.commissionRate,
         homeAddress: user.homeAddress,
+        ...(user.phone ? { phone: user.phone } : {}),
       })
     }
     if (user.role === 'technician' && user.active) ensureTech(data, user)
@@ -185,7 +190,7 @@ function ensureTech(data: StoreData, user: AllowedUser) {
     const tech: Tech = {
       id,
       name: user.name || user.email,
-      phone: '',
+      phone: user.phone || '',
       commissionRate: typeof user.commissionRate === 'number' ? user.commissionRate : 0.3,
       color: '#1B354B',
       active: true,
@@ -217,6 +222,7 @@ export function syncAllowedTechs(data: StoreData): boolean {
       name: entry.name,
       commissionRate: entry.commissionRate,
       homeAddress: entry.homeAddress,
+      phone: entry.phone,
       active: true,
     })
     if (!present || entry.techId !== beforeId) changed = true

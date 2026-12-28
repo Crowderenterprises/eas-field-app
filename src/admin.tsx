@@ -37,6 +37,7 @@ export function AdminPage() {
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Admin</h1>
+      {session?.role === 'owner' && <GoogleAllow techs={data?.techs ?? []} onSaved={() => void load()} />}
       <p className="muted">Each technician has their own pay method. A change is logged with its effective date. Completed jobs keep the rule from the day they were done. Tips go 100% to the tech.</p>
       {error && <p className="error">{error}</p>}
       {message && <p>{message}</p>}
@@ -51,7 +52,6 @@ export function AdminPage() {
           <p key={row.id}><strong>{row.effectiveDate}</strong> · {row.detail} <span className="muted">{row.actor}</span></p>
         ))}
       </section>
-      {session?.role === 'owner' && <GoogleAllow techs={data?.techs ?? []} onSaved={() => void load()} />}
     </div>
   )
 }
@@ -186,7 +186,7 @@ function ZipRotation({ techs, moves, onSaved, onError }: { techs: Tech[]; moves:
 type AllowRow = { id: string; email: string; role: string; name: string; active: boolean; locked?: boolean; techId?: string | null }
 type TechMatch = { id: string; name: string; active: boolean; jobs: number }
 
-export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () => void }) {
+function GoogleAllowContent({ techs, onSaved }: { techs: Tech[]; onSaved?: () => void }) {
   const { data, reload } = useData()
   const [email, setEmail] = useState('')
   const [role, setRole] = useState('technician')
@@ -206,6 +206,9 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
   const [mergeFrom, setMergeFrom] = useState('')
   const [mergeTo, setMergeTo] = useState('')
   const [techBusy, setTechBusy] = useState('')
+  const [phone, setPhone] = useState('')
+  const [editing, setEditing] = useState('')
+  const [errorArea, setErrorArea] = useState<'add' | 'list' | 'records'>('add')
 
   function showToast(message: string) {
     setToast(message)
@@ -225,6 +228,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
 
   async function addUser(extra: { reuseTechId?: string; createNew?: boolean } = {}) {
     if (adding) return
+    setErrorArea('add')
     setAdding(true)
     setError('')
     try {
@@ -232,6 +236,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
         email,
         role,
         name,
+        phone: phone.trim() || undefined,
         techId: role === 'technician' && techId ? techId : null,
         reuseTechId: extra.reuseTechId,
         createNew: extra.createNew === true,
@@ -241,6 +246,9 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
       setEmail('')
       setName('')
       setHomeAddress('')
+      setPhone('')
+      setCommission('30')
+      setTechId('')
       setMatches([])
       setNote(saved.note ?? '')
       setJson(saved.allowedUsersJson ?? '')
@@ -261,6 +269,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
 
   async function removeUser(row: AllowRow) {
     if (busyEmail) return
+    setErrorArea('list')
     if (!window.confirm(`Remove ${row.email} from allowed users? They will be signed out.`)) return
     setBusyEmail(row.email)
     setError('')
@@ -280,6 +289,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
   }
 
   async function saveEmail(row: AllowRow) {
+    setErrorArea('list')
     const next = (edits[row.email] ?? row.email).trim().toLowerCase()
     if (!next || next === row.email || busyEmail) return
     setBusyEmail(row.email)
@@ -287,6 +297,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
     try {
       await post('/api/auth/google/allowlist/email', { from: row.email, to: next })
       showToast('Email updated.')
+      setEditing('')
       setEdits((current) => {
         const copy = { ...current }
         delete copy[row.email]
@@ -303,77 +314,141 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
   const roster = data?.techs ?? techs
   const unused = roster.filter((tech) => !tech.active || !(data?.jobs ?? []).some((job) => job.techId === tech.id))
 
+
+  const listed = rows.filter((row) => row.active || row.locked)
+  const roleLabel = (value: string) => value === 'technician' ? 'Technician' : value === 'dispatcher' ? 'Dispatcher' : value === 'owner' ? 'Office/Owner' : value === 'office' ? 'Office' : value
+
   return (
-    <form className="card stack" data-testid="allowed-users" onSubmit={(event) => {
-      event.preventDefault()
-      void addUser()
-    }}>
-      <h2>Allowed users</h2>
-      <p className="muted">Add a Google email and a role. A technician needs a name. Commission starts at 30% and the home address is optional. Remove asks first, then takes that email off this list and signs them out. The owner email comes from the server and cannot be removed. Naomi’s dispatcher email stays blank until it is known.</p>
-      {rows.filter((row) => row.active || row.locked).map((row) => (
-        <div key={row.id} className="stack allow-row" data-testid={`allow-${row.email}`}>
-          <div className="between">
-            <span>{row.email} · {row.role}{row.name ? ` · ${row.name}` : ''}{row.locked ? ' · owner' : ''}</span>
-            {!row.locked && row.active && (
-              <button className="btn secondary" type="button" data-testid={`remove-${row.email}`} disabled={busyEmail === row.email} onClick={() => void removeUser(row)}>
-                {busyEmail === row.email ? 'Removing…' : 'Remove'}
-              </button>
-            )}
-          </div>
-          {!row.locked && (
-            <div className="between">
-              <input
-                aria-label={`Email for ${row.email}`}
-                value={edits[row.email] ?? row.email}
-                autoCapitalize="none"
-                disabled={busyEmail === row.email}
-                onChange={(event) => setEdits((current) => ({ ...current, [row.email]: event.target.value }))}
-              />
-              <button className="btn secondary" type="button" disabled={busyEmail === row.email || (edits[row.email] ?? row.email).trim().toLowerCase() === row.email} onClick={() => void saveEmail(row)}>
-                {busyEmail === row.email ? 'Saving…' : 'Save email'}
-              </button>
-            </div>
-          )}
+    <div className="stack users-sections" data-testid="allowed-users">
+      <form className="card stack users-add" data-testid="add-user-card" aria-labelledby="add-user-heading" onSubmit={(event) => {
+        event.preventDefault()
+        void addUser()
+      }}>
+        <div>
+          <h2 id="add-user-heading">Add a new user</h2>
+          <p className="muted users-hint">They sign in with this Google email.</p>
         </div>
-      ))}
-      <input placeholder="Google email" value={email} autoCapitalize="none" onChange={(event) => setEmail(event.target.value)} />
-      <select value={role} onChange={(event) => setRole(event.target.value)}>
-        <option value="technician">Technician</option>
-        <option value="dispatcher">Dispatcher</option>
-        <option value="owner">Owner</option>
-      </select>
-      {role === 'technician' && (
-        <>
-          <input placeholder="Technician name" value={name} onChange={(event) => setName(event.target.value)} />
-          <label className="field">Commission %
-            <input value={commission} inputMode="decimal" onChange={(event) => setCommission(event.target.value)} />
+        <div className="users-grid">
+          <label className="field">{role === 'technician' ? 'Technician name' : 'Name'}
+            <input name="name" value={name} autoComplete="off" placeholder="Full name" onChange={(event) => setName(event.target.value)} />
           </label>
-          <input placeholder="Home address (optional)" value={homeAddress} onChange={(event) => setHomeAddress(event.target.value)} />
-          {roster.length > 0 && (
-            <select value={techId} onChange={(event) => setTechId(event.target.value)}>
-              <option value="">New technician</option>
-              {roster.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}{tech.active ? '' : ' (archived)'}</option>)}
+          <label className="field">Google email
+            <input name="email" type="email" inputMode="email" required value={email} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="name@example.com" onChange={(event) => setEmail(event.target.value)} />
+          </label>
+          <label className="field">Role
+            <select name="role" value={role} onChange={(event) => setRole(event.target.value)}>
+              <option value="technician">Technician</option>
+              <option value="dispatcher">Dispatcher</option>
+              <option value="owner">Office/Owner</option>
             </select>
+          </label>
+          <label className="field">Phone (optional)
+            <input name="phone" type="tel" inputMode="tel" autoComplete="off" maxLength={40} value={phone} placeholder="(404) 555-0123" onChange={(event) => setPhone(event.target.value)} />
+          </label>
+          {role === 'technician' && (
+            <>
+              <label className="field">Commission %
+                <input name="commission" value={commission} inputMode="decimal" onChange={(event) => setCommission(event.target.value)} />
+              </label>
+              <label className="field">Home address (optional)
+                <input name="homeAddress" value={homeAddress} autoComplete="off" onChange={(event) => setHomeAddress(event.target.value)} />
+              </label>
+              {roster.length > 0 && (
+                <label className="field users-wide">Technician record
+                  <select name="techId" value={techId} onChange={(event) => setTechId(event.target.value)}>
+                    <option value="">New technician</option>
+                    {roster.map((tech) => <option key={tech.id} value={tech.id}>{tech.name}{tech.active ? '' : ' (archived)'}</option>)}
+                  </select>
+                </label>
+              )}
+            </>
           )}
-        </>
-      )}
-      {role !== 'technician' && <input placeholder="Name" value={name} onChange={(event) => setName(event.target.value)} />}
-      {matches.length > 0 && (
-        <div className="stack" data-testid="reuse-tech">
-          <p>That email or name matches a technician already on file. Reuse that record?</p>
-          {matches.map((match) => (
-            <button key={match.id} className="btn secondary" type="button" disabled={adding} onClick={() => void addUser({ reuseTechId: match.id })}>
-              Reuse {match.name}{match.active ? '' : ' (archived)'} · {match.jobs} jobs
-            </button>
-          ))}
-          <button className="btn secondary" type="button" disabled={adding} onClick={() => void addUser({ createNew: true })}>Create a new technician</button>
         </div>
-      )}
-      {error && <p className="error">{error}</p>}
-      {note && <p className="small muted">{note}</p>}
-      {json && <label className="field">ALLOWED_USERS<textarea readOnly value={json} rows={4} /></label>}
-      <button className="btn secondary" type="submit" disabled={adding}>{adding ? 'Saving…' : 'Add user'}</button>
-      <h3>Technician records</h3>
+        {matches.length > 0 && (
+          <div className="stack" data-testid="reuse-tech">
+            <p>That email or name matches a technician already on file. Reuse that record?</p>
+            {matches.map((match) => (
+              <button key={match.id} className="btn secondary" type="button" disabled={adding} onClick={() => void addUser({ reuseTechId: match.id })}>
+                Reuse {match.name}{match.active ? '' : ' (archived)'} · {match.jobs} jobs
+              </button>
+            ))}
+            <button className="btn secondary" type="button" disabled={adding} onClick={() => void addUser({ createNew: true })}>Create a new technician</button>
+          </div>
+        )}
+        {error && errorArea === 'add' && <p className="error" role="alert">{error}</p>}
+        <button className="btn users-add-button" type="submit" disabled={adding}>{adding ? 'Adding…' : 'Add user'}</button>
+      </form>
+
+      <section className="card stack users-list" data-testid="users-with-access" aria-labelledby="users-with-access-heading">
+        <div>
+          <h2 id="users-with-access-heading">Users with access</h2>
+          <p className="muted users-hint">These people can sign in with Google.</p>
+        </div>
+        {error && errorArea === 'list' && <p className="error" role="alert">{error}</p>}
+        {listed.length === 0 && <p className="muted">No users to show.</p>}
+        {listed.map((row) => (
+          <article key={row.id} className="allow-row users-row" data-testid={'allow-' + row.email}>
+            <div className="users-identity">
+              <strong>{row.name || row.email}</strong>
+              <span className="users-email">{row.email}</span>
+              <div className="users-badges">
+                <span className={'users-badge users-role-' + row.role}>{roleLabel(row.role)}</span>
+                <span className={'users-badge ' + (row.active ? 'users-active' : 'users-inactive')}>{row.active ? 'Active' : 'Removed'}</span>
+                {row.locked && <span className="small muted">Primary owner</span>}
+              </div>
+            </div>
+            {!row.locked && (
+              <div className="users-actions">
+                <button className="btn secondary" type="button" disabled={busyEmail === row.email} aria-expanded={editing === row.email} aria-label={'Edit ' + row.email} onClick={() => {
+                  setEditing(editing === row.email ? '' : row.email)
+                  setEdits((current) => {
+                    const copy = { ...current }
+                    delete copy[row.email]
+                    return copy
+                  })
+                }}>{editing === row.email ? 'Close edit' : 'Edit'}</button>
+                {row.active && (
+                  <button className="btn danger" type="button" data-testid={'remove-' + row.email} aria-label={'Remove ' + row.email} disabled={busyEmail === row.email} onClick={() => void removeUser(row)}>
+                    {busyEmail === row.email ? 'Removing…' : 'Remove'}
+                  </button>
+                )}
+              </div>
+            )}
+            {!row.locked && editing === row.email && (
+              <div className="users-edit">
+                <label className="field">Google email
+                  <input
+                    aria-label={'Email for ' + row.email}
+                    type="email"
+                    inputMode="email"
+                    value={edits[row.email] ?? row.email}
+                    autoCapitalize="none"
+                    disabled={busyEmail === row.email}
+                    onChange={(event) => setEdits((current) => ({ ...current, [row.email]: event.target.value }))}
+                  />
+                </label>
+                <div className="users-actions">
+                  <button className="btn secondary" type="button" disabled={busyEmail === row.email} onClick={() => {
+                    setEditing('')
+                    setEdits((current) => {
+                      const copy = { ...current }
+                      delete copy[row.email]
+                      return copy
+                    })
+                  }}>Cancel</button>
+                  <button className="btn" type="button" disabled={busyEmail === row.email || (edits[row.email] ?? row.email).trim().toLowerCase() === row.email} onClick={() => void saveEmail(row)}>
+                    {busyEmail === row.email ? 'Saving…' : 'Save email'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </article>
+        ))}
+      </section>
+
+      <details className="card users-extra" data-testid="technician-records">
+        <summary>Technician records</summary>
+        <div className="stack">
       <p className="muted">Archive an unused duplicate, or merge it into the record to keep. Merging moves its jobs. A technician with no jobs and no payouts can be deleted.</p>
       {roster.map((tech) => {
         const jobs = (data?.jobs ?? []).filter((job) => job.techId === tech.id).length
@@ -391,7 +466,8 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
             {tech.active && jobs === 0 && (
               <button className="btn secondary" type="button" disabled={techBusy === tech.id} onClick={() => {
                 if (techBusy) return
-                setTechBusy(tech.id)
+                setErrorArea('records')
+              setTechBusy(tech.id)
                 void post(`/api/techs/${tech.id}/archive`).then(async () => {
                   showToast(`${tech.name} archived.`)
                   await reload().then(() => load())
@@ -402,7 +478,8 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
               <button className="btn secondary" type="button" data-testid={`delete-tech-${tech.id}`} disabled={techBusy === tech.id} onClick={() => {
                 if (techBusy) return
                 if (!window.confirm(`Delete ${tech.name}? This technician has no jobs and no payouts.`)) return
-                setTechBusy(tech.id)
+                setErrorArea('records')
+              setTechBusy(tech.id)
                 void post(`/api/techs/${tech.id}/delete`).then(async () => {
                   showToast(`${tech.name} deleted.`)
                   await reload().then(() => load())
@@ -429,6 +506,7 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
           </label>
           <button className="btn secondary" type="button" disabled={!mergeFrom || !mergeTo || Boolean(techBusy)} onClick={() => {
             if (techBusy) return
+            setErrorArea('records')
             setTechBusy('merge')
             void post<{ moved: number }>('/api/techs/merge', { fromTechId: mergeFrom, toTechId: mergeTo }).then(async (saved) => {
               showToast(`Merged and moved ${saved.moved} jobs.`)
@@ -439,7 +517,25 @@ export function GoogleAllow({ techs, onSaved }: { techs: Tech[]; onSaved?: () =>
           }}>{techBusy === 'merge' ? 'Merging…' : 'Merge technicians'}</button>
         </div>
       )}
+          {error && errorArea === 'records' && <p className="error" role="alert">{error}</p>}
+        </div>
+      </details>
+      {(note || json) && (
+        <details className="card users-extra">
+          <summary>Backup of allowed users</summary>
+          <div className="stack">
+            {note && <p className="small muted">{note}</p>}
+            {json && <label className="field">ALLOWED_USERS<textarea readOnly value={json} rows={4} /></label>}
+          </div>
+        </details>
+      )}
       {toast && <div className="toast" role="status" data-testid="allow-toast">{toast}</div>}
-    </form>
+    </div>
   )
+}
+
+export function GoogleAllow(props: { techs: Tech[]; onSaved?: () => void }) {
+  const { session } = useSession()
+  if (session?.role !== 'owner') return null
+  return <GoogleAllowContent {...props} />
 }

@@ -1401,6 +1401,7 @@ export function SettingsPage() {
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Settings</h1>
+      {session?.role === 'owner' && <GoogleAllow techs={data.techs} />}
       <form
         className="card stack"
         onSubmit={async (event) => {
@@ -1473,7 +1474,6 @@ export function SettingsPage() {
           {dirty && <span className="small muted">Unsaved changes</span>}
         </div>
       </form>
-      {session?.role === 'owner' && <GoogleAllow techs={data.techs} />}
       <section className="card stack">
         <h2>Not connected</h2>
         <p><strong>HighLevel CRM.</strong> Two-way sync is built and stays off. Nothing is sent, and no customer message is sent.</p>

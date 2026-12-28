@@ -5,6 +5,7 @@ import { useDataState } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { usePage } from './ui.tsx'
+import { GoogleAllow } from './admin.tsx'
 
 type Readiness = {
   demo: boolean
@@ -285,11 +286,12 @@ export function UsersPage() {
   if (session?.role === 'technician') return <p className="pad">The office manages logins.</p>
   return (
     <div className="stack" style={{ marginTop: 16 }}>
-      <h1>Logins</h1>
-      <p className="muted">Sign-in is Google. The owner adds and removes allowed users in Settings. The sample switch stays on while sample data is on and AUTH_MODE is not google.</p>
+      <h1>{session?.role === 'owner' ? 'Users' : 'Logins'}</h1>
+      {session?.role === 'owner' && data && <GoogleAllow techs={data.techs} />}
+      {session?.role !== 'owner' && <p className="muted">Sign-in is Google. The owner adds and removes allowed users in Settings. The sample switch stays on while sample data is on and AUTH_MODE is not google.</p>}
       {error && <p className="error">{error}</p>}
       {authMode !== 'local' && authMode !== 'google' && <p>Google sign-in is off. The sample day does not use passwords.</p>}
-      {authMode === 'google' && <p>Open Settings to add or remove a Google account.</p>}
+      {authMode === 'google' && session?.role !== 'owner' && <p>Open Settings to add or remove a Google account.</p>}
       {rows?.map((row) => (
         <article key={row.id} className="card between">
           <span><strong>{row.name}</strong> · {row.username} · {row.role}{row.active ? '' : ' · disabled'}</span>

@@ -5882,7 +5882,7 @@ export class Store {
     return this.read((data) => ({ matches: techMatches(data, email, name) }))
   }
 
-  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string; commissionPercent?: number; homeAddress?: string; reuseTechId?: string; createNew?: boolean }) {
+  async saveGoogleAllow(input: { email?: string; role?: string; techId?: string | null; name?: string; commissionPercent?: number; homeAddress?: string; phone?: string; reuseTechId?: string; createNew?: boolean }) {
     ownerOnly()
     await this.ensureAllowedUsers()
     const email = text(input.email, 120).toLowerCase()
@@ -5894,6 +5894,10 @@ export class Store {
     const commissionPercent = input.commissionPercent == null || input.commissionPercent === ('' as unknown) ? 30 : Number(input.commissionPercent)
     if (role === 'technician' && (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100)) {
       throw new HttpError(400, 'Commission needs to be between 0% and 100%.')
+    }
+    const phone = text(input.phone, 40)
+    if (phone && (!/^[+()0-9.\-\s]+$/.test(phone) || phone.replace(/\D/g, '').length < 7)) {
+      throw new HttpError(400, 'Enter a valid phone number or leave it blank.')
     }
     const homeAddress = role === 'technician' ? text(input.homeAddress, 160) : ''
     const homePoint = homeAddress ? await lookupGeocode(homeAddress) : null
@@ -5963,6 +5967,12 @@ export class Store {
           commissionRate: role === 'technician' ? commissionPercent / 100 : undefined,
           homeAddress: homeAddress || undefined,
         })
+      }
+      if (phone) {
+        const entry = data.googleAllowlist.find((row) => row.email === email)
+        if (entry) entry.phone = phone
+        const linked = techId ? data.techs.find((entry) => entry.id === techId) : undefined
+        if (linked) linked.phone = phone
       }
       const user = data.users.find((entry) => entry.username === email)
       if (user) {
