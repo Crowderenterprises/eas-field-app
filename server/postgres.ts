@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS app_document (
 ]
 
 const SELECT_SQL = 'SELECT document, version FROM app_document WHERE id = $1'
+const VERSION_SQL = 'SELECT version FROM app_document WHERE id = $1'
 const LOCK_SQL = 'SELECT document, version FROM app_document WHERE id = $1 FOR UPDATE'
 const UPSERT_SQL = `
 INSERT INTO app_document (id, document, version, updated_at)
@@ -34,7 +35,10 @@ export function sanitizeDbError(error: unknown): Error {
   return new Error(`Could not use the database. ${message.replace(/postgres(?:ql)?:\/\/\S+/gi, 'postgres://redacted')}`)
 }
 
+const migratedDbs = new WeakSet<Db>()
+
 export async function migrate(db: Db): Promise<string[]> {
+  if (migratedDbs.has(db)) return []
   await db.query(`
 CREATE TABLE IF NOT EXISTS schema_migrations (
   id text PRIMARY KEY,
@@ -48,7 +52,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     await db.query('INSERT INTO schema_migrations (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [migration.id])
     applied.push(migration.id)
   }
+  migratedDbs.add(db)
   return applied
+}
+
+export async function readAppVersion(db: Db): Promise<number | null> {
+  await migrate(db)
+  const result = await db.query(VERSION_SQL, ['live'])
+  const row = result.rows[0]
+  return row ? Number(row.version ?? 1) : null
 }
 
 export async function readAppDocument(db: Db): Promise<StoreData | null> {

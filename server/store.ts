@@ -86,7 +86,7 @@ function timedFetch(base: typeof fetch, ms: number): typeof fetch {
   return ((input: Parameters<typeof fetch>[0], init?: RequestInit) => base(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(ms) })) as typeof fetch
 }
 import { runWithDeferredCrm } from './background.ts'
-import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
+import { openDatabase, readAppRecord, readAppVersion, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
 import { applyImportedAppointments, correctImportedJobDates, fetchHistoryAppointments, fetchHistoryEvents, fetchPaidInvoices, fetchUpcomingAppointments, highlevelImportOn, importedJobDatesDiffer, pulledAppointmentIds, reconcileMissingWindowAppointments } from './highlevelImport.ts'
@@ -1471,8 +1471,8 @@ export class Store {
           this.data = data
           return { data, result }
         })
-        const saved = await readAppRecord(this.db)
-        if (saved) this.documentVersion = saved.version
+        const version = await readAppVersion(this.db)
+        if (version !== null) this.documentVersion = version
         return result
       }
       shiftSampleDates(this.data)
@@ -1499,11 +1499,14 @@ export class Store {
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
     const task = this.queue.then(async () => {
       if (this.backend === 'postgres' && this.db) {
-        const loaded = await readAppRecord(this.db)
-        if (loaded) {
-          ensureCollections(loaded.document)
-          this.data = loaded.document
-          this.documentVersion = loaded.version
+        const remoteVersion = await readAppVersion(this.db)
+        if (remoteVersion === null || remoteVersion !== this.documentVersion) {
+          const loaded = await readAppRecord(this.db)
+          if (loaded) {
+            ensureCollections(loaded.document)
+            this.data = loaded.document
+            this.documentVersion = loaded.version
+          }
         }
       }
       if (shiftSampleDates(this.data)) await this.persist(this.data)
