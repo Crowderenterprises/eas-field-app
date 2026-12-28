@@ -12,6 +12,7 @@ import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
 import type { Job, JobSource, JobStatus, Tech } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
+import { ActivityFeed } from './activityFeed.tsx'
 import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
 import { CustomerSearch } from './customers.tsx'
@@ -282,7 +283,6 @@ function DispatchJob() {
     setTechId(job.techId ?? '')
   }, [job?.id, job?.date, job?.start, job?.end, job?.techId])
   if (!job || !customer) return <div className="pad">Job not found.</div>
-  const activity = data.activity.filter((item) => item.jobId === job.id).slice().reverse()
   return (
     <form
       className="stack"
@@ -312,12 +312,7 @@ function DispatchJob() {
       <TechPickField jobId={job.id} techId={techId} onPick={setTechId} testId="dispatcher-tech" />
       <ActionError message={save.errorFor(job.id)} />
       <button className="btn" type="submit" disabled={save.pending}>Save schedule</button>
-      {activity.length > 0 && (
-        <section className="stack">
-          <h2>Activity</h2>
-          {activity.map((item) => <p key={item.id} className="muted">{item.text}</p>)}
-        </section>
-      )}
+      <ActivityFeed jobId={job?.id} />
     </form>
   )
 }
@@ -388,7 +383,6 @@ function OfficeJobForm() {
     if (result) navigate(`/office/jobs/${result.id}`)
   }
 
-  const activity = data.activity.filter((item) => item.jobId === job?.id).slice().reverse()
 
   return (
     <form className="stack" style={{ marginTop: 16 }} onSubmit={onSubmit}>
@@ -487,7 +481,7 @@ function OfficeJobForm() {
       <label className="field">Office note<GrowTextarea data-testid="office-office-note" value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
       <ActionError message={save.error} />
       <button className="btn" type="submit" disabled={save.pending || lines.length === 0}>Save job</button>
-      {job && (
+      {job && data.sampleData === true && (
         <button className="btn danger" type="button" disabled={save.pending} onClick={async () => {
           const result = await save.run(() => fetch(`/api/jobs/${job.id}`, { method: 'DELETE' }).then(async (res) => {
             const body = await res.json()
@@ -499,12 +493,7 @@ function OfficeJobForm() {
           Remove sample job
         </button>
       )}
-      {activity.length > 0 && (
-        <section className="stack">
-          <h2>Activity</h2>
-          {activity.map((item) => <p key={item.id} className="muted">{item.text}</p>)}
-        </section>
-      )}
+      <ActivityFeed jobId={job?.id} />
     </form>
   )
 }
@@ -1253,7 +1242,7 @@ export function SettingsPage() {
         <p>{BRAND.phone}</p>
         <p>{BRAND.email}</p>
       </section>
-      <section className="card stack">
+      {data.sampleData === true && <section className="card stack">
         <h2>Reset sample data</h2>
         <p className="muted">Puts the fictional Atlanta day back the way it started.</p>
         {!confirm ? (
@@ -1261,7 +1250,7 @@ export function SettingsPage() {
         ) : (
           <button className="btn danger" type="button" disabled={save.pending} onClick={() => save.run(() => save.post('/api/demo/reset'))}>Yes, reset the demo</button>
         )}
-      </section>
+      </section>}
       <nav className="stack phone-only">
         <Link to="/office/customers">Customers</Link>
         <Link to="/office/team">Team</Link>

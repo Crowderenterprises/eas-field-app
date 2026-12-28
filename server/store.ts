@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { effectiveSurchargePercent, payOverTimeAvailable, proportionalSurchargeRefund, surchargeAppliesToMethod, surchargeForFunding, surchargePlanFromEnv, type CardFunding, type SurchargeChannel } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
 import { addDays, formatAddress, nyDateISO, round2 , weekRange } from '../shared/format.ts'
+import { easternTime as easternClock } from '../shared/activityFeed.ts'
 import { normalizePayoutWeekday, payoutDateForWeek, settlementWeek } from '../shared/payout.ts'
 import { isMaterialsCategory, parseZips, techIdForZip } from '../shared/payRules.ts'
 import { isDroppedPayMethod } from '../shared/payMethods.ts'
@@ -1358,7 +1359,7 @@ export class Store {
           data.activity.push({
             id: uid('act'),
             jobId: event.jobId,
-            text: `CRM note: ${event.summary} ${outcome} No customer text or email was sent.`,
+            text: `CRM note: ${event.summary} ${outcome}`,
             createdAt: new Date().toISOString(),
           })
         }
@@ -2466,7 +2467,7 @@ export class Store {
       data.activity.push({
         id: uid('act'),
         jobId: id,
-        text: `Job started at ${at}.`,
+        text: `Job started at ${easternClock(at)}.`,
         createdAt: at,
       })
       await queueCrm(data, {

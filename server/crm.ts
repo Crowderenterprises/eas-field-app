@@ -49,7 +49,7 @@ export async function queueCrm(
     data.activity.push({
       id: uid('act'),
       jobId: input.jobId,
-      text: `Held for CRM: ${input.summary} Waiting to send to HighLevel. No customer text or email was sent.`,
+      text: `Held for CRM: ${input.summary} Waiting to send to HighLevel.`,
       createdAt: event.createdAt,
     })
     return event
@@ -70,7 +70,7 @@ export async function queueCrm(
   data.activity.push({
     id: uid('act'),
     jobId: input.jobId,
-    text: `Held for CRM: ${input.summary} ${outcome} No customer text or email was sent.`,
+    text: `Held for CRM: ${input.summary} ${outcome}`,
     createdAt: event.createdAt,
   })
   return event
