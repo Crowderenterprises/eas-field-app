@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
@@ -10,7 +10,7 @@ import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory
 import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
-import type { Job, JobSource, JobStatus } from '../shared/types.ts'
+import type { Job, JobSource, JobStatus, Tech } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { PriceList, Statement } from './extras.tsx'
@@ -18,7 +18,7 @@ import { CustomerSearch } from './customers.tsx'
 import { DecimalInput, QuantityField } from './numberField.tsx'
 import { commitLinePrice } from '../shared/numberField.ts'
 import { ThemeSwitch } from './theme.tsx'
-import { api } from './api.ts'
+import { api, patch } from './api.ts'
 import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
 import { GoogleAllow } from './admin.tsx'
 import { GrowTextarea } from './growText.tsx'
@@ -636,75 +636,172 @@ function TechPickField({ jobId, techId, onPick, testId }: { jobId: string; techI
   )
 }
 
+function TeamTechCard({
+  tech,
+  todayCount,
+  balance,
+  role,
+  onDirtyChange,
+}: {
+  tech: Tech
+  todayCount: number
+  balance: number
+  role: string | undefined
+  onDirtyChange: (techId: string, dirty: boolean) => void
+}) {
+  const { reload } = useData()
+  const serverPercent = String(Math.round(tech.commissionRate * 100))
+  const serverHome = tech.homeAddress ?? ''
+  const [name, setName] = useState(tech.name)
+  const [commissionText, setCommissionText] = useState(serverPercent)
+  const [homeAddress, setHomeAddress] = useState(serverHome)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const nameDirty = role !== 'dispatcher' && name.trim() !== tech.name
+  const parsedPercent = Number(commissionText.trim())
+  const commissionDirty = commissionText.trim() !== serverPercent
+  const homeDirty = role === 'owner' && homeAddress.trim() !== serverHome
+  const dirty = nameDirty || commissionDirty || homeDirty
+
+  useEffect(() => {
+    onDirtyChange(tech.id, dirty)
+    return () => onDirtyChange(tech.id, false)
+  }, [tech.id, dirty, onDirtyChange])
+
+  useEffect(() => {
+    if (!dirty) {
+      setName(tech.name)
+      setCommissionText(serverPercent)
+      setHomeAddress(serverHome)
+    }
+  }, [tech.name, serverPercent, serverHome, dirty])
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!dirty || saving) return
+    setError(null)
+    setSaved(false)
+    if (nameDirty && !name.trim()) {
+      setError('Enter a display name.')
+      return
+    }
+    if (commissionDirty && (commissionText.trim() === '' || !Number.isFinite(parsedPercent) || parsedPercent < 0 || parsedPercent > 100)) {
+      setError('Commission needs to be between 0% and 100%.')
+      return
+    }
+    setSaving(true)
+    try {
+      if (nameDirty || commissionDirty) {
+        const body: Record<string, unknown> = {}
+        if (nameDirty) body.name = name.trim()
+        if (commissionDirty) body.commissionPercent = parsedPercent
+        await patch(`/api/techs/${tech.id}`, body)
+      }
+      if (homeDirty) {
+        await patch(`/api/techs/${tech.id}/home`, { homeAddress: homeAddress.trim() })
+      }
+      await reload({ force: true })
+      setSaved(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save changes.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <form className="card stack" onSubmit={(event) => void submit(event)} data-testid={`team-card-${tech.id}`}>
+      <div className="between">
+        <h2>{tech.name}</h2>
+        <span className="chip" data-testid={`tech-rate-${tech.id}`}>{Math.round(tech.commissionRate * 100)}%</span>
+      </div>
+      <p className="muted">{todayCount} jobs today · balance {money(balance)}</p>
+      {role !== 'dispatcher' && (
+        <label className="field">Display name
+          <input
+            data-testid={`tech-name-${tech.id}`}
+            value={name}
+            onChange={(event) => { setName(event.target.value); setSaved(false) }}
+          />
+        </label>
+      )}
+      <label className="field">Commission percent
+        <input
+          data-testid={`tech-commission-${tech.id}`}
+          inputMode="decimal"
+          value={commissionText}
+          onChange={(event) => { setCommissionText(event.target.value); setSaved(false) }}
+        />
+      </label>
+      {role === 'owner' && (
+        <label className="field">Home address
+          <input
+            data-testid={`home-${tech.id}`}
+            value={homeAddress}
+            placeholder="Home address"
+            onChange={(event) => { setHomeAddress(event.target.value); setSaved(false) }}
+          />
+        </label>
+      )}
+      {role === 'owner' && tech.homeAddress && <p className="small muted">Saved home is private to the owner, dispatcher, and this technician.</p>}
+      <ActionError message={error} />
+      <div className="between">
+        <button className="btn inline" type="submit" disabled={!dirty || saving} data-testid={`save-tech-${tech.id}`}>
+          {saving ? 'Saving…' : 'Save'}
+        </button>
+        {saved && !dirty && <span className="chip" data-testid={`saved-tech-${tech.id}`}>Saved</span>}
+        {dirty && <span className="small muted">Unsaved changes</span>}
+      </div>
+      <Link to={`/office/techs/${tech.id}`}>Open balance</Link>
+    </form>
+  )
+}
+
 export function TeamPage() {
   usePage('Team')
   const { data } = useData()
   const { session } = useSession()
-  const save = useSave()
+  const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({})
+  const hasUnsaved = Object.values(dirtyMap).some(Boolean)
+
+  const onDirtyChange = useCallback((techId: string, dirty: boolean) => {
+    setDirtyMap((current) => {
+      if (Boolean(current[techId]) === dirty) return current
+      return { ...current, [techId]: dirty }
+    })
+  }, [])
+
+  useEffect(() => {
+    if (!hasUnsaved) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [hasUnsaved])
+
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Team</h1>
       <p className="muted">Pay methods are set on Admin, separately for each technician. Mister Brush’s half comes off first.</p>
+      {hasUnsaved && <p className="small" role="status">You have unsaved changes. Press Save on each card before leaving.</p>}
       {data.techs.map((tech) => {
         const statement = techStatement(data, tech.id)
         const todayCount = data.jobs.filter((job) => job.date === data.today && job.techId === tech.id).length
         return (
-          <article key={tech.id} className="card stack">
-            <div className="between">
-              <h2>{tech.name}</h2>
-              <span className="chip">{Math.round(tech.commissionRate * 100)}%</span>
-            </div>
-            <p className="muted">{todayCount} jobs today · balance {money(statement?.balance ?? 0)}</p>
-            {session?.role !== 'dispatcher' && (
-              <label className="field">Display name
-                <input
-                  key={`${tech.id}-${tech.name}`}
-                  data-testid={`tech-name-${tech.id}`}
-                  defaultValue={tech.name}
-                  onBlur={(event) => {
-                    const name = event.target.value.trim()
-                    if (name && name !== tech.name) {
-                      void save.run(() => save.patch(`/api/techs/${tech.id}`, { name }), `tech-name-${tech.id}`)
-                    }
-                  }}
-                />
-              </label>
-            )}
-            <ActionError message={save.errorFor(`tech-name-${tech.id}`)} />
-            <label className="field">Commission percent
-              <input
-                inputMode="decimal"
-                defaultValue={Math.round(tech.commissionRate * 100)}
-                onBlur={(event) => {
-                  const commissionPercent = Number(event.target.value)
-                  if (commissionPercent !== Math.round(tech.commissionRate * 100)) {
-                    void save.run(() => save.patch(`/api/techs/${tech.id}`, { commissionPercent }))
-                  }
-                }}
-              />
-            </label>
-            {session?.role === 'owner' && (
-              <label className="field">Home address
-                <input
-                  data-testid={`home-${tech.id}`}
-                  defaultValue={tech.homeAddress ?? ''}
-                  placeholder="Home address"
-                  onBlur={(event) => {
-                    const homeAddress = event.target.value.trim()
-                    if (homeAddress !== (tech.homeAddress ?? '')) {
-                      void save.run(() => save.patch(`/api/techs/${tech.id}/home`, { homeAddress }), `home-${tech.id}`)
-                    }
-                  }}
-                />
-              </label>
-            )}
-            {session?.role === 'owner' && tech.homeAddress && <p className="small muted">Saved home is private to the owner, dispatcher, and this technician.</p>}
-            <ActionError message={save.errorFor(`home-${tech.id}`)} />
-            <Link to={`/office/techs/${tech.id}`}>Open balance</Link>
-          </article>
+          <TeamTechCard
+            key={tech.id}
+            tech={tech}
+            todayCount={todayCount}
+            balance={statement?.balance ?? 0}
+            role={session?.role}
+            onDirtyChange={onDirtyChange}
+          />
         )
       })}
-      <ActionError message={save.error} />
     </div>
   )
 }
@@ -1035,16 +1132,31 @@ export function SettingsPage() {
   const { session } = useSession()
   const save = useSave()
   const [settings, setSettings] = useState(data.settings)
+  const [saved, setSaved] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  useEffect(() => setSettings(data.settings), [data.settings])
+  const dirty = JSON.stringify(settings) !== JSON.stringify(data.settings)
+  useEffect(() => {
+    if (!dirty) setSettings(data.settings)
+  }, [data.settings, dirty])
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Settings</h1>
       <form
         className="card stack"
-        onSubmit={(event) => {
+        onSubmit={async (event) => {
           event.preventDefault()
-          void save.run(() => save.patch('/api/settings', settings))
+          setSaved(false)
+          const ok = await save.run(() => save.patch('/api/settings', settings))
+          if (ok) setSaved(true)
         }}
       >
         <label className="row">
@@ -1104,7 +1216,11 @@ export function SettingsPage() {
           <input value={settings.reviewUrl} onChange={(event) => setSettings({ ...settings, reviewUrl: event.target.value })} />
         </label>
         <ActionError message={save.error} />
-        <button className="btn" type="submit" disabled={save.pending}>Save settings</button>
+        <div className="between">
+          <button className="btn inline" type="submit" disabled={!dirty || save.pending}>{save.pending ? 'Saving…' : 'Save settings'}</button>
+          {saved && !dirty && <span className="chip" data-testid="settings-saved">Saved</span>}
+          {dirty && <span className="small muted">Unsaved changes</span>}
+        </div>
       </form>
       {session?.role === 'owner' && <GoogleAllow techs={data.techs} />}
       <section className="card stack">

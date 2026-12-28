@@ -592,21 +592,84 @@ export function EstimatePage() {
   )
 }
 
-function CatalogDescription({ item }: { item: CatalogItem }) {
+function CatalogEditCard({ item }: { item: CatalogItem }) {
   const save = useSave()
+  const [price, setPrice] = useState(item.price)
   const [description, setDescription] = useState(item.description)
-  useEffect(() => setDescription(item.description), [item.description])
+  const [unit, setUnit] = useState(item.unit || 'job')
+  const [sortText, setSortText] = useState(String(item.sortOrder ?? 0))
+  const [active, setActive] = useState(item.active !== false)
+  const [saved, setSaved] = useState(false)
+  const sortOrder = Number(sortText.trim() || 0)
+  const dirty =
+    price !== item.price ||
+    description !== item.description ||
+    unit.trim() !== (item.unit || 'job') ||
+    (Number.isFinite(sortOrder) && sortOrder !== (item.sortOrder ?? 0)) ||
+    active !== (item.active !== false)
+
+  useEffect(() => {
+    if (!dirty) {
+      setPrice(item.price)
+      setDescription(item.description)
+      setUnit(item.unit || 'job')
+      setSortText(String(item.sortOrder ?? 0))
+      setActive(item.active !== false)
+    }
+  }, [item, dirty])
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!dirty || save.pending) return
+    setSaved(false)
+    const ok = await save.run(() => save.patch(`/api/catalog/${item.id}`, {
+      ...item,
+      price,
+      description,
+      unit: unit.trim() || 'job',
+      sortOrder: Number.isFinite(sortOrder) ? sortOrder : (item.sortOrder ?? 0),
+      active,
+    }))
+    if (ok) setSaved(true)
+  }
+
   return (
-    <label className="field">Description
-      <GrowTextarea
-        data-testid={`catalog-description-${item.id}`}
-        value={description}
-        onChange={(event) => setDescription(event.target.value)}
-        onBlur={() => {
-          if (description !== item.description) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, description }))
-        }}
-      />
-    </label>
+    <form className="card stack" onSubmit={(event) => void submit(event)}>
+      <div className="between">
+        <strong>{item.name}</strong>
+        <div style={{ maxWidth: 110 }}>
+          <DecimalInput value={price} onCommit={(next) => { setPrice(next); setSaved(false) }} />
+        </div>
+      </div>
+      <p className="muted keep-lines">{item.sample ? 'Sample · ' : ''}{item.active === false ? 'Inactive · ' : ''}{item.category} · {item.unit || 'job'} · sort {item.sortOrder ?? 0} · {item.description}</p>
+      <label className="field">Description
+        <GrowTextarea
+          data-testid={`catalog-description-${item.id}`}
+          value={description}
+          onChange={(event) => { setDescription(event.target.value); setSaved(false) }}
+        />
+      </label>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <label className="field">Unit
+          <input value={unit} onChange={(event) => { setUnit(event.target.value); setSaved(false) }} />
+        </label>
+        <label className="field">Sort
+          <input inputMode="numeric" value={sortText} onChange={(event) => { setSortText(event.target.value); setSaved(false) }} />
+        </label>
+        <label className="row">
+          <input type="checkbox" checked={active} onChange={(event) => { setActive(event.target.checked); setSaved(false) }} />
+          <span>Active</span>
+        </label>
+      </div>
+      <ActionError message={save.error} />
+      <div className="between">
+        <button className="btn inline" type="submit" disabled={!dirty || save.pending} data-testid={`save-catalog-${item.id}`}>
+          {save.pending ? 'Saving…' : 'Save'}
+        </button>
+        {saved && !dirty && <span className="chip">Saved</span>}
+        {dirty && <span className="small muted">Unsaved changes</span>}
+      </div>
+    </form>
   )
 }
 
@@ -654,45 +717,15 @@ export function PriceList({ editing }: { editing: boolean }) {
       {groups.map(([category, items]) => (
         <section key={category} className="stack">
           <h2>{category}</h2>
-          {items.map((item) => (
+          {items.map((item) => editing ? (
+            <CatalogEditCard key={item.id} item={item} />
+          ) : (
             <article key={item.id} className="card stack">
               <div className="between">
                 <strong>{item.name}</strong>
-                {editing ? (
-                  <div style={{ maxWidth: 110 }}>
-                    <DecimalInput
-                      value={item.price}
-                      onCommit={(price) => {
-                        if (price !== item.price) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, price }))
-                      }}
-                    />
-                  </div>
-                ) : <span className="money">{money(item.price)}</span>}
+                <span className="money">{money(item.price)}</span>
               </div>
               <p className="muted keep-lines">{item.sample ? 'Sample · ' : ''}{item.active === false ? 'Inactive · ' : ''}{item.category} · {item.unit || 'job'} · sort {item.sortOrder ?? 0} · {item.description}</p>
-              {editing && <CatalogDescription item={item} />}
-              {editing && (
-                <div className="row">
-                  <label className="field">Unit
-                    <input defaultValue={item.unit || 'job'} onBlur={(event) => {
-                      const unit = event.target.value.trim()
-                      if (unit && unit !== item.unit) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, unit }))
-                    }} />
-                  </label>
-                  <label className="field">Sort
-                    <input inputMode="numeric" defaultValue={item.sortOrder ?? 0} onBlur={(event) => {
-                      const sortOrder = Number(event.target.value)
-                      if (sortOrder !== item.sortOrder) void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, sortOrder }))
-                    }} />
-                  </label>
-                  <label className="row">
-                    <input type="checkbox" defaultChecked={item.active !== false} onChange={(event) => {
-                      void save.run(() => save.patch(`/api/catalog/${item.id}`, { ...item, active: event.target.checked }))
-                    }} />
-                    <span>Active</span>
-                  </label>
-                </div>
-              )}
             </article>
           ))}
         </section>

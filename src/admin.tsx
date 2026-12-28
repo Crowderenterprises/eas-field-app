@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
+import { nyDateISO } from '../shared/format.ts'
 import { payModeLabel } from '../shared/payRules.ts'
 import type { CatalogItem, PayMode, PayRuleChange, Tech, ZipMove } from '../shared/types.ts'
 import { api, patch, post } from './api.ts'
@@ -6,7 +7,7 @@ import { useData } from './data.tsx'
 import { useSession } from './session.tsx'
 import { DecimalInput } from './numberField.tsx'
 import { GrowTextarea } from './growText.tsx'
-import { usePage } from './ui.tsx'
+import { ActionError, usePage } from './ui.tsx'
 
 type AdminPayload = {
   techs: Tech[]
@@ -60,21 +61,32 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
   const [displayName, setDisplayName] = useState(tech.name)
   const [homeAddress, setHomeAddress] = useState(tech.homeAddress ?? '')
   const [payMode, setPayMode] = useState<PayMode>(tech.payMode ?? 'percent')
-  const [percent, setPercent] = useState(Math.round((tech.commissionRate ?? 0) * 100))
+  const [percentText, setPercentText] = useState(String(Math.round((tech.commissionRate ?? 0) * 100)))
   const [zips, setZips] = useState((tech.areas ?? []).map((area) => area.value).join('\n'))
-  const [effectiveDate, setEffectiveDate] = useState(new Date().toISOString().slice(0, 10))
+  const [effectiveDate, setEffectiveDate] = useState(nyDateISO())
   const [flats, setFlats] = useState<Record<string, number>>(tech.flatByItem ?? {})
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [cardError, setCardError] = useState<string | null>(null)
 
   async function save(event: FormEvent) {
     event.preventDefault()
     onError('')
+    setCardError(null)
+    setSaved(false)
+    const percent = Number(percentText.trim())
+    if (payMode !== 'flat' && (percentText.trim() === '' || !Number.isFinite(percent) || percent < 0 || percent > 100)) {
+      setCardError('Commission needs to be between 0% and 100%.')
+      return
+    }
+    setSaving(true)
     try {
       if (displayName.trim() && displayName.trim() !== tech.name) {
         await patch(`/api/techs/${tech.id}`, { name: displayName.trim() })
       }
       await patch(`/api/pay-admin/${tech.id}`, {
         payMode,
-        commissionPercent: percent,
+        commissionPercent: payMode === 'flat' ? Math.round((tech.commissionRate ?? 0) * 100) : percent,
         tipsEnabled: true,
         tipSplit: 'tech',
         tipTechShare: 1,
@@ -85,9 +97,14 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
       if (session?.role === 'owner' && homeAddress.trim() !== (tech.homeAddress ?? '')) {
         await patch(`/api/techs/${tech.id}/home`, { homeAddress: homeAddress.trim() })
       }
+      setSaved(true)
       onSaved()
     } catch (err) {
-      onError(err instanceof Error ? err.message : 'Could not save that pay rule.')
+      const msg = err instanceof Error ? err.message : 'Could not save that pay rule.'
+      setCardError(msg)
+      onError(msg)
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -107,7 +124,7 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
       <p className="small muted">{payModeLabel(payMode)}</p>
       {payMode !== 'flat' ? (
         <label className="field">Commission %
-          <DecimalInput value={percent} onCommit={setPercent} />
+          <input inputMode="decimal" value={percentText} onChange={(event) => { setPercentText(event.target.value); setSaved(false) }} />
         </label>
       ) : catalog.map((item) => (
         <label className="field" key={item.id}>{item.name} flat $
@@ -127,7 +144,11 @@ function TechRule({ tech, catalog, onSaved, onError }: { tech: Tech; catalog: Ca
           <input data-testid={`admin-home-${tech.id}`} value={homeAddress} onChange={(event) => setHomeAddress(event.target.value)} placeholder="Looked up once and stored for routing" />
         </label>
       )}
-      <button className="btn" type="submit">Save {tech.name}</button>
+      <ActionError message={cardError} />
+      <div className="between">
+        <button className="btn inline" type="submit" disabled={saving}>{saving ? 'Saving…' : `Save ${tech.name}`}</button>
+        {saved && <span className="chip">Saved</span>}
+      </div>
     </form>
   )
 }

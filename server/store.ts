@@ -1632,8 +1632,8 @@ export class Store {
     const displayName = wantsName ? text(input.name, 80) : ''
     if (wantsName && !displayName) throw new HttpError(400, 'Enter the technician display name.')
     const percent = Number(input.commissionPercent)
-    if (wantsCommission && (!Number.isFinite(percent) || percent < 0 || percent > 80)) {
-      throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+    if (wantsCommission && (!Number.isFinite(percent) || percent < 0 || percent > 100)) {
+      throw new HttpError(400, 'Commission needs to be between 0% and 100%.')
     }
     return this.update((data) => {
       const tech = must(data.techs.find((entry) => entry.id === id), 'Technician not found.')
@@ -4694,7 +4694,7 @@ export class Store {
       if (input.payMode === 'flat' || input.payMode === 'percent' || input.payMode === 'percent_after_materials') tech.payMode = input.payMode
       if (input.commissionPercent != null) {
         const percent = Number(input.commissionPercent)
-        if (!Number.isFinite(percent) || percent < 0 || percent > 80) throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+        if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new HttpError(400, 'Commission needs to be between 0% and 100%.')
         tech.commissionRate = round2(percent / 100)
       }
       if (input.flatByItem && typeof input.flatByItem === 'object') {
@@ -5118,8 +5118,8 @@ export class Store {
     let techId = role === 'technician' ? text(input.reuseTechId || input.techId, 40) : null
     const createNew = input.createNew === true
     const commissionPercent = input.commissionPercent == null || input.commissionPercent === ('' as unknown) ? 30 : Number(input.commissionPercent)
-    if (role === 'technician' && (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 80)) {
-      throw new HttpError(400, 'Commission needs to be between 0% and 80%.')
+    if (role === 'technician' && (!Number.isFinite(commissionPercent) || commissionPercent < 0 || commissionPercent > 100)) {
+      throw new HttpError(400, 'Commission needs to be between 0% and 100%.')
     }
     const homeAddress = role === 'technician' ? text(input.homeAddress, 160) : ''
     const homePoint = homeAddress ? await lookupGeocode(homeAddress) : null
