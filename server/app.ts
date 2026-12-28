@@ -463,7 +463,7 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.get('/api/bootstrap', asyncRoute(async (req, res) => {
     const viewer = currentViewer()
-    if (viewer && isOfficeRole(viewer.role)) await store.pullHighLevelForOffice()
+    if (viewer && isOfficeRole(viewer.role)) void store.pullHighLevelForOffice().catch(() => undefined)
     res.json(await store.bootstrap(req.get('x-demo-role')))
   }))
 

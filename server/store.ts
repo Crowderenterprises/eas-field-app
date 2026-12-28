@@ -1842,7 +1842,8 @@ export class Store {
     const patch = viewer?.role === 'dispatcher'
       ? { techId: input.techId, date: input.date, start: input.start, end: input.end }
       : input
-    return this.update(async (data) => {
+    let bgSync: { data: StoreData; job: Job } | null = null
+    const saved = await this.update(async (data) => {
       const index = data.jobs.findIndex((job) => job.id === id)
       if (index < 0) throw new HttpError(404, 'Job not found.')
       const before = data.jobs[index]
@@ -1850,9 +1851,11 @@ export class Store {
       const job = this.jobFrom(data, patch, before)
       data.jobs[index] = job
       const nextPrice = job.lines.reduce((sum, line) => sum + line.price, 0)
-      if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from $${previousPrice.toFixed(2)} to $${nextPrice.toFixed(2)}.`)
+      if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from ${previousPrice.toFixed(2)} to ${nextPrice.toFixed(2)}.`)
       await noteCalendar(data, job, 'update')
-      if (before.date !== job.date || before.start !== job.start || before.end !== job.end) {
+      const movedTime = before.date !== job.date || before.start !== job.start || before.end !== job.end
+      const movedTech = before.techId !== job.techId
+      if (movedTime) {
         const customer = data.customers.find((entry) => entry.id === job.customerId)
         const actor = currentViewer()?.name || 'Office'
         data.activity.push({
@@ -1861,14 +1864,8 @@ export class Store {
           text: `${actor} moved ${customer?.name ?? 'the customer'} to ${job.date} ${job.start}.`,
           createdAt: new Date().toISOString(),
         })
-        try {
-          await syncAppointmentAssignment(data, job, process.env)
-        } catch (error) {
-          data.jobs[index] = before
-          throw new HttpError(502, error instanceof Error ? error.message : 'HighLevel did not accept the schedule change.')
-        }
       }
-      if (before.techId !== job.techId) {
+      if (movedTech) {
         const tech = data.techs.find((entry) => entry.id === job.techId)
         const customer = data.customers.find((entry) => entry.id === job.customerId)
         const actor = currentViewer()?.name || 'Office'
@@ -1880,15 +1877,20 @@ export class Store {
           text: `${actor} moved ${customer?.name ?? 'the customer'} to ${first}.`,
           createdAt: new Date().toISOString(),
         })
-        try {
-          await syncAppointmentAssignment(data, job, process.env)
-        } catch (error) {
-          data.jobs[index] = before
-          throw new HttpError(502, error instanceof Error ? error.message : 'HighLevel did not accept the technician assignment.')
-        }
       }
-      return clone(job)
+      const copy = clone(job)
+      if (movedTime || movedTech) {
+        bgSync = { data: { ...data, crmLinks: clone(data.crmLinks ?? []), jobs: [copy] }, job: copy }
+      }
+      return copy
     })
+    if (bgSync) {
+      const target = bgSync as { data: StoreData; job: Job }
+      void syncAppointmentAssignment(target.data, target.job, process.env).catch((error) => {
+        bootLog('highlevel-assign-sync', { jobId: target.job.id, status: 'error', message: bootErrorMessage(error) })
+      })
+    }
+    return saved
   }
 
   async reorderRoute(input: { techId?: string; date?: string; jobIds?: unknown }) {
@@ -1920,13 +1922,18 @@ export class Store {
         text: `${actor} reordered ${tech?.name ?? 'the technician'}'s route.`,
         createdAt: new Date().toISOString(),
       })
-      for (const job of ordered) {
-        try {
-          await syncAppointmentAssignment(data, job, process.env)
-        } catch (error) {
-          throw new HttpError(502, error instanceof Error ? error.message : 'HighLevel did not accept the route order.')
-        }
-      }
+      const copies = ordered.map((job) => clone(job))
+      const links = clone(data.crmLinks ?? [])
+      const snap = { ...data, crmLinks: links, jobs: copies }
+      queueMicrotask(() => {
+        void (async () => {
+          for (const job of copies) {
+            await syncAppointmentAssignment(snap, job, process.env).catch((error) => {
+              bootLog('highlevel-reorder-sync', { jobId: job.id, status: 'error', message: bootErrorMessage(error) })
+            })
+          }
+        })()
+      })
       return { ok: true as const, jobIds }
     })
   }

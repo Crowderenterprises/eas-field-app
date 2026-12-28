@@ -34,13 +34,14 @@ export type TechPaySummary = {
 export type DemoIdentity = { id: string; name: string; color: string }
 export type Bootstrap = StoreData & { today: string; now: string; surchargePlan: SurchargePlan; sampleData?: boolean; customerTexts?: boolean; liveCharges?: boolean; tapApp?: 'stripe_terminal' | 'stripe_dashboard' | 'payment_for_stripe'; stripeTerminalIosUrl?: string; techPay?: TechPaySummary[]; demoIdentities?: DemoIdentity[] }
 
-type ReloadOptions = { quiet?: boolean }
+type ReloadOptions = { quiet?: boolean; force?: boolean }
 
 type DataValue = {
   data: Bootstrap | null
   loading: boolean
   error: string | null
   reload: (options?: ReloadOptions) => Promise<void>
+  patchLocal: (updater: (current: Bootstrap) => Bootstrap) => void
 }
 
 const Ctx = createContext<DataValue | null>(null)
@@ -54,18 +55,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null)
   const dataRef = useRef<Bootstrap | null>(null)
   const inflight = useRef<Promise<void> | null>(null)
+  const requestSeq = useRef(0)
   dataRef.current = data
 
+  const patchLocal = useCallback((updater: (current: Bootstrap) => Bootstrap) => {
+    requestSeq.current += 1
+    setData((current) => (current ? updater(current) : current))
+  }, [])
+
   const reload = useCallback(async (options?: ReloadOptions) => {
-    if (inflight.current) return inflight.current
+    const force = options?.force === true
+    if (!force && inflight.current) return inflight.current
     const quiet = options?.quiet === true
+    const seq = ++requestSeq.current
     const task = (async () => {
       try {
         const next = await api<Bootstrap>('/api/bootstrap')
-        setData(next)
-        setError(null)
+        if (seq === requestSeq.current) {
+          setData(next)
+          setError(null)
+        }
       } catch (err) {
-        if (!quiet || !dataRef.current) setError(err instanceof Error ? err.message : 'Could not load the demo.')
+        if (seq === requestSeq.current && (!quiet || !dataRef.current)) {
+          setError(err instanceof Error ? err.message : 'Could not load data.')
+        }
       } finally {
         setLoading(false)
       }
@@ -103,7 +116,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
   }, [ready, reload])
 
-  const value = useMemo(() => ({ data, loading, error, reload }), [data, loading, error, reload])
+  const value = useMemo(() => ({ data, loading, error, reload, patchLocal }), [data, loading, error, reload, patchLocal])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 
@@ -139,7 +152,7 @@ export function useSave() {
     }
     try {
       const result = await fn()
-      await reload()
+      await reload({ force: true })
       return result
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not save.'

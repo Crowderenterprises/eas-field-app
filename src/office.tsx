@@ -96,20 +96,43 @@ function JobLine({ job, note }: { job: Job; note: string }) {
 
 export function Dispatch() {
   usePage('Dispatch')
-  const { data } = useData()
+  const { data, patchLocal, reload } = useData()
   const { session } = useSession()
   const dispatcher = session?.role === 'dispatcher'
   const [params, setParams] = useSearchParams()
   const date = params.get('date') || data.today
   const [over, setOver] = useState<string | null>(null)
   const [filter, setFilter] = useState('all')
+  const [assigning, setAssigning] = useState<Record<string, boolean>>({})
   const save = useSave()
   const jobs = data.jobs.filter((job) => job.status !== 'cancelled' && job.date === date).sort((a, b) => a.start.localeCompare(b.start))
   const columns = [{ id: '', name: 'Unassigned', color: '#526879' }, ...data.techs.filter((tech) => techShowsOnDispatch(tech, jobs)).map((tech) => ({ id: tech.id, name: tech.name, color: tech.color }))]
   const week = Array.from({ length: 7 }, (_, index) => addDays(date, index - 3))
 
-  function assign(jobId: string, techId: string) {
-    void save.run(() => save.patch(`/api/jobs/${jobId}`, { techId: techId || null }), jobId)
+  async function assign(jobId: string, techId: string) {
+    const nextTechId = techId || null
+    const previous = data.jobs.find((job) => job.id === jobId)?.techId ?? null
+    setAssigning((current) => ({ ...current, [jobId]: true }))
+    patchLocal((current) => ({
+      ...current,
+      jobs: current.jobs.map((job) => (job.id === jobId ? { ...job, techId: nextTechId } : job)),
+    }))
+    try {
+      const updated = await save.run(() => save.patch<Job>(`/api/jobs/${jobId}`, { techId: nextTechId }), jobId)
+      if (!updated) {
+        patchLocal((current) => ({
+          ...current,
+          jobs: current.jobs.map((job) => (job.id === jobId ? { ...job, techId: previous } : job)),
+        }))
+        void reload({ force: true, quiet: true })
+      }
+    } finally {
+      setAssigning((current) => {
+        const next = { ...current }
+        delete next[jobId]
+        return next
+      })
+    }
   }
 
   function move(next: string) {
@@ -163,7 +186,7 @@ export function Dispatch() {
                 <strong><span className="dot" style={{ background: column.color, display: 'inline-block', marginRight: 6 }} />{column.name}</strong>
                 <span className="muted">{list.length}</span>
               </header>
-              {list.map((job) => <DispatchCard key={job.id} job={job} onAssign={assign} error={save.errorFor(job.id)} />)}
+              {list.map((job) => <DispatchCard key={job.id} job={job} onAssign={assign} saving={Boolean(assigning[job.id])} error={save.errorFor(job.id)} />)}
               {list.length === 0 && <p className="muted small">Drop a job here.</p>}
             </section>
           )
@@ -175,7 +198,7 @@ export function Dispatch() {
   )
 }
 
-function DispatchCard({ job, onAssign, error }: { job: Job; onAssign: (jobId: string, techId: string) => void; error?: string | null }) {
+function DispatchCard({ job, onAssign, saving, error }: { job: Job; onAssign: (jobId: string, techId: string) => void; saving?: boolean; error?: string | null }) {
   const { data } = useData()
   const { session } = useSession()
   const customer = data.customers.find((item) => item.id === job.customerId)
@@ -206,7 +229,7 @@ function DispatchCard({ job, onAssign, error }: { job: Job; onAssign: (jobId: st
             .catch(() => setDrives([]))
         }}
       >
-        {assigned ? `Assigned · ${assigned.name}` : 'Assign'}
+        {saving ? 'Saving…' : assigned ? `Assigned · ${assigned.name}` : 'Assign'}
       </button>
       {picking && (
         <Sheet title="Assign technician" onClose={() => setPicking(false)}>
