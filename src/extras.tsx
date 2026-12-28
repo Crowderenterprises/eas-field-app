@@ -51,6 +51,22 @@ export function RoutePage() {
   const canOptimize = session?.role === 'owner' || session?.role === 'dispatcher'
   const canSeeHome = session?.role === 'owner' || session?.role === 'dispatcher' || session?.role === 'technician'
   const canOpenTeam = session?.role === 'owner' || session?.role === 'office'
+  const dispatcher = session?.role === 'dispatcher'
+  const [assigningStop, setAssigningStop] = useState<Record<string, boolean>>({})
+  const [assignNotes, setAssignNotes] = useState<Record<string, string>>({})
+  async function assignStop(jobId: string, techId: string) {
+    setAssigningStop((current) => ({ ...current, [jobId]: true }))
+    try {
+      const updated = await save.run(() => save.patch(`/api/jobs/${jobId}`, { techId: techId || null }), jobId)
+      if (updated) {
+        const tech = data.techs.find((item) => item.id === techId)
+        setAssignNotes((current) => ({ ...current, [jobId]: tech ? `Assigned to ${techShortName(tech.name)}.` : 'Moved to Unassigned.' }))
+        await reload({ quiet: true })
+      }
+    } finally {
+      setAssigningStop((current) => ({ ...current, [jobId]: false }))
+    }
+  }
   const [params, setParams] = useSearchParams()
   const [techId, setTechId] = useState(technician ? session.techId : 'all')
   const [selectedId, setSelectedId] = useState('')
@@ -236,6 +252,24 @@ export function RoutePage() {
                   <strong>{index + 1}. {customer.name}</strong>
                   <span>{formatTime(job.start)}</span>
                 </div>
+                {dispatcher && (
+                  <label className="field" data-testid={`route-assign-${job.id}`}>
+                    Technician
+                    <select
+                      value={job.techId ?? ''}
+                      disabled={Boolean(assigningStop[job.id]) || save.pending}
+                      data-testid={`route-assign-select-${job.id}`}
+                      onChange={(event) => void assignStop(job.id, event.target.value)}
+                    >
+                      <option value="">Unassigned</option>
+                      {data.techs.filter((tech) => tech.active || tech.id === job.techId).map((tech) => (
+                        <option key={tech.id} value={tech.id}>{tech.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                {dispatcher && assigningStop[job.id] && <p className="small muted">Saving…</p>}
+                {dispatcher && assignNotes[job.id] && !assigningStop[job.id] && <p className="small" data-testid={`route-assign-note-${job.id}`}>{assignNotes[job.id]}</p>}
                 <p className="muted">{customer.neighborhood}</p>
                 {(unknownIds.includes(job.id) || needsGeocode(customer.lat, customer.lng)) && (
                   <p className="small" data-testid={`unknown-${job.id}`}>Unknown location</p>

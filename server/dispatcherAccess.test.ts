@@ -26,15 +26,27 @@ async function j(url: string, init?: RequestInit) {
   return { status: res.status, body, text }
 }
 
+const MONEY_KEYS = ['price', 'amount', 'tip', 'commission', 'commissionRate', 'balance', 'total', 'surcharge', 'revenue', 'earned', 'paidOut', 'signedTotal', 'standardPrice', 'misterBrushSplit']
+function moneyHits(value: unknown, pathName = ''): string[] {
+  if (Array.isArray(value)) return value.flatMap((entry, index) => moneyHits(entry, `${pathName}[${index}]`))
+  if (!value || typeof value !== 'object') return []
+  const hits: string[] = []
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (MONEY_KEYS.includes(key)) hits.push(`${pathName}.${key}`)
+    hits.push(...moneyHits(entry, `${pathName}.${key}`))
+  }
+  return hits
+}
+
 const dispatcher = { 'content-type': 'application/json', 'x-demo-role': 'dispatcher' }
 const office = { 'content-type': 'application/json', 'x-demo-role': 'office' }
 
-describe('dispatcher access: Jobs, Dispatch, Customers, New job', { concurrency: false }, () => {
+describe('dispatcher access: Jobs, Dispatch, Routes, Customers, New job', { concurrency: false }, () => {
   test('page and API rules allow only the four dispatcher areas', () => {
-    for (const page of ['/', '/office/jobs', '/office/dispatch', '/office/customers', '/office/jobs/new', '/office/jobs/job_helen']) {
+    for (const page of ['/', '/office/jobs', '/office/dispatch', '/office/route', '/office/customers', '/office/jobs/new', '/office/jobs/job_helen']) {
       assert.equal(dispatcherMayOpenPage(page), true, page)
     }
-    for (const page of ['/office', '/office/money', '/office/settings', '/office/team', '/office/route', '/office/settlement', '/office/catalog', '/office/admin', '/office/users', '/week', '/jobs/job_helen', '/money']) {
+    for (const page of ['/office', '/office/money', '/office/settings', '/office/team', '/office/settlement', '/office/catalog', '/office/admin', '/office/users', '/week', '/jobs/job_helen', '/money']) {
       assert.equal(dispatcherMayOpenPage(page), false, page)
     }
     assert.equal(dispatcherMayCall('POST', '/api/jobs'), true)
@@ -87,6 +99,15 @@ describe('dispatcher access: Jobs, Dispatch, Customers, New job', { concurrency:
       assert.ok(stored)
       assert.ok(stored.lines[0].price > 0, 'catalog price is kept even though the dispatcher never sees prices')
 
+      const routeAssign = await j(`${base}/api/jobs/${jobId}`, {
+        method: 'PATCH',
+        headers: dispatcher,
+        body: JSON.stringify({ techId: null }),
+      })
+      assert.equal(routeAssign.status, 200, routeAssign.text)
+      assert.deepEqual(moneyHits(routeAssign.body), [])
+      assert.equal(/mister/i.test(routeAssign.text), false)
+
       const noteEdit = await j(`${base}/api/jobs/${jobId}`, {
         method: 'PATCH',
         headers: dispatcher,
@@ -117,11 +138,11 @@ describe('dispatcher access: Jobs, Dispatch, Customers, New job', { concurrency:
         assert.equal(denied.status, 403, `${method} ${pathName} -> ${denied.status}`)
       }
 
-      for (const page of ['/office/money', '/office/settings', '/office/team', '/office/route', '/office', '/week']) {
+      for (const page of ['/office/money', '/office/settings', '/office/team', '/office', '/week']) {
         const denied = await fetch(`${base}${page}`, { headers: { 'x-demo-role': 'dispatcher' } })
         assert.equal(denied.status, 403, page)
       }
-      for (const page of ['/office/jobs', '/office/dispatch', '/office/customers', '/office/jobs/new']) {
+      for (const page of ['/office/jobs', '/office/dispatch', '/office/route', '/office/customers', '/office/jobs/new']) {
         const allowed = await fetch(`${base}${page}`, { headers: { 'x-demo-role': 'dispatcher' } })
         assert.notEqual(allowed.status, 403, page)
       }

@@ -128,7 +128,7 @@ export function dispatcherMayCall(method: string, pathName: string) {
 /** Pages a dispatcher may open. Everything else in the app is blocked for her. */
 export function dispatcherMayOpenPage(pathName: string) {
   const path = pathName.replace(/\/+$/, '') || '/'
-  if (path === '/' || path === '/office/jobs' || path === '/office/dispatch' || path === '/office/customers') return true
+  if (path === '/' || path === '/office/jobs' || path === '/office/dispatch' || path === '/office/route' || path === '/office/customers') return true
   if (/^\/office\/jobs\/[^/]+$/.test(path)) return true
   if (['/google-sign-in', '/google-name', '/account-not-setup', '/welcome'].includes(path)) return true
   return false

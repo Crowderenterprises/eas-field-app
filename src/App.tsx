@@ -65,7 +65,7 @@ function OfficeLayout() {
   if (session?.role === 'technician') return <Navigate to="/week" replace />
   if (session?.role === 'dispatcher') {
     const path = location.pathname
-    const allowed = path === '/office/jobs' || path === '/office/dispatch' || path === '/office/customers' || path.startsWith('/office/jobs/')
+    const allowed = path === '/office/jobs' || path === '/office/dispatch' || path === '/office/route' || path === '/office/customers' || path.startsWith('/office/jobs/')
     if (!allowed) return <Navigate to="/office/dispatch" replace />
   }
   return (
