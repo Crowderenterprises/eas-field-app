@@ -1,6 +1,6 @@
 import { disclosureVisible } from '../shared/billing.ts'
 import { BRAND } from '../shared/brand.ts'
-import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { isDnd, jobMoney, lineAmount } from '../shared/selectors.ts'
 import type { Customer, DocumentSend, Estimate, Job, StoreData } from '../shared/types.ts'
 import { fileContactDocument, type WriteLog } from './highlevelFiles.ts'
 import { highlevelSendOn } from './highlevelSync.ts'
@@ -58,7 +58,7 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
     ? (data.changeOrders ?? []).filter((entry) => entry.jobId === job.id && entry.status === 'signed').flatMap((entry) => entry.added.map((row) => ({ name: `Added: ${row.name}`, description: row.detail, quantity: 1, price: row.price })))
     : []
   const lines = [...sourceLines, ...extra]
-  const subtotal = lines.reduce((sum, line) => sum + line.price, 0)
+  const subtotal = lines.reduce((sum, line) => sum + lineAmount(line), 0)
   const payments = kind === 'invoice'
     ? data.payments.filter((payment) => payment.jobId === job.id && payment.status === 'succeeded').map((payment) => ({ label: 'Payment received', amount: payment.amount }))
     : []
@@ -117,8 +117,8 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
         name: line.name,
         description: line.description,
         quantity: line.quantity || 1,
-        unitPrice: line.price / (line.quantity || 1),
-        amount: line.price,
+        unitPrice: line.price,
+        amount: lineAmount(line),
       })),
       subtotal,
       surcharge: kind === 'invoice' && disclosureVisible() ? surcharge : 0,

@@ -152,7 +152,8 @@ export function useSave() {
     }
     try {
       const result = await fn()
-      await reload({ force: true })
+      // Refresh in the background so the button is free as soon as the save itself is done.
+      void reload({ force: true, quiet: true })
       return result
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Could not save.'

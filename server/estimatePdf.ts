@@ -191,8 +191,8 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
     const mid = top + rowH / 2 - 3
     const qty = item.quantity || 1
     drawCentered(page, formatQty(qty), 438, mid, 9.5, font, ink)
-    drawRight(page, money(item.price / qty), 508, mid, 9.5, font, ink)
-    drawRight(page, money(item.price), RIGHT - 8, mid, 9.5, font, ink)
+    drawRight(page, money(item.price), 508, mid, 9.5, font, ink)
+    drawRight(page, money(Math.round(item.price * qty * 100) / 100), RIGHT - 8, mid, 9.5, font, ink)
     top += rowH
   }
 

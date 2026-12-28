@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, pilotWeekBounds } from '../shared/format.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
-import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { isDnd, jobMoney, lineAmount } from '../shared/selectors.ts'
 import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
@@ -159,11 +159,13 @@ export function JobCard({ job }: { job: Job }) {
 export function JobDetail() {
   usePage('Job', true)
   const { id = '' } = useParams()
-  const { data, reload } = useData()
+  const { data, reload, patchLocal } = useData()
   const { session } = useSession()
   const save = useSave()
   const [linkNote, setLinkNote] = useState('')
   const [textNote, setTextNote] = useState('')
+  const [stepSaving, setStepSaving] = useState(false)
+  const [stepError, setStepError] = useState<string | null>(null)
   const [directionsOpen, setDirectionsOpen] = useState(false)
   const job = data.jobs.find((item) => item.id === id)
   const summary = job ? jobMoney(data, job) : null
@@ -199,9 +201,37 @@ export function JobDetail() {
   const showAfter = started && signed && !hasAfter
   const showPay = started && signed && hasAfter && summary.balance > 0 && summary.state !== 'pending' && !pendingOrder
 
+  /** Move the job to the next step on screen right away, then save. Undo on screen if the save fails. */
+  async function runStep<T>(optimistic: Partial<Job> | null, call: () => Promise<T>): Promise<T | null> {
+    const before = job ? { status: job.status, onMyWaySentAt: job.onMyWaySentAt, arrivedAt: job.arrivedAt, completedAt: job.completedAt } : null
+    setStepError(null)
+    setStepSaving(true)
+    if (optimistic && job) {
+      const jobId = job.id
+      patchLocal((current) => ({ ...current, jobs: current.jobs.map((item) => (item.id === jobId ? { ...item, ...optimistic } : item)) }))
+    }
+    try {
+      const result = await call()
+      void reload({ force: true, quiet: true })
+      return result
+    } catch (err) {
+      if (optimistic && before && job) {
+        const jobId = job.id
+        patchLocal((current) => ({ ...current, jobs: current.jobs.map((item) => (item.id === jobId ? { ...item, ...before } : item)) }))
+      }
+      setStepError(err instanceof Error ? err.message : 'Could not save.')
+      void reload({ force: true, quiet: true })
+      return null
+    } finally {
+      setStepSaving(false)
+    }
+  }
+
   async function onMyWay(resend = false) {
-    const result = await save.run(() => save.post<{ texted: boolean; emailed?: boolean; detail: string }>(`/api/jobs/${job!.id}/on-my-way`, { resend }))
-    if (result && !result.texted) setTextNote(result.detail)
+    const optimistic = !resend && job?.status === 'scheduled' ? { status: 'on_my_way' as const, onMyWaySentAt: new Date().toISOString() } : null
+    const result = await runStep(optimistic, () => save.post<{ texted: boolean; emailed?: boolean; detail: string; pending?: boolean }>(`/api/jobs/${job!.id}/on-my-way`, { resend }))
+    if (result && !result.texted && !result.pending) setTextNote(result.detail)
+    if (result?.pending) setTextNote('')
   }
   const canResendOnMyWay = Boolean(job.onMyWaySentAt) && job.status !== 'completed' && job.status !== 'cancelled'
   const onMyWayLabel = job.onMyWayTexted || job.onMyWayEmailed ? 'Send again' : 'Send text'
@@ -233,12 +263,12 @@ export function JobDetail() {
       </section>
 
       {job.status === 'scheduled' && (
-        <button className="btn tap-launch" type="button" data-testid="on-my-way" disabled={save.pending} onClick={() => void onMyWay()}>
+        <button className="btn tap-launch" type="button" data-testid="on-my-way" disabled={stepSaving} onClick={() => void onMyWay()}>
           On my way
         </button>
       )}
       {job.status === 'on_my_way' && (
-        <button className="btn tap-launch" type="button" data-testid="start-job" disabled={save.pending} onClick={() => void save.run(() => save.post(`/api/jobs/${job.id}/arrived`, {}))}>
+        <button className="btn tap-launch" type="button" data-testid="start-job" disabled={stepSaving} onClick={() => void runStep({ status: 'started' }, () => save.post(`/api/jobs/${job.id}/arrived`, {}))}>
           Start job
         </button>
       )}
@@ -261,18 +291,19 @@ export function JobDetail() {
           )}
         </>
       )}
-      {job.onMyWaySentAt && job.onMyWayTexted && (
+      {job.onMyWayPending && <p className="small muted" data-testid="on-my-way-sending">Sending the On my way text and email…</p>}
+      {!job.onMyWayPending && job.onMyWaySentAt && job.onMyWayTexted && (
         <p data-testid="text-sent">{textSentLabel(job.onMyWaySentAt)}</p>
       )}
       {job.onMyWaySentAt && job.onMyWayEmailed && <p data-testid="email-sent">Email sent</p>}
-      {(textNote || (job.onMyWaySentAt && !job.onMyWayTexted)) && (
+      {!job.onMyWayPending && (textNote || (job.onMyWaySentAt && !job.onMyWayTexted)) && (
         <p data-testid="not-texted">{job.onMyWayTextSkip ? notSentLine('text', job.onMyWayTextSkip) : (textNote || 'Not texted')}</p>
       )}
-      {job.onMyWaySentAt && !job.onMyWayEmailed && job.onMyWayEmailSkip && (
+      {!job.onMyWayPending && job.onMyWaySentAt && !job.onMyWayEmailed && job.onMyWayEmailSkip && (
         <p data-testid="not-emailed">{notSentLine('email', job.onMyWayEmailSkip)}</p>
       )}
       {canResendOnMyWay && (
-        <button className="btn secondary" type="button" data-testid="send-again" disabled={save.pending} onClick={() => void onMyWay(true)}>{onMyWayLabel}</button>
+        <button className="btn secondary" type="button" data-testid="send-again" disabled={stepSaving} onClick={() => void onMyWay(true)}>{onMyWayLabel}</button>
       )}
 
       {started && !hasBefore && (
@@ -286,7 +317,7 @@ export function JobDetail() {
             <div key={line.id} data-testid={`job-line-${line.id}`}>
               <div className="between">
                 <span>{line.name} · qty {line.quantity || 1}</span>
-                <span className="money">{money(line.price)}</span>
+                <span className="money">{money(lineAmount(line))}</span>
               </div>
               {line.description ? <p className="small muted keep-lines" data-testid={`job-line-description-${line.id}`}>{line.description}</p> : null}
             </div>
@@ -320,8 +351,8 @@ export function JobDetail() {
           className="btn tap-launch"
           type="button"
           data-testid="mark-job-complete"
-          disabled={save.pending}
-          onClick={() => void save.run(() => save.post(`/api/jobs/${job.id}/status`, { status: 'completed' }))}
+          disabled={stepSaving}
+          onClick={() => void runStep({ status: 'completed' }, () => save.post(`/api/jobs/${job.id}/status`, { status: 'completed' }))}
         >
           Mark job complete
         </button>
@@ -359,6 +390,8 @@ export function JobDetail() {
           <Link className="btn secondary pay-small" to={`/jobs/${job.id}/cash`} data-testid="job-cash">Cash</Link>
         </section>
       )}
+      {stepSaving && <p className="small muted" data-testid="step-saving" role="status">Saving…</p>}
+      <ActionError message={stepError} />
       <ActionError message={save.error} />
     </div>
   )
@@ -561,7 +594,7 @@ export function SendDocumentPage() {
         onClick={() => {
           setSent('')
           void save.run(() => save.post(`/api/jobs/${id}/document/send`, { kind, estimateId, message, confirmSend: confirm, resend })).then((result) => {
-            if (result) setSent('Sent. The PDF is filed on the contact.')
+            if (result) setSent(kind === 'estimate' ? 'Sent. The estimate signing link was texted and emailed to the customer.' : 'Sent. The PDF is filed on the contact.')
           })
         }}
       >

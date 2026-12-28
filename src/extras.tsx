@@ -6,7 +6,7 @@ import { defaultRouteDate, routeStripDays } from '../shared/routeDays.ts'
 import { needsGeocode } from '../shared/routeMap.ts'
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
-import { isDnd, jobMoney, techStatement } from '../shared/selectors.ts'
+import { isDnd, jobMoney, lineAmount, techStatement } from '../shared/selectors.ts'
 import { jobPayCode } from '../shared/jobNumber.ts'
 import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
@@ -479,7 +479,7 @@ export function CustomerPage() {
       {estimates.map((estimate) => (
         <Link key={estimate.id} to={`/estimates/${estimate.id}`} className="card">
           <strong>{estimate.status === 'signed' ? 'Signed' : 'Draft'}</strong>
-          <p className="money">{money(estimate.lines.reduce((sum, line) => sum + line.price, 0))}</p>
+          <p className="money">{money(estimate.lines.reduce((sum, line) => sum + lineAmount(line), 0))}</p>
         </Link>
       ))}
     </div>
@@ -503,7 +503,7 @@ export function EstimatePage() {
   const [name, setName] = useState(existing?.signatureName || customer?.name || '')
   const [agreed, setAgreed] = useState(false)
   const [signature, setSignature] = useState(existing?.signatureDataUrl ?? '')
-  const total = lines.reduce((sum, line) => sum + Number(line.price || 0), 0)
+  const total = lines.reduce((sum, line) => sum + lineAmount({ price: Number(line.price || 0), quantity: (line as { quantity?: number }).quantity ?? (job?.lines.find((jobLine) => jobLine.name === line.name)?.quantity), }), 0)
 
   async function saveDraft() {
     const payload = { customerId, techId: session?.techId || existing?.techId || null, lines, note }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { diffLines, snapshotLines, UPSELL_IDS } from '../shared/changeOrders.ts'
+import { lineAmount } from '../shared/selectors.ts'
 import { money } from '../shared/format.ts'
 import { commitLinePrice, commitQuantity } from '../shared/numberField.ts'
 import type { CatalogItem, ChangeOrder } from '../shared/types.ts'
@@ -64,7 +65,10 @@ export function JobItemsPage() {
   if (!job) return <div className="pad">Job not found.</div>
 
   const upsells = UPSELL_IDS.map((catalogId) => data.catalog.find((item) => item.id === catalogId && item.active)).filter((item): item is CatalogItem => Boolean(item))
-  const total = lines.reduce((sum, line) => sum + line.price, 0)
+  const total = lines.reduce((sum, line) => sum + lineAmount({
+    quantity: line.qtyText !== undefined ? commitQuantity(line.qtyText) : line.quantity,
+    price: line.priceText !== undefined ? commitLinePrice(line.priceText, line.price) : line.price,
+  }), 0)
 
   function committed(next: DraftLine[]) {
     return next.map((line) => ({
@@ -167,6 +171,7 @@ export function JobItemsPage() {
               />
             </label>
           </div>
+          {(line.quantity || 1) !== 1 && <p className="small" data-testid={`line-amount-${line.id}`}>{line.quantity} × {money(line.price)} = <span className="money">{money(lineAmount(line))}</span></p>}
           <button className="btn ghost" type="button" onClick={() => editLines((current) => current.filter((row) => row.id !== line.id))}>Remove</button>
         </section>
       ))}

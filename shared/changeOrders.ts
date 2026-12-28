@@ -1,10 +1,11 @@
 import { round2 } from './format.ts'
+import { lineAmount } from './selectors.ts'
 import type { ChangeOrder, ChangeOrderDiff, ChangeOrderLine, Job, JobLine, StoreData } from './types.ts'
 
 export const UPSELL_IDS = ['cat_dryer', 'cat_uv', 'cat_coil', 'cat_cap'] as const
 
-export function lineTotal(lines: { price: number }[]): number {
-  return round2(lines.reduce((sum, line) => sum + line.price, 0))
+export function lineTotal(lines: { price: number; quantity?: number | null }[]): number {
+  return round2(lines.reduce((sum, line) => sum + lineAmount(line), 0))
 }
 
 export function snapshotLines(lines: JobLine[]): ChangeOrderLine[] {
@@ -27,7 +28,7 @@ export function diffLines(before: ChangeOrderLine[], after: ChangeOrderLine[]) {
   for (const line of after) {
     const previous = beforeById.get(line.id)
     if (!previous) {
-      added.push({ kind: 'added', name: line.name, detail: line.description || `Qty ${line.quantity}`, price: line.price })
+      added.push({ kind: 'added', name: line.name, detail: line.description || `Qty ${line.quantity}`, price: lineAmount(line) })
       continue
     }
     if (previous.price !== line.price || previous.quantity !== line.quantity || previous.name !== line.name || previous.description !== line.description) {
@@ -40,13 +41,13 @@ export function diffLines(before: ChangeOrderLine[], after: ChangeOrderLine[]) {
         kind: 'changed',
         name: line.name,
         detail: bits.join(', ') || 'Updated',
-        price: round2(line.price - previous.price),
+        price: round2(lineAmount(line) - lineAmount(previous)),
       })
     }
   }
   for (const line of before) {
     if (!afterIds.has(line.id)) {
-      removed.push({ kind: 'removed', name: line.name, detail: line.description || `Qty ${line.quantity}`, price: line.price })
+      removed.push({ kind: 'removed', name: line.name, detail: line.description || `Qty ${line.quantity}`, price: lineAmount(line) })
     }
   }
   return { added, removed, changed }

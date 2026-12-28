@@ -25,6 +25,10 @@ process.on('unhandledRejection', (error) => {
   void store.recordServerError(error, 'process').catch(() => undefined)
 })
 
+void store.resumePendingOnMyWay().catch((error: unknown) => {
+  bootLog('resume-background', { status: 'error', message: bootErrorMessage(error) })
+})
+
 app.listen(port, '0.0.0.0', () => {
   console.log(`Express Air listening on http://0.0.0.0:${port}`)
   bootLog('listen', { status: 'ok', port })

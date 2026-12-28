@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { money } from '../shared/format.ts'
+import { lineAmount } from '../shared/selectors.ts'
 import { api } from './api.ts'
 import { InvoiceNote, InvoicePaidLines, ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { Logo, usePage } from './ui.tsx'
@@ -54,7 +55,7 @@ export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: Invoi
         <div key={`orig-${line.name}`}>
           <div className="between">
             <span>{line.name}</span>
-            <span className="money">{money(line.price)}</span>
+            <span className="money">{money(lineAmount(line))}</span>
           </div>
           {line.description ? <p className="small muted keep-lines">{line.description}</p> : null}
         </div>

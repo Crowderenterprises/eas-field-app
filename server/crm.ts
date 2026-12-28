@@ -3,6 +3,7 @@ import { HIGHLEVEL_LOCATION_ID } from '../shared/goLive.ts'
 import { isDnd } from '../shared/selectors.ts'
 import type { CrmEvent, CrmKind, Job, StoreData } from '../shared/types.ts'
 import { highlevel, type CrmDelivery } from './adapters.ts'
+import { crmSendArmed, deferCrmDelivery } from './background.ts'
 
 function uid(prefix: string) {
   return `${prefix}_${randomBytes(4).toString('hex')}`
@@ -38,7 +39,21 @@ export async function queueCrm(
     reason: 'not_configured',
     createdAt: new Date().toISOString(),
   }
+  const defer = deferCrmDelivery()
   let delivery: CrmDelivery = { ok: false, reason: 'not_configured' }
+  if (defer && crmSendArmed()) {
+    event.reason = 'not_sent'
+    event.pendingDelivery = true
+    if (input.customerId) event.customerId = input.customerId
+    data.crmOutbox.push(event)
+    data.activity.push({
+      id: uid('act'),
+      jobId: input.jobId,
+      text: `Held for CRM: ${input.summary} Waiting to send to HighLevel. No customer text or email was sent.`,
+      createdAt: event.createdAt,
+    })
+    return event
+  }
   try {
     delivery = await highlevel.record(payloadFor(data, event, input.customerId ?? null))
   } catch {

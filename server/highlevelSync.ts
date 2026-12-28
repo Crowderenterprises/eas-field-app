@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto'
 import { timestampNY } from '../shared/format.ts'
-import { isDnd, jobMoney } from '../shared/selectors.ts'
+import { isDnd, jobMoney, jobPrice } from '../shared/selectors.ts'
 import type { CatalogItem, Customer, Job, Photo, StoreData } from '../shared/types.ts'
 import { locationId } from './crm.ts'
 import { calendarIdFor, loadHighLevelConfig, type HighLevelCalendarKey, type HighLevelConfig, type HighLevelStageKey } from './highlevelConfig.ts'
@@ -78,7 +78,7 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
       name: customer.name,
       contactId: remoteOrLocal(data, 'contact', customer.id),
       stageKey: 'estimateQuoted',
-      monetaryValue: estimate.lines.reduce((sum, line) => sum + line.price, 0),
+      monetaryValue: estimate.jobId && data.jobs.some((job) => job.id === estimate.jobId) ? jobPrice(data.jobs.find((job) => job.id === estimate.jobId)!) : estimate.lines.reduce((sum, line) => sum + line.price, 0),
       won: false,
     }))
   }
@@ -119,7 +119,7 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
       name: customer.name,
       contactId: remoteOrLocal(data, 'contact', customer.id),
       stageKey,
-      monetaryValue: job.lines.reduce((sum, line) => sum + line.price, 0),
+      monetaryValue: jobPrice(job),
       won: job.status === 'completed',
     }))
     writes.push({

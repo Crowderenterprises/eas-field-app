@@ -182,6 +182,7 @@ describe('customer pay page and tech payment actions', { concurrency: false }, (
       await store.signJob(job!.id, { signatureName: 'Helen Cho', signatureDataUrl: signPng })
       const confirmed = await runAs({ role: 'office', techId: null, name: 'Office', userId: 'office' }, () => store.receiveZelle(job!.id, {}))
       assert.equal(confirmed.paid, true)
+      await store.flushBackground()
       assert.equal(sent.length, 1)
       assert.equal(sent[0]?.type, 'SMS')
       assert.equal(sent[0]?.toNumber, '4705550101')

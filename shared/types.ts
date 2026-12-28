@@ -126,6 +126,8 @@ export type Job = {
   onMyWayTexted: boolean
   onMyWayEmailed?: boolean
   onMyWayTextSkip?: string
+  /** On my way text/email is being sent in the background. */
+  onMyWayPending?: boolean
   onMyWayEmailSkip?: string
   /** Set on bootstrap. True when this customer has a CRM contact link. */
   customerLinked?: boolean
@@ -251,7 +253,7 @@ export type Message = {
   createdAt: string
 }
 
-export type EstimateLine = { id: string; name: string; price: number }
+export type EstimateLine = { id: string; name: string; price: number; quantity?: number }
 
 export type Estimate = {
   id: string
@@ -392,6 +394,10 @@ export type CrmEvent = {
   status: 'held' | 'sent'
   reason: 'not_configured' | 'not_sent' | 'sent'
   createdAt: string
+  /** Queued during a save; delivered to HighLevel in the background after the response. */
+  pendingDelivery?: boolean
+  customerId?: string | null
+  deliveryAttempts?: number
 }
 
 export type AppUser = {

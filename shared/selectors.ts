@@ -15,8 +15,19 @@ export function netService(payment: Payment): number {
   return round2(Math.max(0, payment.amount - serviceRefund(payment)))
 }
 
+/** Quantity on a line. Lines saved before quantity existed, or with no quantity, count as 1. */
+export function lineQuantity(line: { quantity?: number | null }): number {
+  const quantity = Number(line.quantity)
+  return Number.isFinite(quantity) && quantity > 0 ? quantity : 1
+}
+
+/** Line amount = quantity x unit price. The Price field on a line is the price for one. */
+export function lineAmount(line: { price: number; quantity?: number | null }): number {
+  return round2((Number(line.price) || 0) * lineQuantity(line))
+}
+
 export function jobPrice(job: Job): number {
-  return round2(job.lines.reduce((sum, line) => sum + line.price, 0))
+  return round2(job.lines.reduce((sum, line) => sum + lineAmount(line), 0))
 }
 
 export function jobMoney(data: StoreData, job: Job): JobMoney {

@@ -48,15 +48,13 @@ export function estimateCreatePayload(data: StoreData, job: Job, customer: Custo
     category: job.lines[0]?.name ?? 'Service',
     photos_heading: 'Before and after photos',
     line_items: job.lines.map((line) => {
+      // The line price is the price for one. The signing site multiplies by qty.
       const qty = line.quantity && line.quantity > 0 ? line.quantity : 1
-      const amountCents = Math.round(line.price * 100)
-      const unit = Math.round(amountCents / qty)
-      const exact = unit * qty === amountCents
       return {
         description: line.name,
         explanation: line.description,
-        qty: exact ? qty : 1,
-        unit_price_cents: exact ? unit : amountCents,
+        qty,
+        unit_price_cents: Math.round(line.price * 100),
       }
     }),
     photos: photoPayload(data.photos.filter((photo) => photo.jobId === job.id)),

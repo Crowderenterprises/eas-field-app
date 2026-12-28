@@ -11,7 +11,7 @@ import { tipFromPercent, tipPercentOf } from '../shared/payTip.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
 import { stripeLineDescription } from '../shared/lineText.ts'
 import { techShortName } from '../shared/names.ts'
-import { isDnd, jobMoney, jobPrice, payoutBreakdown, techStatement } from '../shared/selectors.ts'
+import { isDnd, jobMoney, jobPrice, lineAmount, payoutBreakdown, techStatement } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { payLinkSms } from '../shared/payLinkMessage.ts'
 import { reviewRequestPlan } from '../shared/reviewMessage.ts'
@@ -56,7 +56,7 @@ import type {
 import { APP_VERSION } from '../shared/appVersion.ts'
 import { AccessError, authPlan, currentViewer, dispatchOnly, financeOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
-import { customerContactFor, queueCrm } from './crm.ts'
+import { customerContactFor, payloadFor, queueCrm } from './crm.ts'
 import { crmDryRun } from './crmDryRun.ts'
 import { invoicesCsv, jobsCsv, paymentsCsv, payoutsCsv } from './exportCsv.ts'
 import { hashPassword, hashToken, newSessionToken, passwordMatches, passwordNeedsRehash } from './passwords.ts'
@@ -79,6 +79,13 @@ import {
   type MethodRead,
   type PayKind,
 } from './stripeCheckout.ts'
+import { FetchCache, OutsideReadMissing } from './fetchCache.ts'
+
+/** fetch that gives up after a time limit, so a sleeping outside service cannot hang a request forever. */
+function timedFetch(base: typeof fetch, ms: number): typeof fetch {
+  return ((input: Parameters<typeof fetch>[0], init?: RequestInit) => base(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(ms) })) as typeof fetch
+}
+import { runWithDeferredCrm } from './background.ts'
 import { openDatabase, readAppRecord, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
@@ -399,7 +406,7 @@ function syncDraftEstimate(data: StoreData, job: Job) {
       customerId: job.customerId,
       techId: job.techId,
       status: 'draft',
-      lines: job.lines.map((line) => ({ id: line.id, name: line.name, price: line.price })),
+      lines: job.lines.map((line) => ({ id: line.id, name: line.name, price: line.price, quantity: line.quantity || 1 })),
       note: '',
       signatureName: '',
       signatureDataUrl: '',
@@ -409,7 +416,7 @@ function syncDraftEstimate(data: StoreData, job: Job) {
     })
     return
   }
-  estimate.lines = job.lines.map((line) => ({ id: line.id, name: line.name, price: line.price }))
+  estimate.lines = job.lines.map((line) => ({ id: line.id, name: line.name, price: line.price, quantity: line.quantity || 1 }))
   estimate.jobId = job.id
 }
 
@@ -571,7 +578,7 @@ function issueInvoice(data: StoreData, payment: Payment) {
     paymentId: payment.id,
     number: jobCode(job),
     customerName: customer.name,
-    lines: job.lines.map((line) => ({ name: line.name, price: line.price })),
+    lines: job.lines.map((line) => ({ name: line.name, price: lineAmount(line) })),
     balance: payment.amount,
     surcharge: payment.surcharge,
     surchargePercent: payment.surchargePercent,
@@ -1091,6 +1098,12 @@ export class Store {
   private lastPullAt = 0
   private pullBackoffUntil = 0
   private pullRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private backgroundTasks = new Set<Promise<unknown>>()
+  private pilotSyncWanted = false
+  private pilotSyncRunning = false
+  private crmFlushTimer: ReturnType<typeof setTimeout> | null = null
+  private crmFlushRunning: Promise<void> | null = null
+  private crmFlushAgain = false
 
   constructor(private file: string, options?: { data?: StoreData; backend?: 'file' | 'postgres' | 'memory'; db?: Db | null }) {
     this.backend = options?.backend ?? (pilotMemory() ? 'memory' : 'file')
@@ -1240,6 +1253,166 @@ export class Store {
     renameSync(tmp, this.file)
   }
 
+
+  private trackBackground(task: Promise<unknown>) {
+    this.backgroundTasks.add(task)
+    void task.finally(() => this.backgroundTasks.delete(task))
+  }
+
+  /** Wait until background sends and CRM notes finish. Used by tests and shutdown. */
+  async flushBackground(): Promise<void> {
+    for (let i = 0; i < 50; i++) {
+      if (this.crmFlushTimer) {
+        clearTimeout(this.crmFlushTimer)
+        this.crmFlushTimer = null
+        this.startCrmFlush()
+      }
+      const pending = [...this.backgroundTasks]
+      if (this.crmFlushRunning) pending.push(this.crmFlushRunning)
+      if (pending.length === 0) {
+        const more = await this.read((data) => (data.crmOutbox ?? []).some((event) => event.pendingDelivery))
+        if (!more) return
+        this.startCrmFlush()
+        continue
+      }
+      await Promise.allSettled(pending)
+    }
+  }
+
+  private scheduleCrmFlush() {
+    if (this.crmFlushTimer) return
+    this.crmFlushTimer = setTimeout(() => {
+      this.crmFlushTimer = null
+      this.startCrmFlush()
+    }, 20)
+    this.crmFlushTimer.unref?.()
+  }
+
+  private startCrmFlush() {
+    if (this.crmFlushRunning) {
+      this.crmFlushAgain = true
+      return
+    }
+    const run = this.flushCrmOutbox()
+      .catch((error) => {
+        bootLog('crm-background', { status: 'error', message: bootErrorMessage(error) })
+      })
+      .finally(() => {
+        this.crmFlushRunning = null
+        if (this.crmFlushAgain) {
+          this.crmFlushAgain = false
+          this.scheduleCrmFlush()
+        }
+      })
+    this.crmFlushRunning = run
+    this.trackBackground(run)
+  }
+
+  /** Deliver CRM notes that were queued during a save. Network calls run outside the lock. */
+  private async flushCrmOutbox() {
+    const pending = await this.read((data) => (data.crmOutbox ?? []).filter((event) => event.pendingDelivery).map((event) => ({
+      id: event.id,
+      payload: payloadFor(data, event, event.customerId ?? null),
+      attempts: event.deliveryAttempts ?? 0,
+    })))
+    if (pending.length === 0) return
+    const results = new Map<string, { ok: boolean; reason: 'not_configured' | 'not_sent' | 'sent' }>()
+    for (const item of pending) {
+      let delivery: { ok: boolean; reason: 'not_configured' | 'not_sent' | 'sent' } = { ok: false, reason: 'not_sent' }
+      try {
+        delivery = await highlevel.record(item.payload)
+      } catch {
+        delivery = { ok: false, reason: 'not_sent' }
+      }
+      results.set(item.id, { ok: delivery.ok, reason: delivery.ok ? 'sent' : delivery.reason })
+    }
+    let retry = false
+    await this.update((data) => {
+      for (const event of data.crmOutbox ?? []) {
+        const result = results.get(event.id)
+        if (!result || !event.pendingDelivery) continue
+        if (result.ok) {
+          event.status = 'sent'
+          event.reason = 'sent'
+          event.pendingDelivery = false
+        } else if (result.reason === 'not_configured') {
+          event.reason = 'not_configured'
+          event.pendingDelivery = false
+        } else {
+          event.deliveryAttempts = (event.deliveryAttempts ?? 0) + 1
+          if (event.deliveryAttempts >= 5) {
+            event.pendingDelivery = false
+            event.reason = 'not_sent'
+            data.activity.push({
+              id: uid('act'),
+              jobId: event.jobId,
+              text: `Office: a CRM note could not be sent to HighLevel after ${event.deliveryAttempts} tries: ${event.summary}`,
+              createdAt: new Date().toISOString(),
+            })
+          } else {
+            retry = true
+          }
+        }
+        if (!event.pendingDelivery) {
+          const outcome = event.status === 'sent' ? 'Sent to HighLevel.' : 'Not sent.'
+          data.activity.push({
+            id: uid('act'),
+            jobId: event.jobId,
+            text: `CRM note: ${event.summary} ${outcome} No customer text or email was sent.`,
+            createdAt: new Date().toISOString(),
+          })
+        }
+      }
+    })
+    if (retry) {
+      setTimeout(() => this.scheduleCrmFlush(), 30_000).unref?.()
+    }
+  }
+
+  /** File-backed stores used to sync every job to HighLevel inside each save. Now it runs after the save returns. */
+  private async runPilotSyncInBackground() {
+    if (this.pilotSyncRunning) {
+      this.pilotSyncWanted = true
+      return
+    }
+    this.pilotSyncRunning = true
+    this.importing = true
+    try {
+      const scratch = structuredClone(this.data)
+      const linksBefore = new Set((scratch.crmLinks ?? []).map((link) => `${link.kind}:${link.localId}:${link.remoteId}`))
+      const syncBefore = scratch.syncPlan.length
+      await syncPilotCrm(scratch, process.env, globalThis.fetch)
+      const newLinks = (scratch.crmLinks ?? []).filter((link) => !linksBefore.has(`${link.kind}:${link.localId}:${link.remoteId}`))
+      const newSync = scratch.syncPlan.slice(syncBefore)
+      if (newLinks.length || newSync.length) {
+        await this.update((data) => {
+          if (!Array.isArray(data.crmLinks)) data.crmLinks = []
+          for (const link of newLinks) {
+            if (!data.crmLinks.some((entry) => entry.kind === link.kind && entry.localId === link.localId)) data.crmLinks.push(link)
+          }
+          data.syncPlan.push(...newSync)
+        })
+      }
+    } catch (error) {
+      bootLog('pilot-crm-sync', { status: 'error', message: bootErrorMessage(error) })
+    } finally {
+      this.importing = false
+      this.pilotSyncRunning = false
+    }
+  }
+
+  /** After a restart, finish On my way sends that were still pending. */
+  async resumePendingOnMyWay() {
+    const ids = await this.read((data) => data.jobs.filter((job) => job.onMyWayPending).map((job) => job.id))
+    for (const id of ids) {
+      this.trackBackground(this.deliverOnMyWay(id).catch((error) => {
+        bootLog('on-my-way-send', { jobId: id, status: 'error', message: bootErrorMessage(error) })
+      }))
+    }
+    this.scheduleCrmFlush()
+    return ids.length
+  }
+
   async close() {
     if (this.pullRetryTimer) clearTimeout(this.pullRetryTimer)
     this.pullRetryTimer = null
@@ -1294,7 +1467,7 @@ export class Store {
           const data = loaded ?? this.data
           ensureCollections(data)
           shiftSampleDates(data)
-          const result = await fn(data)
+          const result = await runWithDeferredCrm(async () => fn(data))
           this.data = data
           return { data, result }
         })
@@ -1303,10 +1476,9 @@ export class Store {
         return result
       }
       shiftSampleDates(this.data)
-      const result = await fn(this.data)
+      const result = await runWithDeferredCrm(async () => fn(this.data))
       if (!this.importing && !sampleDataOn() && highlevelSendOn()) {
-        this.importing = true
-        try { await syncPilotCrm(this.data, process.env, globalThis.fetch) } finally { this.importing = false }
+        this.pilotSyncWanted = true
       }
       await this.persist(this.data)
       return result
@@ -1315,7 +1487,13 @@ export class Store {
       () => undefined,
       () => undefined,
     )
-    return task
+    const result = await task
+    this.scheduleCrmFlush()
+    if (this.pilotSyncWanted) {
+      this.pilotSyncWanted = false
+      this.trackBackground(this.runPilotSyncInBackground())
+    }
+    return result
   }
 
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
@@ -1862,10 +2040,10 @@ export class Store {
       const index = data.jobs.findIndex((job) => job.id === id)
       if (index < 0) throw new HttpError(404, 'Job not found.')
       const before = data.jobs[index]
-      const previousPrice = before.lines.reduce((sum, line) => sum + line.price, 0)
+      const previousPrice = jobPrice(before)
       const job = this.jobFrom(data, patch, before)
       data.jobs[index] = job
-      const nextPrice = job.lines.reduce((sum, line) => sum + line.price, 0)
+      const nextPrice = jobPrice(job)
       if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from ${previousPrice.toFixed(2)} to ${nextPrice.toFixed(2)}.`)
       await noteCalendar(data, job, 'update')
       const movedTime = before.date !== job.date || before.start !== job.start || before.end !== job.end
@@ -2046,16 +2224,19 @@ export class Store {
   }
 
   async markOnMyWay(id: string, input: { resend?: boolean } = {}) {
-    return this.update(async (data) => {
+    let background: { id: string; resend: boolean } | null = null
+    const saved = await this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
       if (job.status === 'completed' || job.status === 'cancelled') throw new HttpError(400, 'This job is already finished.')
       const resend = input.resend === true
       if (onMyWayAlreadyHandled(job.onMyWaySentAt, resend)) {
-        const detail = job.onMyWayTexted || job.onMyWayEmailed
-          ? 'Already sent.'
-          : [notSentLine('text', job.onMyWayTextSkip ?? ''), notSentLine('email', job.onMyWayEmailSkip ?? '')].join(' ')
-        return { job: clone(job), texted: job.onMyWayTexted, emailed: Boolean(job.onMyWayEmailed), detail, duplicate: true }
+        const detail = job.onMyWayPending
+          ? 'Sending the On my way text and email.'
+          : job.onMyWayTexted || job.onMyWayEmailed
+            ? 'Already sent.'
+            : [notSentLine('text', job.onMyWayTextSkip ?? ''), notSentLine('email', job.onMyWayEmailSkip ?? '')].join(' ')
+        return { job: clone(job), texted: job.onMyWayTexted, emailed: Boolean(job.onMyWayEmailed), detail, duplicate: true, pending: Boolean(job.onMyWayPending) }
       }
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const tech = data.techs.find((entry) => entry.id === job.techId)
@@ -2065,24 +2246,28 @@ export class Store {
         techName: tech?.name || viewerName,
         eta: onMyWayEta(data, job),
       })
-      let phone = customer?.phone?.trim() ?? ''
-      let email = customer?.email?.trim() ?? ''
+      const phone = customer?.phone?.trim() ?? ''
+      const email = customer?.email?.trim() ?? ''
       const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
       const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
       const misterBrush = job.source === 'mister_brush'
       const blocked = isDnd(job)
       const armed = !sampleDataOn() && highlevelSendOn() && Boolean(contactId && token) && !blocked
-      let contactDnd = false
+      const at = new Date().toISOString()
+      if (job.status === 'scheduled') job.status = 'on_my_way'
+      job.onMyWaySentAt = at
+      job.updatedAt = at
+      Object.assign(job, actorStamp())
       if (armed) {
-        const contactRes = await fetch(`https://services.leadconnectorhq.com/contacts/${encodeURIComponent(contactId)}`, {
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
-        })
-        const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
-        const contact = contactBody.contact ?? contactBody
-        if (typeof contact.phone === 'string' && contact.phone.trim()) phone = contact.phone.trim()
-        if (typeof contact.email === 'string' && contact.email.trim()) email = contact.email.trim()
-        const tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
-        contactDnd = contact.dnd === true || tags.some((tag) => tag.trim().toLowerCase() === 'mister brush')
+        // The CRM contact check, text, and email run after this save returns, so the step is instant.
+        // The sent marker above is saved first, so a retry or double tap never sends twice.
+        job.onMyWayPending = true
+        job.onMyWayTexted = false
+        job.onMyWayEmailed = false
+        job.onMyWayTextSkip = ''
+        job.onMyWayEmailSkip = ''
+        background = { id, resend }
+        return { job: clone(job), texted: false, emailed: false, detail: 'On my way. Sending the text and email.', duplicate: false, pending: true, message }
       }
       const skipBase = {
         sampleDataOn: sampleDataOn(),
@@ -2090,55 +2275,18 @@ export class Store {
         customerLinked: Boolean(contactId),
         phone,
         email,
-        dnd: blocked || contactDnd,
+        dnd: blocked,
         misterBrush,
       }
-      let textSkip = customerMessageSkip({ ...skipBase, need: 'phone' })
-      let emailSkip = customerMessageSkip({ ...skipBase, need: 'email' })
-      let texted = false
-      let emailed = false
-      if (!textSkip && armed && !contactDnd) {
-        const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-          body: JSON.stringify({
-            type: 'SMS',
-            contactId,
-            message,
-            fromNumber: '+14704704078',
-            toNumber: phone,
-          }),
-        })
-        texted = response.ok
-        if (!texted) textSkip = 'HighLevel did not accept the message'
-      }
-      if (!emailSkip && armed && !contactDnd) {
-        const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-          body: JSON.stringify({
-            type: 'Email',
-            contactId,
-            emailFrom: BRAND.email,
-            emailTo: email,
-            subject: ON_MY_WAY_EMAIL_SUBJECT,
-            html: onMyWayEmailHtml(message),
-          }),
-        })
-        emailed = response.ok
-        if (!emailed) emailSkip = 'HighLevel did not accept the message'
-      }
-      const textLine = texted ? 'Texted' : notSentLine('text', textSkip)
-      const emailLine = emailed ? 'Emailed' : notSentLine('email', emailSkip)
-      const at = new Date().toISOString()
-      if (job.status === 'scheduled') job.status = 'on_my_way'
-      job.onMyWaySentAt = at
-      job.onMyWayTexted = texted
-      job.onMyWayEmailed = emailed
-      job.onMyWayTextSkip = texted ? '' : textSkip
-      job.onMyWayEmailSkip = emailed ? '' : emailSkip
-      job.updatedAt = at
-      Object.assign(job, actorStamp())
+      const textSkip = customerMessageSkip({ ...skipBase, need: 'phone' })
+      const emailSkip = customerMessageSkip({ ...skipBase, need: 'email' })
+      const textLine = notSentLine('text', textSkip)
+      const emailLine = notSentLine('email', emailSkip)
+      job.onMyWayPending = false
+      job.onMyWayTexted = false
+      job.onMyWayEmailed = false
+      job.onMyWayTextSkip = textSkip
+      job.onMyWayEmailSkip = emailSkip
       data.activity.push({ id: uid('act'), jobId: id, text: textLine, createdAt: at })
       data.activity.push({ id: uid('act'), jobId: id, text: emailLine, createdAt: at })
       await queueCrm(data, {
@@ -2147,8 +2295,146 @@ export class Store {
         summary: `On my way. ${textLine}. ${emailLine}.`,
         customerContact: customerContactFor(job),
       })
-      const detail = [texted ? 'Texted' : textLine, emailed ? 'Emailed' : emailLine].join(' ')
-      return { job: clone(job), texted, emailed, detail, duplicate: false, message }
+      return { job: clone(job), texted: false, emailed: false, detail: [textLine, emailLine].join(' '), duplicate: false, pending: false, message }
+    })
+    if (background) {
+      const target = background as { id: string; resend: boolean }
+      this.trackBackground(this.deliverOnMyWay(target.id).catch((error) => {
+        bootLog('on-my-way-send', { jobId: target.id, status: 'error', message: bootErrorMessage(error) })
+      }))
+    }
+    return saved
+  }
+
+  /**
+   * Background half of On my way: checks the CRM contact (Mister Brush tag / DND), sends the text and email,
+   * and records the result. Runs outside the request and never sends when the contact is Mister Brush or DND.
+   */
+  private async deliverOnMyWay(id: string) {
+    const snap = await this.read((data) => {
+      const job = data.jobs.find((entry) => entry.id === id)
+      if (!job || !job.onMyWayPending) return null
+      const customer = data.customers.find((entry) => entry.id === job.customerId)
+      const tech = data.techs.find((entry) => entry.id === job.techId)
+      return {
+        sentAt: job.onMyWaySentAt,
+        customerName: customer?.name ?? '',
+        phone: customer?.phone?.trim() ?? '',
+        email: customer?.email?.trim() ?? '',
+        techName: tech?.name ?? '',
+        eta: onMyWayEta(data, job),
+        contactId: data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? '',
+        misterBrush: job.source === 'mister_brush',
+        blocked: isDnd(job),
+      }
+    })
+    if (!snap) return
+    const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
+    const message = onMyWaySms({ customerName: snap.customerName, techName: snap.techName, eta: snap.eta })
+    let phone = snap.phone
+    let email = snap.email
+    const armed = !sampleDataOn() && highlevelSendOn() && Boolean(snap.contactId && token) && !snap.blocked
+    let contactDnd = false
+    let contactCheckFailed = false
+    if (armed) {
+      try {
+        const contactRes = await fetch(`https://services.leadconnectorhq.com/contacts/${encodeURIComponent(snap.contactId)}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', Version: '2021-07-28' },
+          signal: AbortSignal.timeout(15000),
+        })
+        if (!contactRes.ok) contactCheckFailed = true
+        const contactBody = contactRes.ok ? await contactRes.json().catch(() => ({})) as { contact?: { phone?: string; email?: string; tags?: string[]; dnd?: boolean }; phone?: string; email?: string; tags?: string[]; dnd?: boolean } : {}
+        const contact = contactBody.contact ?? contactBody
+        if (typeof contact.phone === 'string' && contact.phone.trim()) phone = contact.phone.trim()
+        if (typeof contact.email === 'string' && contact.email.trim()) email = contact.email.trim()
+        const tags = Array.isArray(contact.tags) ? contact.tags.map(String) : []
+        contactDnd = contact.dnd === true || tags.some((tag) => tag.trim().toLowerCase() === 'mister brush')
+      } catch {
+        contactCheckFailed = true
+      }
+    }
+    // If the CRM contact could not be checked, do not risk texting a Mister Brush customer.
+    const skipBase = {
+      sampleDataOn: sampleDataOn(),
+      customerTexts: !sampleDataOn() && highlevelSendOn(),
+      customerLinked: Boolean(snap.contactId),
+      phone,
+      email,
+      dnd: snap.blocked || contactDnd,
+      misterBrush: snap.misterBrush,
+    }
+    let textSkip = contactCheckFailed ? 'Could not check the CRM contact, so nothing was sent. Use Send again.' : customerMessageSkip({ ...skipBase, need: 'phone' })
+    let emailSkip = contactCheckFailed ? 'Could not check the CRM contact, so nothing was sent. Use Send again.' : customerMessageSkip({ ...skipBase, need: 'email' })
+    let texted = false
+    let emailed = false
+    if (!textSkip && armed && !contactDnd) {
+      try {
+        const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+          body: JSON.stringify({ type: 'SMS', contactId: snap.contactId, message, fromNumber: '+14704704078', toNumber: phone }),
+          signal: AbortSignal.timeout(20000),
+        })
+        texted = response.ok
+        if (!texted) textSkip = 'HighLevel did not accept the message'
+      } catch {
+        textSkip = 'HighLevel did not accept the message'
+      }
+    }
+    if (!emailSkip && armed && !contactDnd) {
+      try {
+        const response = await fetch('https://services.leadconnectorhq.com/conversations/messages', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+          body: JSON.stringify({
+            type: 'Email',
+            contactId: snap.contactId,
+            emailFrom: BRAND.email,
+            emailTo: email,
+            subject: ON_MY_WAY_EMAIL_SUBJECT,
+            html: onMyWayEmailHtml(message),
+          }),
+          signal: AbortSignal.timeout(20000),
+        })
+        emailed = response.ok
+        if (!emailed) emailSkip = 'HighLevel did not accept the message'
+      } catch {
+        emailSkip = 'HighLevel did not accept the message'
+      }
+    }
+    const textLine = texted ? 'Texted' : notSentLine('text', textSkip)
+    const emailLine = emailed ? 'Emailed' : notSentLine('email', emailSkip)
+    await this.update(async (data) => {
+      const job = data.jobs.find((entry) => entry.id === id)
+      if (!job || !job.onMyWayPending || job.onMyWaySentAt !== snap.sentAt) return
+      job.onMyWayPending = false
+      job.onMyWayTexted = texted
+      job.onMyWayEmailed = emailed
+      job.onMyWayTextSkip = texted ? '' : textSkip
+      job.onMyWayEmailSkip = emailed ? '' : emailSkip
+      const at = new Date().toISOString()
+      data.activity.push({ id: uid('act'), jobId: id, text: textLine, createdAt: at })
+      data.activity.push({ id: uid('act'), jobId: id, text: emailLine, createdAt: at })
+      if (contactCheckFailed || (!texted && textSkip === 'HighLevel did not accept the message') || (!emailed && emailSkip === 'HighLevel did not accept the message')) {
+        if (!Array.isArray(data.problemReports)) data.problemReports = []
+        data.activity.push({ id: uid('act'), jobId: id, text: `Office: On my way message needs a look. ${textLine}. ${emailLine}.`, createdAt: at })
+      }
+      await queueCrm(data, {
+        kind: 'note_added',
+        jobId: id,
+        summary: `On my way. ${textLine}. ${emailLine}.`,
+        customerContact: customerContactFor(job),
+      })
+    })
+  }
+
+  /** Current On my way result, including the text/email outcome once the background send finished. */
+  async onMyWayResult(id: string) {
+    return this.read((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      const textLine = job.onMyWayTexted ? 'Texted' : notSentLine('text', job.onMyWayTextSkip ?? '')
+      const emailLine = job.onMyWayEmailed ? 'Emailed' : notSentLine('email', job.onMyWayEmailSkip ?? '')
+      return { job: clone(job), texted: Boolean(job.onMyWayTexted), emailed: Boolean(job.onMyWayEmailed), detail: [textLine, emailLine].join(' '), pending: Boolean(job.onMyWayPending) }
     })
   }
 
@@ -2295,6 +2581,7 @@ export class Store {
   }
 
   async recordCash(id: string, input: { amount?: number; tip?: number }) {
+    let cashBackground: { jobId: string; amount: number } | null = null
     const tip = tipOf(input.tip)
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
@@ -2330,7 +2617,7 @@ export class Store {
         text: `Paid — cash (held by ${techName}). $${payment.amount.toFixed(2)}${tip > 0 ? `, cash tip $${tip.toFixed(2)}` : ''}. No card surcharge.`,
         createdAt: new Date().toISOString(),
       })
-      await notifyCashReceived(data, job, payment.amount)
+      cashBackground = { jobId: id, amount: payment.amount }
       await queueCrm(data, {
         kind: 'payment_recorded',
         jobId: id,
@@ -2338,9 +2625,54 @@ export class Store {
         customerContact: customerContactFor(job),
       })
       await completeIfPaid(data, job, 'Paid job marked completed.')
-      await syncPilotCrm(data, process.env, globalThis.fetch)
       return { payment: clone(payment), money: jobMoney(data, job), label: `Paid — cash (held by ${techName})` }
+    }).then((saved) => {
+      const target = cashBackground as { jobId: string; amount: number } | null
+      if (target) this.trackBackground(this.afterCashPayment(target.jobId, target.amount))
+      return saved
     })
+  }
+
+  /** Cash receipt text/email and the HighLevel job sync, run after the cash payment is saved and returned. */
+  private async afterCashPayment(jobId: string, amount: number) {
+    try {
+      const scratch = await this.read((data) => clone(data))
+      const job = scratch.jobs.find((entry) => entry.id === jobId)
+      if (job) {
+        const before = scratch.activity.length
+        await notifyCashReceived(scratch, job, amount)
+        const added = scratch.activity.slice(before)
+        if (added.length) {
+          await this.update((data) => {
+            data.activity.push(...added)
+          })
+        }
+      }
+    } catch (error) {
+      bootLog('cash-receipt-send', { jobId, status: 'error', message: bootErrorMessage(error) })
+      await this.update((data) => {
+        data.activity.push({ id: uid('act'), jobId, text: 'Office: the cash receipt text/email could not be sent.', createdAt: new Date().toISOString() })
+      }).catch(() => undefined)
+    }
+    try {
+      const scratch = await this.read((data) => clone(data))
+      const linksBefore = new Set((scratch.crmLinks ?? []).map((link) => `${link.kind}:${link.localId}:${link.remoteId}`))
+      const syncBefore = scratch.syncPlan.length
+      await syncPilotCrm(scratch, process.env, globalThis.fetch)
+      const newLinks = (scratch.crmLinks ?? []).filter((link) => !linksBefore.has(`${link.kind}:${link.localId}:${link.remoteId}`))
+      const newSync = scratch.syncPlan.slice(syncBefore)
+      if (newLinks.length || newSync.length) {
+        await this.update((data) => {
+          if (!Array.isArray(data.crmLinks)) data.crmLinks = []
+          for (const link of newLinks) {
+            if (!data.crmLinks.some((entry) => entry.kind === link.kind && entry.localId === link.localId)) data.crmLinks.push(link)
+          }
+          data.syncPlan.push(...newSync)
+        })
+      }
+    } catch (error) {
+      bootLog('cash-crm-sync', { jobId, status: 'error', message: bootErrorMessage(error) })
+    }
   }
 
   async recordCashHandoff(input: { techId?: string; amount?: number; note?: string; weekStart?: string }) {
@@ -2535,6 +2867,7 @@ export class Store {
 
   async receiveZelle(id: string, input: { amount?: number }) {
     officeOnly()
+    let zelleBackground: { jobId: string; amount: number } | null = null
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
@@ -2567,7 +2900,7 @@ export class Store {
       }
       const saved = pending ?? payment
       issueInvoice(data, saved)
-      await notifyZelleReceived(data, job, saved.amount)
+      zelleBackground = { jobId: id, amount: saved.amount }
       audit(data, 'payment', `Office confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id}.`)
       data.activity.push({
         id: uid('act'),
@@ -2583,7 +2916,29 @@ export class Store {
       })
       await completeIfPaid(data, job, 'Paid job marked completed.')
       return { payment: clone(saved), money: jobMoney(data, job), paid: jobMoney(data, job).balance <= 0 }
+    }).then((saved) => {
+      const target = zelleBackground as { jobId: string; amount: number } | null
+      if (target) this.trackBackground(this.afterZelleReceived(target.jobId, target.amount))
+      return saved
     })
+  }
+
+  /** Zelle receipt text/email, sent after the office confirmation is saved and returned. */
+  private async afterZelleReceived(jobId: string, amount: number) {
+    try {
+      const scratch = await this.read((data) => clone(data))
+      const job = scratch.jobs.find((entry) => entry.id === jobId)
+      if (!job) return
+      const before = scratch.activity.length
+      await notifyZelleReceived(scratch, job, amount)
+      const added = scratch.activity.slice(before)
+      if (added.length) await this.update((data) => { data.activity.push(...added) })
+    } catch (error) {
+      bootLog('zelle-receipt-send', { jobId, status: 'error', message: bootErrorMessage(error) })
+      await this.update((data) => {
+        data.activity.push({ id: uid('act'), jobId, text: 'Office: the Zelle receipt text/email could not be sent.', createdAt: new Date().toISOString() })
+      }).catch(() => undefined)
+    }
   }
 
   async sendPayLink(id: string, origin: string) {
@@ -2679,6 +3034,7 @@ export class Store {
 
   async resolvePayment(paymentId: string, action: 'confirm' | 'clear') {
     if (action === 'confirm' || action === 'clear') officeOnly()
+    let zelleBackground: { jobId: string; amount: number } | null = null
     return this.update(async (data) => {
       const payment = must(data.payments.find((entry) => entry.id === paymentId), 'Payment not found.')
       if (payment.status !== 'pending') throw new HttpError(400, 'That payment is not waiting on the bank.')
@@ -2695,7 +3051,7 @@ export class Store {
         })
         const job = data.jobs.find((entry) => entry.id === payment.jobId)
         issueInvoice(data, payment)
-        if (job) await notifyZelleReceived(data, job, payment.amount)
+        if (job) zelleBackground = { jobId: job.id, amount: payment.amount }
         audit(data, 'zelle_confirm', `Zelle ${payment.reference} confirmed for $${payment.amount.toFixed(2)}.`)
         await queueCrm(data, {
           kind: 'payment_recorded',
@@ -2715,6 +3071,10 @@ export class Store {
       }
       const job = must(data.jobs.find((entry) => entry.id === payment.jobId), 'Job not found.')
       return { payment: clone(payment), money: jobMoney(data, job) }
+    }).then((saved) => {
+      const target = zelleBackground as { jobId: string; amount: number } | null
+      if (target) this.trackBackground(this.afterZelleReceived(target.jobId, target.amount))
+      return saved
     })
   }
 
@@ -3031,7 +3391,7 @@ export class Store {
       jobId: job.id,
       customerName: customer.name,
       address: `${customer.line1}, ${customer.city}`,
-      services: job.lines.map((line) => ({ name: line.name, price: line.price, description: line.description ?? '' })),
+      services: job.lines.map((line) => ({ name: line.name, price: lineAmount(line), description: line.description ?? '' })),
       date: job.date,
       ...money,
       held: data.payments.some((payment) => payment.jobId === job.id && payment.status === 'pending'),
@@ -5760,20 +6120,33 @@ export class Store {
   async importHighLevel(fetchImpl: typeof fetch = globalThis.fetch) {
     if (!highlevelImportOn()) return { mode: 'off' as const, created: 0, updated: 0, cancelled: 0 }
     const pulled = await fetchUpcomingAppointments(process.env, fetchImpl)
+    // Slow outside reads (HighLevel contacts/notes/appointments, Stripe search) run on a copy first,
+    // so the database lock is only held for the quick local apply. Holding it during those reads
+    // froze every step button for up to a minute every two minutes.
+    const cache = new FetchCache(fetchImpl)
+    const applyPull = async (data: StoreData, reads: typeof fetch) => {
+      const beforePull = JSON.stringify(data)
+      const result = applyImportedAppointments(data, pulled.events, pulled.contacts)
+      if (!sampleDataOn()) {
+        const missing = await reconcileMissingWindowAppointments(data, pulledAppointmentIds(pulled.events), process.env, reads)
+        result.updated += missing.updated
+        result.cancelled += missing.cancelled
+        await loadCrmState(data, process.env, reads)
+        restoreImportedCompletions(data)
+        await rebuildPaymentsFromStripe(data, process.env, reads)
+      }
+      return { beforePull, result }
+    }
+    const loadOutsideReads = async () => {
+      if (sampleDataOn()) return
+      const scratch = await this.read((data) => clone(data))
+      await applyPull(scratch, cache.recording())
+    }
+    await loadOutsideReads()
     this.importing = true
     let imported: { mode: 'imported'; created: number; updated: number; cancelled: number }
-    try {
-      imported = await this.update(async (data) => {
-        const beforePull = JSON.stringify(data)
-        const result = applyImportedAppointments(data, pulled.events, pulled.contacts)
-        if (!sampleDataOn()) {
-          const missing = await reconcileMissingWindowAppointments(data, pulledAppointmentIds(pulled.events), process.env, fetchImpl)
-          result.updated += missing.updated
-          result.cancelled += missing.cancelled
-          await loadCrmState(data, process.env, fetchImpl)
-          restoreImportedCompletions(data)
-          await rebuildPaymentsFromStripe(data, process.env, fetchImpl)
-        }
+    const applyLocked = async (data: StoreData) => {
+        const { beforePull, result } = await applyPull(data, sampleDataOn() ? fetchImpl : cache.replaying())
         if (result.created > 0 || result.updated > 0 || result.cancelled > 0 || JSON.stringify(data) !== beforePull) {
           data.syncPlan.push({
             id: uid('sync'),
@@ -5785,7 +6158,18 @@ export class Store {
           })
         }
         return { mode: 'imported' as const, ...result }
-      })
+    }
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          imported = await this.update(applyLocked)
+          break
+        } catch (error) {
+          // The saved data gained something the copy did not have. Load it outside the lock and try again.
+          if (!(error instanceof OutsideReadMissing) || attempt >= 2) throw error
+          await loadOutsideReads()
+        }
+      }
     } finally {
       this.importing = false
     }
@@ -5952,19 +6336,30 @@ export class Store {
     })
   }
 
-  refreshEstimateSignature(jobId: string, fetchImpl: typeof fetch = globalThis.fetch) {
+  async refreshEstimateSignature(jobId: string, fetchImpl: typeof fetch = globalThis.fetch) {
+    // Read the signing site before taking the lock, so a slow estimates site cannot hold up step buttons.
+    const token = await this.read((data) => {
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      ownJob(data, job.id)
+      return job.estimateSignToken
+    })
+    let remote: Awaited<ReturnType<typeof readRemoteEstimate>> | null = null
+    let signatureDataUrl = ''
+    if (token) {
+      remote = await readRemoteEstimate(token, process.env, fetchImpl)
+      if (remote.status === 'approved') signatureDataUrl = await readRemoteSignature(token, remote, process.env, fetchImpl).catch(() => '')
+    }
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, job.id)
-      if (!job.estimateSignToken) return { signed: signedJob(job, data), status: job.estimateRemoteStatus }
-      const remote = await readRemoteEstimate(job.estimateSignToken, process.env, fetchImpl)
+      if (!job.estimateSignToken || !remote) return { signed: signedJob(job, data), status: job.estimateRemoteStatus }
       job.estimateRemoteStatus = remote.status
       if (remote.status === 'approved') {
         await storeRemoteSignature(data, job, {
           signerName: remote.signerName,
           signedAt: remote.signedAt,
           signerIp: remote.signerIp,
-          signatureDataUrl: await readRemoteSignature(job.estimateSignToken, remote, process.env, fetchImpl).catch(() => ''),
+          signatureDataUrl,
         })
       }
       return { signed: signedJob(job, data), status: job.estimateRemoteStatus, signUrl: job.estimateSignUrl }
@@ -6001,32 +6396,83 @@ export class Store {
     })
   }
 
-  sendCustomerDocument(jobId: string, input: { kind?: string; estimateId?: string; message?: string; confirmSend?: string; resend?: boolean }) {
+  async sendCustomerDocument(jobId: string, input: { kind?: string; estimateId?: string; message?: string; confirmSend?: string; resend?: boolean }) {
     const kind = input.kind === 'estimate' ? 'estimate' : input.kind === 'invoice' ? 'invoice' : null
     if (!kind) throw new HttpError(400, 'Choose an invoice or an estimate.')
-    return this.update(async (data) => {
-      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
-      ownJob(data, job.id)
-      if (kind === 'estimate') syncDraftEstimate(data, job)
-      const estimate = input.estimateId ? data.estimates.find((entry) => entry.id === input.estimateId) : data.estimates.find((entry) => entry.jobId === job.id)
-      if (kind === 'estimate' && !estimate) throw new HttpError(400, 'Save the estimate before sending it.')
-      const viewer = currentViewer()
-      const result = await sendDocument({
-        data,
+    // Build the PDF, create the signing link, and text/email it on a copy, outside the database lock,
+    // so a slow estimates site or HighLevel cannot freeze every other button in the app.
+    const scratch = await this.read((data) => structuredClone(data))
+    const job = must(scratch.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+    ownJob(scratch, job.id)
+    if (kind === 'estimate') syncDraftEstimate(scratch, job)
+    const estimate = input.estimateId ? scratch.estimates.find((entry) => entry.id === input.estimateId) : scratch.estimates.find((entry) => entry.jobId === job.id)
+    if (kind === 'estimate' && !estimate) throw new HttpError(400, 'Save the estimate before sending it.')
+    const viewer = currentViewer()
+    const sendsBefore = (scratch.documentSends ?? []).length
+    let result: Awaited<ReturnType<typeof sendDocument>>
+    try {
+      result = await sendDocument({
+        data: scratch,
         job,
         kind,
         estimate,
-        message: text(input.message, 400) || data.settings.documentMessage || DEFAULT_DOCUMENT_MESSAGE,
+        message: text(input.message, 400) || scratch.settings.documentMessage || DEFAULT_DOCUMENT_MESSAGE,
         confirmSend: text(input.confirmSend, 8),
         resend: input.resend === true,
         env: process.env,
-        fetchImpl: globalThis.fetch,
+        fetchImpl: timedFetch(globalThis.fetch, 45_000),
         actor: viewer?.name || 'Technician',
       })
-      if (result.blocked) throw new HttpError(400, result.blocked)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'unknown error'
+      bootLog('document-send', { jobId, kind, status: 'error', message })
+      await this.update((data) => {
+        data.activity.push({ id: uid('act'), jobId, text: `Office: the ${kind} could not be sent (${message}). Nothing was sent. Try Send again.`, createdAt: new Date().toISOString() })
+      }).catch(() => undefined)
+      throw new HttpError(502, `The ${kind} could not be sent because an outside service did not answer. Nothing was sent. Try Send again.`)
+    }
+    const remote = kind === 'estimate' && job.estimateSignToken
+      ? { token: job.estimateSignToken, url: job.estimateSignUrl, id: job.estimateRemoteId, number: job.estimateRemoteNumber }
+      : null
+    if (result.blocked) {
+      // Keep a signing link that was created, so a retry reuses it instead of making a second estimate.
+      if (remote) await this.saveEstimateLink(jobId, remote)
+      throw new HttpError(400, result.blocked)
+    }
+    const sends = result.sends.length ? result.sends : (scratch.documentSends ?? []).slice(sendsBefore)
+    return this.update((data) => {
+      const live = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      if (remote && !live.estimateSignToken) {
+        live.estimateSignToken = remote.token
+        live.estimateSignUrl = remote.url
+        live.estimateRemoteId = remote.id
+        live.estimateRemoteNumber = remote.number
+      }
+      if (kind === 'estimate') syncDraftEstimate(data, live)
       if (!Array.isArray(data.documentSends)) data.documentSends = []
-      data.documentSends.push(...result.sends)
-      return { sends: result.sends }
+      data.documentSends.push(...sends)
+      const channels = sends.filter((row) => row.status !== 'failed').map((row) => row.channel === 'sms' ? 'text' : 'email')
+      const failed = sends.filter((row) => row.status === 'failed')
+      data.activity.push({
+        id: uid('act'),
+        jobId,
+        text: channels.length
+          ? `${kind === 'estimate' ? 'Estimate signing link' : 'Invoice'} sent by ${channels.join(' and ')}.${failed.length ? ' One channel failed.' : ''}`
+          : `Office: the ${kind} was not sent by text or email.`,
+        createdAt: new Date().toISOString(),
+      })
+      return { sends, signUrl: kind === 'estimate' ? live.estimateSignUrl : '' }
+    })
+  }
+
+  private saveEstimateLink(jobId: string, remote: { token: string; url: string; id: string; number: string }) {
+    return this.update((data) => {
+      const live = data.jobs.find((entry) => entry.id === jobId)
+      if (!live || live.estimateSignToken) return
+      live.estimateSignToken = remote.token
+      live.estimateSignUrl = remote.url
+      live.estimateRemoteId = remote.id
+      live.estimateRemoteNumber = remote.number
     })
   }
 
