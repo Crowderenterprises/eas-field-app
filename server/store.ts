@@ -5657,47 +5657,68 @@ export class Store {
       const url = `${origin}/change-order/${order.token}`
       const customer = data.customers.find((entry) => entry.id === job.customerId)
       const phone = customer?.phone?.trim() ?? ''
+      const email = customer?.email?.trim() ?? ''
+      // Owner rule (Dec 28, 2026): when the customer has an email, always send it to both text and email.
+      const canText = phone.replace(/\D/g, '').length >= 10
+      const canEmail = email.includes('@') && !email.toLowerCase().includes('enterprisescrowder')
       const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
       const skip = customerMessageSkip({
         sampleDataOn: sampleDataOn(),
         customerTexts: !sampleDataOn() && highlevelSendOn(),
         customerLinked: Boolean(contactId),
         phone,
+        email: canEmail ? email : '',
         dnd: isDnd(job),
         misterBrush: job.source === 'mister_brush',
-        need: 'phone',
+        need: canText || !canEmail ? 'phone' : 'email',
       })
-      return { url, phone, contactId, skip, number: order.number }
+      return { url, phone, email, canText, canEmail, contactId, skip, number: order.number }
     })
     let texted = false
-    let detail = 'Signing link is ready. Nothing was texted.'
+    let emailed = false
+    let detail = prep.canText && prep.canEmail ? 'Signing link is ready. Nothing was texted or emailed.' : prep.canEmail ? 'Signing link is ready. Nothing was emailed.' : 'Signing link is ready. Nothing was texted.'
     if (prep.skip) detail = `${detail} ${prep.skip}.`
-    if (!prep.skip && !sampleDataOn() && highlevelSendOn() && prep.phone.replace(/\D/g, '').length >= 10) {
+    if (!prep.skip && !sampleDataOn() && highlevelSendOn() && (prep.canText || prep.canEmail)) {
       const token = process.env.HIGHLEVEL_TOKEN?.trim() ?? ''
       if (prep.contactId && token) {
-        try {
-          const response = await timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
-            body: JSON.stringify({
-              type: 'SMS',
-              contactId: prep.contactId,
-              message: `Express Air Solutions: please sign change order CO${prep.number} here ${prep.url}. Questions? Call (470) 470-4078.`,
-              fromNumber: '+14704704078',
-              toNumber: prep.phone,
-            }),
-          })
-          texted = response.ok
-          detail = texted ? 'Signing link texted from (470) 470-4078.' : 'The signing link was not texted. Nothing was sent.'
-        } catch {
-          detail = 'The signing link could not be texted (timeout). Try again.'
+        const message = `Express Air Solutions: please sign change order CO${prep.number} here ${prep.url}. Questions? Call (470) 470-4078.`
+        const lines: string[] = []
+        const send = (body: Record<string, unknown>) => timedFetch(globalThis.fetch, 15_000)('https://services.leadconnectorhq.com/conversations/messages', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' },
+          body: JSON.stringify(body),
+        })
+        if (prep.canText) {
+          try {
+            const response = await send({ type: 'SMS', contactId: prep.contactId, message, fromNumber: '+14704704078', toNumber: prep.phone })
+            texted = response.ok
+            lines.push(texted ? 'Signing link texted from (470) 470-4078.' : 'The signing link was not texted.')
+          } catch {
+            lines.push('The signing link could not be texted (timeout). Try again.')
+          }
         }
+        if (prep.canEmail) {
+          try {
+            const response = await send({ type: 'Email', contactId: prep.contactId, emailFrom: BRAND.email, emailTo: prep.email, subject: 'Your Express Air Solutions change order', html: `<p>${message}</p>` })
+            emailed = response.ok
+            lines.push(emailed ? 'Signing link emailed from support@expressairsolutions.com.' : 'The signing link was not emailed.')
+          } catch {
+            lines.push('The signing link could not be emailed (timeout). Try again.')
+          }
+        }
+        detail = lines.join(' ') || detail
+        if (!texted && !emailed && lines.length) detail += ' Nothing was sent.'
       }
     }
     return this.update((data) => {
       const order = must((data.changeOrders ?? []).find((entry) => entry.id === orderId && entry.jobId === jobId), 'Change order not found.')
-      order.history.push(historyEntry(texted ? `Signing link texted for CO${order.number}.` : `Signing link created for CO${order.number}. Nothing was texted.`))
-      return { url: prep.url, texted, detail, changeOrder: clone(order) }
+      const history = texted && emailed
+        ? `Signing link texted and emailed for CO${order.number}.`
+        : texted ? `Signing link texted for CO${order.number}.`
+          : emailed ? `Signing link emailed for CO${order.number}.`
+            : `Signing link created for CO${order.number}. Nothing was sent.`
+      order.history.push(historyEntry(history))
+      return { url: prep.url, texted, emailed, detail, changeOrder: clone(order) }
     })
   }
 

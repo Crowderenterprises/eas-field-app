@@ -283,7 +283,7 @@ export function ChangeOrderSignPage() {
               })
             }}
           >
-            Text signing link
+            Send signing link
           </button>
           {linkNote && <p className="small" data-testid="change-order-link-note">{linkNote}</p>}
         </>
