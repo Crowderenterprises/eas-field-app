@@ -28,6 +28,19 @@ function newId() {
   return `line_${Math.random().toString(16).slice(2, 10)}`
 }
 
+
+function priceBookGroups(catalog: CatalogItem[]) {
+  const groups: [string, CatalogItem[]][] = []
+  const items = catalog.filter((item) => item.active).slice().sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.name.localeCompare(b.name))
+  for (const item of items) {
+    const category = item.category?.trim() || 'Other'
+    const group = groups.find(([name]) => name === category)
+    if (group) group[1].push(item)
+    else groups.push([category, [item]])
+  }
+  return groups
+}
+
 export function JobItemsPage() {
   usePage('Estimate', true)
   const { id = '' } = useParams()
@@ -42,7 +55,8 @@ export function JobItemsPage() {
   const [customPrice, setCustomPrice] = useState('')
   const [customQty, setCustomQty] = useState('1')
   const [customDescription, setCustomDescription] = useState('')
-  const [bookOpen, setBookOpen] = useState(false)
+  const [bookChoice, setBookChoice] = useState('')
+  const [customOpen, setCustomOpen] = useState(false)
   const [noChangeNote, setNoChangeNote] = useState('')
 
   useEffect(() => {
@@ -133,18 +147,33 @@ export function JobItemsPage() {
           ))}
         </div>
       </section>
-      <button className="btn secondary" type="button" data-testid="open-price-book" onClick={() => setBookOpen((open) => !open)}>
-        {bookOpen ? 'Hide price book' : 'Price book'}
-      </button>
-      {bookOpen && (
-        <div className="stack" data-testid="price-book">
-          {data.catalog.filter((item) => item.active).map((item) => (
-            <button key={item.id} className="btn secondary" type="button" onClick={() => addCatalog(item)}>
-              {item.name} · {money(item.price)}
-            </button>
+      <label className="field" data-testid="price-book">Price book
+        <select
+          data-testid="price-book-select"
+          value={bookChoice}
+          onChange={(event) => {
+            const value = event.target.value
+            if (value === 'custom') {
+              setCustomOpen(true)
+              setBookChoice('')
+              return
+            }
+            const item = data.catalog.find((entry) => entry.id === value && entry.active)
+            if (item) addCatalog(item)
+            setBookChoice('')
+          }}
+        >
+          <option value="">Choose a service</option>
+          {priceBookGroups(data.catalog).map(([category, items]) => (
+            <optgroup key={category} label={category}>
+              {items.map((item) => (
+                <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>
+              ))}
+            </optgroup>
           ))}
-        </div>
-      )}
+          <option value="custom">Custom item (manual)</option>
+        </select>
+      </label>
       {lines.map((line, index) => (
         <section className="card stack" key={line.id}>
           <strong>{line.name}</strong>
@@ -175,7 +204,7 @@ export function JobItemsPage() {
           <button className="btn ghost" type="button" onClick={() => editLines((current) => current.filter((row) => row.id !== line.id))}>Remove</button>
         </section>
       ))}
-      <form className="card stack" onSubmit={(event) => {
+      {customOpen && <form className="card stack" data-testid="custom-item" onSubmit={(event) => {
         event.preventDefault()
         if (!customName || !customPrice) return
         editLines((current) => [...current, {
@@ -205,7 +234,7 @@ export function JobItemsPage() {
           <input placeholder="Price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitLinePrice(current, 1)))} />
         </div>
         <button className="btn secondary" type="submit">Add custom line</button>
-      </form>
+      </form>}
       <p className="money">New total {money(total)}</p>
       {noChangeNote && <p className="error" role="alert" data-testid="change-order-no-change">{noChangeNote}</p>}
       <ActionError message={save.error} />
