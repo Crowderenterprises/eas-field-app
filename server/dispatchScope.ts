@@ -41,6 +41,7 @@ const MONEY_KEYS = new Set([
   'newTotal',
   'unitPrice',
   'monetaryValue',
+  'quotedAmount',
 ])
 
 export function payLabelFor(data: StoreData, job: Job): 'Paid' | 'Awaiting payment' | 'Payment unknown' {
@@ -125,6 +126,7 @@ export function dispatcherMayCall(method: string, pathName: string) {
   if (pathName === '/api/office/assign-hints' && method === 'GET') return true
   if (/^\/api\/customers\/[^/]+\/geocode$/.test(pathName) && method === 'POST') return true
   if (/^\/api\/jobs\/[^/]+$/.test(pathName) && method === 'PATCH') return true
+  if (/^\/api\/jobs\/[^/]+\/customer-status$/.test(pathName) && method === 'POST') return true
   if (pathName === '/api/jobs' && method === 'POST') return true
   if (pathName === '/api/customers' && method === 'POST') return true
   if (/^\/api\/customers\/[^/]+$/.test(pathName) && method === 'PATCH') return true
@@ -136,6 +138,7 @@ export function dispatcherMayOpenPage(pathName: string) {
   const path = pathName.replace(/\/+$/, '') || '/'
   if (path === '/' || path === '/office/jobs' || path === '/office/dispatch' || path === '/office/route' || path === '/office/customers') return true
   if (/^\/office\/jobs\/[^/]+$/.test(path)) return true
+  if (path === '/office/follow-ups') return true
   if (['/google-sign-in', '/google-name', '/account-not-setup', '/welcome'].includes(path)) return true
   return false
 }

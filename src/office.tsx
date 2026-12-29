@@ -24,6 +24,7 @@ import { api, patch } from './api.ts'
 import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
 import { GoogleAllow } from './admin.tsx'
 import { GrowTextarea } from './growText.tsx'
+import { CustomerStatusChip, CustomerStatusControl, CustomerStatusFilter } from './customerStatus.tsx'
 import { jobIsSigned } from './showUp.tsx'
 import { techAssignable, techShowsOnDispatch } from '../shared/dispatchBoard.ts'
 
@@ -222,6 +223,7 @@ function DispatchCard({ job, onAssign, saving, error }: { job: Job; onAssign: (j
       </Link>
       <div className="chips" style={{ margin: '6px 0' }}>
         <StatusChip status={job.status} />
+        <CustomerStatusChip job={job} />
         {job.payLabel ? <span className="chip">{job.payLabel}</span> : summary ? <PayChip state={summary.state} label={cashHeldBy(data, job)} /> : null}
         {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
         {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
@@ -317,6 +319,7 @@ function DispatchJob() {
         <StatusChip status={job.status} />
         {job.payLabel && <span className="chip">{job.payLabel}</span>}
       </div>
+      <CustomerStatusControl job={job} />
       <p>{job.lines.map((line) => line.name).join(', ')}</p>
       {job.lines.map((line) => line.description ? <p key={line.id} className="small muted keep-lines">{line.description}</p> : null)}
       <label className="field">Customer
@@ -354,13 +357,15 @@ export function DispatcherJobs() {
   const [params, setParams] = useSearchParams()
   const [techFilter, setTechFilter] = useState('all')
   const [showPast, setShowPast] = useState(false)
+  const [statusFilter, setStatusFilter] = useState('all')
   const weekParam = params.get('week') ?? ''
   const weekStart = /^\d{4}-\d{2}-\d{2}$/.test(weekParam) ? weekParam : mondayOf(data.today)
   const weekEnd = addDays(weekStart, 6)
   const jobs = data.jobs
-    .filter((job) => job.status !== 'cancelled' && job.date >= weekStart && job.date <= weekEnd)
+    .filter((job) => job.status !== 'cancelled' && (statusFilter !== 'all' || (job.date >= weekStart && job.date <= weekEnd)))
     .filter((job) => showPast || job.status !== 'completed' || job.date >= data.today)
     .filter((job) => techFilter === 'all' || (techFilter === 'none' ? !job.techId : job.techId === techFilter))
+    .filter((job) => statusFilter === 'all' || job.customerUpdate?.status === statusFilter)
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
   const groups = new Map<string, Job[]>()
   for (const job of jobs) groups.set(job.date, [...(groups.get(job.date) ?? []), job])
@@ -373,7 +378,10 @@ export function DispatcherJobs() {
     <div className="stack" style={{ marginTop: 16 }} data-testid="dispatcher-jobs">
       <div className="between">
         <h1>Jobs</h1>
-        <Link className="btn inline" to="/office/jobs/new">New job</Link>
+        <div className="btn-row">
+          <Link className="btn secondary inline" to="/office/follow-ups" data-testid="jobs-follow-ups-link">Follow-ups</Link>
+          <Link className="btn inline" to="/office/jobs/new">New job</Link>
+        </div>
       </div>
       <div className="between">
         <button className="btn secondary inline" type="button" data-testid="jobs-prev-week" onClick={() => moveWeek(addDays(weekStart, -7))}>Previous week</button>
@@ -390,6 +398,8 @@ export function DispatcherJobs() {
           </button>
         ))}
       </div>
+      <CustomerStatusFilter value={statusFilter} onChange={setStatusFilter} />
+      {statusFilter !== 'all' && <p className="small muted" data-testid="jobs-filter-note">Showing every week.</p>}
       <label className="row">
         <input type="checkbox" checked={showPast} onChange={(event) => setShowPast(event.target.checked)} data-testid="jobs-show-completed" />
         <span>Show completed jobs</span>
@@ -408,6 +418,7 @@ export function DispatcherJobs() {
                 <SignedNotice job={job} compact />
                 <div className="chips">
                   <StatusChip status={job.status} />
+                  <CustomerStatusChip job={job} />
                   {job.payLabel && <span className="chip">{job.payLabel}</span>}
                 </div>
               </Link>
@@ -759,6 +770,7 @@ function OfficeJobForm() {
           Remove sample job
         </button>
       )}
+      {job && <CustomerStatusControl job={job} />}
       <ActivityFeed jobId={job?.id} />
     </form>
   )

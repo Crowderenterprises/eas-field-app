@@ -47,6 +47,8 @@ import type {
   JobLine,
   JobSource,
   JobStatus,
+  CustomerUpdate,
+  CustomerUpdateStatus,
   PayMethod,
   Payment,
   AppUser,
@@ -73,7 +75,7 @@ import {
   verifyMbLink,
   stripMbSync,
 } from './mbSync.ts'
-import { AccessError, authPlan, currentViewer, dispatchOnly, financeOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
+import { AccessError, authPlan, currentViewer, dispatchOnly, isDispatchRole, financeOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, payloadFor, queueCrm } from './crm.ts'
 import { crmDryRun } from './crmDryRun.ts'
@@ -105,6 +107,8 @@ function timedFetch(base: typeof fetch, ms: number): typeof fetch {
   return ((input: Parameters<typeof fetch>[0], init?: RequestInit) => base(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(ms) })) as typeof fetch
 }
 import { runWithDeferredCrm } from './background.ts'
+import { deliverCustomerStatusCrm, queueCustomerStatusCrm } from './customerStatusCrm.ts'
+import { CUSTOMER_UPDATE_LABEL, isCustomerUpdateStatus } from '../shared/customerStatus.ts'
 import { openDatabase, readAppRecord, readAppVersion, sanitizeDbError, withLockedDocument, writeAppDocument, writeAppDocumentIfVersion, type Db } from './postgres.ts'
 import { createLiveStore, createSeed, refreshSampleEstimateContent, SAMPLE_HOMES, storeLooksLikeSample } from './seed.ts'
 import { customerGeocodeOn, lookupCustomerGeocode, lookupGeocode, lookupTable, lookupTrip } from './routeLookup.ts'
@@ -1783,8 +1787,28 @@ export class Store {
       this.mbSyncWanted = false
       this.kickMbSync()
     }
+    if (this.customerStatusCrmWanted) {
+      this.customerStatusCrmWanted = false
+      this.kickCustomerStatusCrm()
+    }
     this.scheduleMbPhotoFlush()
     return result
+  }
+
+  private customerStatusCrmWanted = false
+  private customerStatusCrmRunning: Promise<void> | null = null
+
+  /** Send queued customer status updates to HighLevel in the background. Never blocks the person saving. */
+  private kickCustomerStatusCrm() {
+    if (this.customerStatusCrmRunning) return
+    const run = deliverCustomerStatusCrm({
+      update: (fn) => this.update(fn),
+      read: (fn) => this.read(fn),
+    }).catch(() => undefined).finally(() => {
+      this.customerStatusCrmRunning = null
+    })
+    this.customerStatusCrmRunning = run
+    this.trackBackground(run)
   }
 
   private mbSyncWanted = false
@@ -2909,6 +2933,80 @@ export class Store {
       await completeIfPaid(data, job, 'Paid job marked completed.')
       return { job: clone(job), arrivedAt: job.arrivedAt }
     })
+  }
+
+  /**
+   * Customer status from the job's "Update status" menu: Follow up, Call back, Reschedule needed,
+   * Not interested / Lost, Cancelled, or cleared. Never sends anything to the customer.
+   * Owner, office and dispatcher may update any job; a technician only their own jobs.
+   */
+  async setCustomerStatus(id: string, input: Record<string, unknown>) {
+    const raw = typeof input.status === 'string' ? input.status.trim() : ''
+    const clearing = raw === '' || raw === 'clear' || raw === 'cleared' || raw === 'none'
+    if (!clearing && !isCustomerUpdateStatus(raw)) throw new HttpError(400, 'Pick Follow up, Call back, Reschedule needed, Not interested / Lost, or Cancelled.')
+    const date = text(input.date, 10)
+    const time = text(input.time, 5)
+    if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new HttpError(400, 'Use a date like 2026-01-05.')
+    if (time && !/^\d{2}:\d{2}$/.test(time)) throw new HttpError(400, 'Use a time like 14:30.')
+    if (time && !date) throw new HttpError(400, 'Pick a date for that time.')
+    const note = text(input.note, 500)
+    const reason = text(input.reason, 300)
+    let quotedAmount: number | null = null
+    const amountGiven = input.quotedAmount !== undefined && input.quotedAmount !== null && String(input.quotedAmount).trim() !== ''
+    if (amountGiven) {
+      const amount = Number(String(input.quotedAmount).replace(/[$,\s]/g, ''))
+      if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) throw new HttpError(400, 'Enter the quoted amount as a number.')
+      quotedAmount = round2(amount)
+    }
+    const result = await this.update(async (data) => {
+      const viewer = currentViewer()
+      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+      if (viewer && !isDispatchRole(viewer.role)) {
+        if (viewer.role !== 'technician') throw new AccessError(403, 'You cannot update this job.')
+        ownJob(data, id)
+      }
+      const now = new Date().toISOString()
+      const previous = job.customerUpdate ?? null
+      let update: CustomerUpdate | null = null
+      if (!clearing) {
+        const status = raw as CustomerUpdateStatus
+        update = {
+          status,
+          date: status === 'lost' || status === 'cancelled' ? '' : date,
+          time: status === 'lost' || status === 'cancelled' ? '' : time,
+          // The dispatcher never sees prices, so her update keeps any amount already quoted.
+          quotedAmount: status === 'follow_up' ? (viewer?.role === 'dispatcher' ? (previous?.quotedAmount ?? null) : quotedAmount) : null,
+          note,
+          reason: status === 'lost' || status === 'cancelled' || status === 'reschedule_needed' ? reason : '',
+          updatedAt: now,
+          updatedBy: viewer?.name?.trim() || 'Sample demo',
+          updatedRole: viewer?.role ?? 'demo',
+        }
+      }
+      job.customerUpdate = update
+      job.updatedAt = now
+      if (update?.status === 'cancelled' && job.status !== 'cancelled') {
+        job.status = 'cancelled'
+        job.completedAt = null
+      }
+      const label = update ? CUSTOMER_UPDATE_LABEL[update.status] : 'cleared'
+      const bits = [
+        update?.date ? (update.date + (update.time ? ' ' + update.time : '')) : '',
+        update?.quotedAmount != null && viewer?.role !== 'dispatcher' ? 'quoted $' + update.quotedAmount.toFixed(2) : '',
+        update?.reason ? 'reason: ' + update.reason : '',
+        update?.note ? 'note: ' + update.note : '',
+      ].filter(Boolean)
+      data.activity.push({
+        id: uid('act'),
+        jobId: id,
+        text: 'Customer status: ' + label + (bits.length ? ' (' + bits.join(', ') + ')' : '') + '. No customer text or email was sent.',
+        createdAt: now,
+      })
+      queueCustomerStatusCrm(data, job, update ? update.status : 'cleared', update)
+      this.customerStatusCrmWanted = true
+      return { job: clone(job), customerUpdate: update }
+    })
+    return result
   }
 
   async setStatus(id: string, status: JobStatus) {

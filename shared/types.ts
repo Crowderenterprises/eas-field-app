@@ -2,6 +2,24 @@ export type Role = 'owner' | 'office' | 'dispatcher' | 'technician'
 
 export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed' | 'cancelled'
 
+/** Customer status set from the job's "Update status" menu. */
+export type CustomerUpdateStatus = 'follow_up' | 'call_back' | 'reschedule_needed' | 'lost' | 'cancelled'
+
+export type CustomerUpdate = {
+  status: CustomerUpdateStatus
+  /** Follow-up / call-back / requested new date, YYYY-MM-DD, or ''. */
+  date: string
+  /** HH:MM, or ''. */
+  time: string
+  /** Quoted amount for a follow-up. Hidden from the dispatcher. */
+  quotedAmount: number | null
+  note: string
+  reason: string
+  updatedAt: string
+  updatedBy: string
+  updatedRole: string
+}
+
 export type JobSource = 'direct' | 'mister_brush'
 
 export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'cash' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
@@ -145,6 +163,8 @@ export type Job = {
   payLabel?: 'Paid' | 'Awaiting payment' | 'Payment unknown'
   /** Imported from the CRM with no paid tag, note, or invoice. */
   paymentUnknown?: boolean
+  /** Latest customer status from the "Update status" menu, or null when cleared. */
+  customerUpdate?: CustomerUpdate | null
 }
 
 export type ChangeOrderLine = {

@@ -10,6 +10,7 @@ import { ChangeOrderSignPage, JobItemsPage, PublicChangeOrderPage } from './chan
 import { StaffInvoicePage } from './invoice.tsx'
 import { rememberTapTestReturn, TapTestPage } from './tapTest.tsx'
 import { CatalogScreen, Dashboard, Dispatch, DispatcherJobs, JobForm, OfficeMoney, SettingsPage, SettlementPage, TeamPage, TechBalance, UnmatchedPage } from './office.tsx'
+import { FollowUpsPage } from './customerStatus.tsx'
 import { ErrorLogPage, ProblemReportsPage, ReportProblemPage } from './support.tsx'
 import { CustomersPage } from './customers.tsx'
 import { useSession } from './session.tsx'
@@ -67,7 +68,7 @@ function OfficeLayout() {
   if (session?.role === 'technician') return <Navigate to="/week" replace />
   if (session?.role === 'dispatcher') {
     const path = location.pathname
-    const allowed = path === '/office/jobs' || path === '/office/dispatch' || path === '/office/route' || path === '/office/customers' || path.startsWith('/office/jobs/')
+    const allowed = path === '/office/jobs' || path === '/office/dispatch' || path === '/office/route' || path === '/office/customers' || path.startsWith('/office/jobs/') || path === '/office/follow-ups'
     if (!allowed) return <Navigate to="/office/dispatch" replace />
   }
   return (
@@ -129,6 +130,7 @@ export function App() {
           <Route element={<OfficeLayout />}>
             <Route path="/office" element={<Dashboard />} />
             <Route path="/office/jobs" element={<DispatcherJobs />} />
+            <Route path="/office/follow-ups" element={<FollowUpsPage />} />
             <Route path="/office/dispatch" element={<Dispatch />} />
             <Route path="/office/customers" element={<CustomersPage />} />
             <Route path="/office/route" element={<RoutePage />} />

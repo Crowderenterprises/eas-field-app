@@ -8,6 +8,7 @@ import { useData, useSave } from './data.tsx'
 import { ActionError, Sheet } from './ui.tsx'
 import { useSession } from './session.tsx'
 import { SignedNotice } from './signedNotice.tsx'
+import { CustomerStatusChip } from './customerStatus.tsx'
 
 export function jobIsSigned(data: { estimates: { status: string; jobId: string | null; customerId: string }[] }, job: Job) {
   if (job.paySignedAt && job.paySignName) return true
@@ -62,6 +63,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
         <strong className="show-time">{formatWindow(job.start, job.end)}</strong>
         <span className={`chip show-${chip.replaceAll(' ', '-').toLowerCase()}`} data-testid={`show-chip-${job.id}`}>{chip}</span>
       </div>
+      {job.customerUpdate && <div className="chips"><CustomerStatusChip job={job} /></div>}
       {session?.role !== 'technician' && !job.techId && <span className="chip" data-testid={`unassigned-${job.id}`}>Unassigned</span>}
       <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
       <SignedNotice job={job} compact />

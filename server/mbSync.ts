@@ -21,6 +21,20 @@ export type MbSyncType =
   | 'completed'
   | 'cancelled'
   | 'rescheduled'
+  | 'status_changed'
+
+/** Customer status carried by a status_changed event. status is 'cleared' when the update was removed. */
+export type MbStatusChange = {
+  status: 'follow_up' | 'call_back' | 'reschedule_needed' | 'lost' | 'cancelled' | 'cleared'
+  /** YYYY-MM-DD, or ''. */
+  date: string
+  /** HH:MM, or ''. */
+  time: string
+  /** Quoted amount, or null. */
+  amount: number | null
+  note: string
+  reason: string
+}
 
 export type MbSyncPayload = {
   eventId: string
@@ -34,6 +48,8 @@ export type MbSyncPayload = {
   payment: { method: string; amount: number; tip: number } | null
   photos: { kind: string; url: string }[]
   invoicePdfUrl: string | null
+  /** Only on status_changed events: the customer status set from the job's "Update status" menu. */
+  statusChange?: MbStatusChange
 }
 
 export type MbSyncOutboxEntry = {
@@ -50,6 +66,8 @@ export type MbSyncOutboxEntry = {
   paymentId?: string
   /** Photo ids for a photos_added event. */
   photoIds?: string[]
+  /** Customer status at the time of a status_changed event. */
+  statusChange?: MbStatusChange
   fingerprint: string
 }
 
@@ -93,12 +111,32 @@ type JobSnap = {
   signed: boolean
   photos: string[]
   paid: string[]
+  customerUpdate: string
 }
 
 export type MbSnapshot = Map<string, JobSnap>
 
 function signedOf(job: Job): boolean {
   return Boolean(job.paySignedAt || job.remoteSignedAt)
+}
+
+export function customerUpdateKey(job: Job): string {
+  const update = job.customerUpdate
+  if (!update) return ''
+  return JSON.stringify([update.status, update.date, update.time, update.quotedAmount, update.note, update.reason, update.updatedAt])
+}
+
+export function statusChangeOf(job: Job): MbStatusChange {
+  const update = job.customerUpdate
+  if (!update) return { status: 'cleared', date: '', time: '', amount: null, note: '', reason: '' }
+  return {
+    status: update.status,
+    date: update.date || '',
+    time: update.time || '',
+    amount: update.quotedAmount ?? null,
+    note: update.note || '',
+    reason: update.reason || '',
+  }
 }
 
 function linesKey(job: Job): string {
@@ -133,6 +171,7 @@ export function snapshotForMbSync(data: StoreData): MbSnapshot | null {
       signed: signedOf(job),
       photos: photosByJob.get(job.id) ?? [],
       paid: paidByJob.get(job.id) ?? [],
+      customerUpdate: customerUpdateKey(job),
     })
   }
   return snap
@@ -159,9 +198,9 @@ function fingerprint(type: MbSyncType, job: Job, extra: string): string {
 }
 
 /** Queue an event unless it repeats the last event queued for the same job with the same content. */
-function enqueue(data: StoreData, job: Job, type: MbSyncType, extra: { paymentId?: string; photoIds?: string[] } = {}): boolean {
+function enqueue(data: StoreData, job: Job, type: MbSyncType, extra: { paymentId?: string; photoIds?: string[]; statusChange?: MbStatusChange } = {}): boolean {
   const outbox = outboxOf(data)
-  const extraKey = extra.paymentId ?? (extra.photoIds ? extra.photoIds.slice().sort().join(',') : '')
+  const extraKey = extra.paymentId ?? (extra.photoIds ? extra.photoIds.slice().sort().join(',') : extra.statusChange ? JSON.stringify(extra.statusChange) + customerUpdateKey(job) : '')
   const print = fingerprint(type, job, extraKey)
   const last = [...outbox].reverse().find((entry) => entry.jobId === job.id)
   if (last && last.fingerprint === print) return false
@@ -177,6 +216,7 @@ function enqueue(data: StoreData, job: Job, type: MbSyncType, extra: { paymentId
     sentAt: null,
     ...(extra.paymentId ? { paymentId: extra.paymentId } : {}),
     ...(extra.photoIds ? { photoIds: extra.photoIds } : {}),
+    ...(extra.statusChange ? { statusChange: extra.statusChange } : {}),
     fingerprint: print,
   })
   if (outbox.length > OUTBOX_LIMIT) outbox.splice(0, outbox.length - OUTBOX_LIMIT)
@@ -205,6 +245,9 @@ export function collectMbSyncEvents(before: MbSnapshot | null, data: StoreData, 
       if (job.status === 'on_my_way') queued = enqueue(data, job, 'on_my_way') || queued
       else if (job.status === 'started') queued = enqueue(data, job, 'started') || queued
       else if (job.status === 'cancelled') queued = enqueue(data, job, 'cancelled') || queued
+    }
+    if ((prev.customerUpdate ?? '') !== customerUpdateKey(job)) {
+      queued = enqueue(data, job, 'status_changed', { statusChange: statusChangeOf(job) }) || queued
     }
     if (prev.date !== job.date || prev.start !== job.start || prev.end !== job.end) {
       queued = enqueue(data, job, 'rescheduled') || queued
@@ -340,6 +383,7 @@ export function buildMbPayload(data: StoreData, entry: MbSyncOutboxEntry, env: N
     payment: paymentView(payment),
     photos,
     invoicePdfUrl: hasInvoice ? signedMbLink('invoice', job.id, env) : null,
+    ...(entry.type === 'status_changed' ? { statusChange: entry.statusChange ?? statusChangeOf(job) } : {}),
   }
 }
 
@@ -434,9 +478,9 @@ export function mbSyncLogForOwner(data: StoreData) {
 
 /** Remove the feed's private log from anything a non-owner can read. */
 export function stripMbSync<T extends StoreData>(data: T): T {
-  const copy = data as T & MbSyncData
-  if ('mbSyncOutbox' in copy || 'mbSyncPhotoBatches' in copy) {
-    const { mbSyncOutbox: _a, mbSyncPhotoBatches: _b, ...rest } = copy
+  const copy = data as T & MbSyncData & { customerStatusCrmQueue?: unknown }
+  if ('mbSyncOutbox' in copy || 'mbSyncPhotoBatches' in copy || 'customerStatusCrmQueue' in copy) {
+    const { mbSyncOutbox: _a, mbSyncPhotoBatches: _b, customerStatusCrmQueue: _c, ...rest } = copy
     return rest as T
   }
   return data

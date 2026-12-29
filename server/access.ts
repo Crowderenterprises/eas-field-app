@@ -226,7 +226,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
       tapAttempts: [],
       surchargeRefunds: data.surchargeRefunds ?? [],
     }
-    return viewer.role === 'owner' ? office : stripMbSync(office)
+    return stripMbSync(office)
   }
   const window = sampleDataOn() ? null : techCalendarBounds(nyDateISO())
   const techId = viewer.techId

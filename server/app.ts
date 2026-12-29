@@ -599,6 +599,10 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.deleteJob(req.params.id))
   }))
 
+  app.post('/api/jobs/:id/customer-status', asyncRoute(async (req, res) => {
+    res.json(await store.setCustomerStatus(req.params.id, req.body ?? {}))
+  }))
+
   app.post('/api/jobs/:id/status', asyncRoute(async (req, res) => {
     res.json(await store.setStatus(req.params.id, req.body?.status))
   }))

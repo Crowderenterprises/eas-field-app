@@ -21,6 +21,7 @@ import { GrowTextarea } from './growText.tsx'
 import { customerMessageSkip, navigateLinks, notSentLine, onMyWayNotSentLabel, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import { JobWeek } from './jobWeek.tsx'
 import { SignedNotice } from './signedNotice.tsx'
+import { CustomerStatusChip, CustomerStatusControl } from './customerStatus.tsx'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -147,6 +148,7 @@ export function JobCard({ job }: { job: Job }) {
       <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
       <div className="chips">
         <StatusChip status={job.status} />
+        <CustomerStatusChip job={job} />
         <PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} />
         {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
         {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
@@ -402,6 +404,7 @@ export function JobDetail() {
         </section>
       )}
       {stepSaving && <p className="small muted" data-testid="step-saving" role="status">Saving…</p>}
+      <CustomerStatusControl job={job} />
       <ActionError message={stepError} />
       <ActionError message={save.error} />
     </div>
