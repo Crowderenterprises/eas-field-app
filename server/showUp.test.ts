@@ -6,7 +6,8 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { customerMessageSkip, navigateLinks, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT, phoneLink, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
+import { customerMessageSkip, navigateLinks, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWayNotSentLabel, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT, phoneLink, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
+import { applyCrmTagsAndNotes } from './pilotCrm.ts'
 import { createApp } from './app.ts'
 import { Store } from './store.ts'
 
@@ -232,5 +233,81 @@ describe('showing up', () => {
     assert.match(show, /Send text/)
     assert.match(show, /onMyWayTextSkip/)
     assert.match(show, /status !== 'completed'/)
+  })
+
+  test('Mister Brush On my way advances status without texting, stays advanced across stale CRM notes, and hides partner wording from techs', async () => {
+    assert.equal(onMyWayNotSentLabel('Mister Brush', false), 'No text sent (Mister Brush)')
+    assert.equal(onMyWayNotSentLabel('Mister Brush', true), 'Status updated')
+    assert.equal(onMyWayNotSentLabel('No phone number', true), 'Not texted. No phone number.')
+
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-mb-omw-'))
+    const file = path.join(dir, 'store.json')
+    const { port, close } = await listen(file)
+    const base = `http://127.0.0.1:${port}`
+    const office = { 'content-type': 'application/json', 'x-demo-role': 'office' }
+    try {
+      // 1. First tap on Mister Brush job advances scheduled -> on_my_way with no text/email
+      const omw = await j(`${base}/api/jobs/job_camila/on-my-way`, { method: 'POST', headers: office, body: '{}' })
+      assert.equal(omw.status, 200)
+      assert.equal((omw.body.job as { status: string }).status, 'on_my_way')
+      assert.equal(omw.body.texted, false)
+      assert.equal(omw.body.emailed, false)
+      assert.equal(omw.body.detail, 'No text sent (Mister Brush).')
+
+      // 2. Stale CRM note with status: scheduled must NOT revert on_my_way back to scheduled
+      const store = await Store.open(file)
+      const boot = await store.bootstrap()
+      boot.crmLinks = [{ kind: 'contact', localId: 'cust_camila', remoteId: 'contact_camila', updatedAt: new Date().toISOString() }]
+      applyCrmTagsAndNotes(boot, 'contact_camila', [], [`EAS job job_camila\nstatus: scheduled`])
+      assert.equal(boot.jobs.find((job) => job.id === 'job_camila')?.status, 'on_my_way')
+
+      // 3. Even if a job somehow has onMyWaySentAt while still scheduled, tapping On my way still advances to on_my_way
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as { jobs: { id: string; status: string }[] }
+      const camila = raw.jobs.find((job) => job.id === 'job_camila')!
+      camila.status = 'scheduled'
+      const { writeFileSync } = await import('node:fs')
+      writeFileSync(file, JSON.stringify(raw))
+    } finally {
+      await close()
+    }
+
+    const { port: port2, close: close2 } = await listen(file)
+    const base2 = `http://127.0.0.1:${port2}`
+    try {
+      const retry = await j(`${base2}/api/jobs/job_camila/on-my-way`, { method: 'POST', headers: office, body: '{}' })
+      assert.equal(retry.status, 200)
+      assert.equal(retry.body.duplicate, true)
+      assert.equal((retry.body.job as { status: string }).status, 'on_my_way')
+      assert.equal(retry.body.texted, false)
+      assert.equal(retry.body.detail, 'No text sent (Mister Brush).')
+
+      // 4. Next step (Start job / arrived) advances on_my_way -> started, and stale CRM notes cannot revert it
+      const arrived = await j(`${base2}/api/jobs/job_camila/arrived`, { method: 'POST', headers: office, body: '{}' })
+      assert.equal(arrived.status, 200)
+      assert.equal((arrived.body.job as { status: string }).status, 'started')
+
+      const store2 = await Store.open(file)
+      const boot2 = await store2.bootstrap()
+      boot2.crmLinks = [{ kind: 'contact', localId: 'cust_camila', remoteId: 'contact_camila', updatedAt: new Date().toISOString() }]
+      applyCrmTagsAndNotes(boot2, 'contact_camila', ['job-on-my-way'], [`EAS job job_camila\nstatus: scheduled`])
+      assert.equal(boot2.jobs.find((job) => job.id === 'job_camila')?.status, 'started')
+    } finally {
+      await close2()
+    }
+  })
+
+  test('PhotosPage offers both Take photo (camera) and Upload from gallery (multi-select, no capture) for before and after', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
+    const job = readFileSync(path.join(root, 'job.tsx'), 'utf8')
+    assert.match(job, /data-testid="take-before-photo"/)
+    assert.match(job, /data-testid="upload-before-photo"/)
+    assert.match(job, /data-testid="take-after-photo"/)
+    assert.match(job, /data-testid="upload-after-photo"/)
+    assert.match(job, /Upload from gallery/)
+    // Both camera inputs have capture="environment"; both gallery inputs have multiple without capture
+    const captureMatches = job.match(/capture="environment"/g) ?? []
+    const multipleMatches = job.match(/accept="image\/\*"\s+multiple/g) ?? []
+    assert.equal(captureMatches.length, 2)
+    assert.equal(multipleMatches.length, 2)
   })
 })

@@ -2566,11 +2566,20 @@ export class Store {
       if (job.status === 'completed' || job.status === 'cancelled') throw new HttpError(400, 'This job is already finished.')
       const resend = input.resend === true
       if (onMyWayAlreadyHandled(job.onMyWaySentAt, resend)) {
+        if (job.status === 'scheduled') {
+          job.status = 'on_my_way'
+          job.updatedAt = new Date().toISOString()
+          Object.assign(job, actorStamp())
+        }
+        const isTech = currentViewer()?.role === 'technician'
+        const isMb = job.source === 'mister_brush' || job.onMyWayTextSkip === 'Mister Brush'
         const detail = job.onMyWayPending
           ? 'Sending the On my way text and email.'
           : job.onMyWayTexted || job.onMyWayEmailed
             ? 'Already sent.'
-            : [notSentLine('text', job.onMyWayTextSkip ?? ''), notSentLine('email', job.onMyWayEmailSkip ?? '')].join(' ')
+            : isMb
+              ? (isTech ? 'Status updated.' : 'No text sent (Mister Brush).')
+              : [notSentLine('text', job.onMyWayTextSkip ?? ''), notSentLine('email', job.onMyWayEmailSkip ?? '')].join(' ')
         return { job: clone(job), texted: job.onMyWayTexted, emailed: Boolean(job.onMyWayEmailed), detail, duplicate: true, pending: Boolean(job.onMyWayPending) }
       }
       const customer = data.customers.find((entry) => entry.id === job.customerId)
@@ -2630,7 +2639,11 @@ export class Store {
         summary: `On my way. ${textLine}. ${emailLine}.`,
         customerContact: customerContactFor(job),
       })
-      return { job: clone(job), texted: false, emailed: false, detail: [textLine, emailLine].join(' '), duplicate: false, pending: false, message }
+      const isTech = currentViewer()?.role === 'technician'
+      const detail = misterBrush
+        ? (isTech ? 'Status updated.' : 'No text sent (Mister Brush).')
+        : [textLine, emailLine].join(' ')
+      return { job: clone(job), texted: false, emailed: false, detail, duplicate: false, pending: false, message }
     })
     if (background) {
       const target = background as { id: string; resend: boolean }

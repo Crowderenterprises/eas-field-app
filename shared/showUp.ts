@@ -70,6 +70,14 @@ export function notSentLine(channel: 'text' | 'email', reason: string): string {
   return reason ? `${head}. ${reason}.` : `${head}.`
 }
 
+/** Viewer-safe On my way notice when no text went out. Techs never see Mister Brush details. */
+export function onMyWayNotSentLabel(reason: string, isTech: boolean, fallback = ''): string {
+  if (reason === 'Mister Brush') {
+    return isTech ? 'Status updated' : 'No text sent (Mister Brush)'
+  }
+  return reason ? notSentLine('text', reason) : (fallback || 'Not texted')
+}
+
 export function smsSendAllowed(input: {
   sampleDataOn: boolean
   highlevelSend: boolean

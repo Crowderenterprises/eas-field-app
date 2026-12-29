@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { formatAddress, formatWindow } from '../shared/format.ts'
 import { isDnd, jobMoney } from '../shared/selectors.ts'
-import { navigateLinks, notSentLine, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
+import { navigateLinks, notSentLine, onMyWayNotSentLabel, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import type { Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
 import { ActionError, Sheet } from './ui.tsx'
@@ -16,7 +16,7 @@ export function jobIsSigned(data: { estimates: { status: string; jobId: string |
 }
 
 export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: Job; highlighted?: boolean; legLabel?: string }) {
-  const { data } = useData()
+  const { data, patchLocal } = useData()
   const { session } = useSession()
   const save = useSave()
   const [note, setNote] = useState('')
@@ -38,8 +38,22 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   const started = job.status === 'started' || job.status === 'completed'
 
   async function onMyWay(resend = false) {
+    const prev = { status: job.status, onMyWaySentAt: job.onMyWaySentAt }
+    if (!resend && job.status === 'scheduled') {
+      patchLocal((current) => ({
+        ...current,
+        jobs: current.jobs.map((item) => (item.id === job.id ? { ...item, status: 'on_my_way' as const, onMyWaySentAt: item.onMyWaySentAt ?? new Date().toISOString() } : item)),
+      }))
+    }
     const result = await save.run(() => save.post<{ texted: boolean; emailed?: boolean; detail: string }>(`/api/jobs/${job.id}/on-my-way`, { resend }))
-    if (result) setNote(result.texted ? '' : result.detail)
+    if (result) {
+      setNote(result.texted ? '' : result.detail)
+    } else if (!resend && prev.status === 'scheduled') {
+      patchLocal((current) => ({
+        ...current,
+        jobs: current.jobs.map((item) => (item.id === job.id ? { ...item, ...prev } : item)),
+      }))
+    }
   }
 
   return (
@@ -108,12 +122,12 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
       )}
       {sent && job.onMyWayEmailed && <p className="show-sent" data-testid={`email-sent-${job.id}`}>Email sent</p>}
       {sent && !job.onMyWayTexted && (
-        <p className="show-sent" data-testid={`not-texted-${job.id}`}>{job.onMyWayTextSkip ? notSentLine('text', job.onMyWayTextSkip) : 'Not texted'}</p>
+        <p className="show-sent" data-testid={`not-texted-${job.id}`}>{onMyWayNotSentLabel(job.onMyWayTextSkip ?? '', session?.role === 'technician')}</p>
       )}
-      {sent && !job.onMyWayEmailed && job.onMyWayEmailSkip && (
+      {sent && !job.onMyWayEmailed && job.onMyWayEmailSkip && job.onMyWayEmailSkip !== 'Mister Brush' && (
         <p className="small" data-testid={`not-emailed-${job.id}`}>{notSentLine('email', job.onMyWayEmailSkip)}</p>
       )}
-      {sent && job.status !== 'completed' && job.status !== 'cancelled' && (
+      {sent && job.status !== 'completed' && job.status !== 'cancelled' && !dnd && (
         <button className="btn secondary" type="button" data-testid={`send-again-${job.id}`} disabled={save.pending} onClick={() => void onMyWay(true)}>
           {job.onMyWayTexted || job.onMyWayEmailed ? 'Send again' : 'Send text'}
         </button>

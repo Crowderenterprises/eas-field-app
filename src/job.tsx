@@ -18,7 +18,7 @@ import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { EstimateSheet, type EstimateSheetDocument } from './estimateSheet.tsx'
 import { GrowTextarea } from './growText.tsx'
-import { customerMessageSkip, navigateLinks, notSentLine, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
+import { customerMessageSkip, navigateLinks, notSentLine, onMyWayNotSentLabel, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import { JobWeek } from './jobWeek.tsx'
 import { SignedNotice } from './signedNotice.tsx'
 
@@ -243,7 +243,7 @@ export function JobDetail() {
     if (result && !result.texted && !result.pending) setTextNote(result.detail)
     if (result?.pending) setTextNote('')
   }
-  const canResendOnMyWay = Boolean(job.onMyWaySentAt) && job.status !== 'completed' && job.status !== 'cancelled'
+  const canResendOnMyWay = Boolean(job.onMyWaySentAt) && job.status !== 'completed' && job.status !== 'cancelled' && !dnd
   const onMyWayLabel = job.onMyWayTexted || job.onMyWayEmailed ? 'Send again' : 'Send text'
   const payLink = data.links.find((entry) => entry.jobId === job.id)
   const payLinkSkip = customerMessageSkip({
@@ -308,9 +308,9 @@ export function JobDetail() {
       )}
       {job.onMyWaySentAt && job.onMyWayEmailed && <p data-testid="email-sent">Email sent</p>}
       {!job.onMyWayPending && (textNote || (job.onMyWaySentAt && !job.onMyWayTexted)) && (
-        <p data-testid="not-texted">{job.onMyWayTextSkip ? notSentLine('text', job.onMyWayTextSkip) : (textNote || 'Not texted')}</p>
+        <p data-testid="not-texted">{onMyWayNotSentLabel(job.onMyWayTextSkip ?? '', session?.role === 'technician', textNote)}</p>
       )}
-      {!job.onMyWayPending && job.onMyWaySentAt && !job.onMyWayEmailed && job.onMyWayEmailSkip && (
+      {!job.onMyWayPending && job.onMyWaySentAt && !job.onMyWayEmailed && job.onMyWayEmailSkip && job.onMyWayEmailSkip !== 'Mister Brush' && (
         <p data-testid="not-emailed">{notSentLine('email', job.onMyWayEmailSkip)}</p>
       )}
       {canResendOnMyWay && (
@@ -451,30 +451,93 @@ export function PhotosPage() {
   const { data } = useData()
   const save = useSave()
   const [error, setError] = useState<string | null>(null)
+  const [progress, setProgress] = useState<string | null>(null)
   const photos = data.photos.filter((photo) => photo.jobId === id)
   const focus = params.get('kind') === 'after' ? 'after' : 'before'
 
-  async function onFile(kind: 'before' | 'after', file: File | undefined) {
-    if (!file) return
+  async function onFiles(kind: 'before' | 'after', fileList: FileList | null) {
+    const files = Array.from(fileList ?? [])
+    if (files.length === 0) return
     setError(null)
-    try {
-      const dataUrl = await compress(file)
-      await save.run(() => save.post(`/api/jobs/${id}/photos`, { kind, label: kind === 'before' ? 'Before' : 'After', dataUrl }))
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not read that photo.')
+    const label = kind === 'before' ? 'Before' : 'After'
+    let failed = 0
+    for (let i = 0; i < files.length; i += 1) {
+      if (files.length > 1) setProgress(`Uploading photo ${i + 1} of ${files.length}…`)
+      try {
+        const dataUrl = await compress(files[i])
+        const saved = await save.run(() => save.post(`/api/jobs/${id}/photos`, { kind, label, dataUrl }))
+        if (!saved) failed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    setProgress(null)
+    if (failed > 0) {
+      setError(failed === 1 ? 'Could not read that photo.' : `Could not upload ${failed} of ${files.length} photos.`)
     }
   }
 
   return (
-    <div className="pad stack">
-      <label className={focus === 'before' ? 'btn tap-launch' : 'btn'} data-testid="take-before-photo">
-        Take before photos
-        <input hidden type="file" accept="image/*" capture="environment" onChange={(event) => onFile('before', event.target.files?.[0])} />
-      </label>
-      <label className={focus === 'after' ? 'btn tap-launch' : 'btn secondary'} data-testid="take-after-photo">
-        Take after photos
-        <input hidden type="file" accept="image/*" capture="environment" onChange={(event) => onFile('after', event.target.files?.[0])} />
-      </label>
+    <div className="pad stack" data-testid="photos-page">
+      <section className="card stack" data-testid="before-photos-section">
+        <strong>Before photos</strong>
+        <label className={focus === 'before' ? 'btn tap-launch' : 'btn'} data-testid="take-before-photo">
+          Take photo
+          <input
+            hidden
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(event) => {
+              void onFiles('before', event.target.files)
+              event.target.value = ''
+            }}
+          />
+        </label>
+        <label className={focus === 'before' ? 'btn tap-launch secondary' : 'btn secondary'} data-testid="upload-before-photo">
+          Upload from gallery
+          <input
+            hidden
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(event) => {
+              void onFiles('before', event.target.files)
+              event.target.value = ''
+            }}
+          />
+        </label>
+      </section>
+      <section className="card stack" data-testid="after-photos-section">
+        <strong>After photos</strong>
+        <label className={focus === 'after' ? 'btn tap-launch' : 'btn'} data-testid="take-after-photo">
+          Take photo
+          <input
+            hidden
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={(event) => {
+              void onFiles('after', event.target.files)
+              event.target.value = ''
+            }}
+          />
+        </label>
+        <label className={focus === 'after' ? 'btn tap-launch secondary' : 'btn secondary'} data-testid="upload-after-photo">
+          Upload from gallery
+          <input
+            hidden
+            type="file"
+            accept="image/*"
+            multiple
+            onChange={(event) => {
+              void onFiles('after', event.target.files)
+              event.target.value = ''
+            }}
+          />
+        </label>
+      </section>
+      {progress && <p className="small muted" data-testid="photo-progress">{progress}</p>}
       <ActionError message={error || save.error} />
       <Link className="btn secondary" to={`/jobs/${id}`}>Back to the job</Link>
       {photos.length === 0 && <p className="muted">No photos yet. A before and an after help the office.</p>}
@@ -637,7 +700,10 @@ function compress(file: File): Promise<string> {
       URL.revokeObjectURL(url)
       resolve(canvas.toDataURL('image/jpeg', 0.72))
     }
-    image.onerror = () => reject(new Error('Could not read that photo.'))
+    image.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('Could not read that photo.'))
+    }
     image.src = url
   })
 }

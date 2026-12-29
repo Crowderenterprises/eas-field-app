@@ -267,11 +267,26 @@ export async function syncPilotCrm(data: StoreData, env: NodeJS.ProcessEnv, fetc
   return log
 }
 
-/** A finished job keeps that completion. An older app note that still says scheduled, on my way, or started does not move it back. */
+const CRM_STATUS_RANK: Record<JobStatus, number> = {
+  scheduled: 0,
+  on_my_way: 1,
+  started: 2,
+  completed: 3,
+  cancelled: 4,
+}
+
+/** In-app progress never moves backwards from an older CRM note or tag (e.g. an earlier scheduled note cannot undo On my way or Start job). */
 function crmStatusWouldReopen(job: Job, next: JobStatus) {
-  if (next === 'completed' || next === 'cancelled') return false
+  if (next === 'cancelled') return false
   if (job.status === 'cancelled') return true
-  return job.status === 'completed' || Boolean(job.completedAt)
+  if (next === 'completed') return false
+  if (job.status === 'completed' || Boolean(job.completedAt)) return true
+  const currentRank = Math.max(
+    CRM_STATUS_RANK[job.status] ?? 0,
+    job.arrivedAt ? CRM_STATUS_RANK.started : 0,
+    job.onMyWaySentAt ? CRM_STATUS_RANK.on_my_way : 0,
+  )
+  return (CRM_STATUS_RANK[next] ?? 0) < currentRank
 }
 
 function applyCrmStatus(job: Job, next: JobStatus, data?: StoreData) {
