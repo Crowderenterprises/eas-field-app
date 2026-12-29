@@ -61,6 +61,18 @@ import type {
   ProblemReport,
 } from '../shared/types.ts'
 import { APP_VERSION } from '../shared/appVersion.ts'
+import {
+  collectMbSyncEvents,
+  deliverMbSync,
+  mbSyncLogForOwner,
+  mbSyncOn,
+  nextPhotoBatchDue,
+  releaseDuePhotoBatches,
+  snapshotForMbSync,
+  isMisterBrushJob,
+  verifyMbLink,
+  stripMbSync,
+} from './mbSync.ts'
 import { AccessError, authPlan, currentViewer, dispatchOnly, financeOnly, officeOnly, optimizeOnly, ownerOnly, ownEstimate, ownJob, scopeStore } from './access.ts'
 import { googleCalendar, highlevel } from './adapters.ts'
 import { customerContactFor, payloadFor, queueCrm } from './crm.ts'
@@ -1737,7 +1749,9 @@ export class Store {
           const data = loaded ?? this.data
           ensureCollections(data)
           shiftSampleDates(data)
+          const mbBefore = snapshotForMbSync(data)
           const result = await runWithDeferredCrm(async () => fn(data))
+          if (collectMbSyncEvents(mbBefore, data)) this.mbSyncWanted = true
           this.data = data
           return { data, result }
         }, cached)
@@ -1746,7 +1760,9 @@ export class Store {
         return result
       }
       shiftSampleDates(this.data)
+      const mbBefore = snapshotForMbSync(this.data)
       const result = await runWithDeferredCrm(async () => fn(this.data))
+      if (collectMbSyncEvents(mbBefore, this.data)) this.mbSyncWanted = true
       if (!this.importing && !sampleDataOn() && highlevelSendOn()) {
         this.pilotSyncWanted = true
       }
@@ -1763,7 +1779,90 @@ export class Store {
       this.pilotSyncWanted = false
       this.trackBackground(this.runPilotSyncInBackground())
     }
+    if (this.mbSyncWanted) {
+      this.mbSyncWanted = false
+      this.kickMbSync()
+    }
+    this.scheduleMbPhotoFlush()
     return result
+  }
+
+  private mbSyncWanted = false
+  private mbSyncRunning: Promise<void> | null = null
+  private mbSyncAgain = false
+  private mbPhotoTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** Send queued Mister Brush events in the background. Never throws into a technician's action. */
+  private kickMbSync() {
+    if (!mbSyncOn()) return
+    if (this.mbSyncRunning) {
+      this.mbSyncAgain = true
+      return
+    }
+    const run = deliverMbSync({
+      update: (fn) => this.update(fn),
+      read: (fn) => this.read(fn),
+    }).catch(() => undefined).finally(() => {
+      this.mbSyncRunning = null
+      if (this.mbSyncAgain) {
+        this.mbSyncAgain = false
+        this.kickMbSync()
+      }
+    })
+    this.mbSyncRunning = run
+    this.trackBackground(run)
+  }
+
+  private scheduleMbPhotoFlush() {
+    if (!mbSyncOn() || this.mbPhotoTimer) return
+    const due = nextPhotoBatchDue(this.data)
+    if (due === null) return
+    const wait = Math.max(250, due - Date.now() + 50)
+    this.mbPhotoTimer = setTimeout(() => {
+      this.mbPhotoTimer = null
+      this.update((data) => {
+        releaseDuePhotoBatches(data)
+      }).then(() => {
+        this.kickMbSync()
+        this.scheduleMbPhotoFlush()
+      }).catch(() => undefined)
+    }, wait)
+    this.mbPhotoTimer.unref?.()
+  }
+
+  /** After a restart, deliver anything still queued and restart the photo batch timer. */
+  resumeMbSync() {
+    if (!mbSyncOn()) return
+    this.kickMbSync()
+    this.scheduleMbPhotoFlush()
+  }
+
+  mbSyncLog() {
+    if (currentViewer()?.role !== 'owner') throw new AccessError(403, 'Only the owner can open that.')
+    return this.read((data) => mbSyncLogForOwner(data))
+  }
+
+  /** A Mister Brush job photo, only with a valid short-lived sync link. */
+  mbSyncPhoto(photoId: string, exp: unknown, sig: unknown) {
+    if (!verifyMbLink('photo', photoId, exp, sig)) return null
+    return this.read((data) => {
+      const photo = data.photos.find((entry) => entry.id === photoId)
+      const job = photo ? data.jobs.find((entry) => entry.id === photo.jobId) : undefined
+      return photo && isMisterBrushJob(job) ? { dataUrl: photo.dataUrl } : null
+    })
+  }
+
+  /** The invoice PDF for a Mister Brush job, only with a valid short-lived sync link. */
+  async mbSyncInvoicePdf(jobId: string, exp: unknown, sig: unknown): Promise<Buffer | null> {
+    if (!verifyMbLink('invoice', jobId, exp, sig)) return null
+    const snapshot = await this.read((data) => {
+      const job = data.jobs.find((entry) => entry.id === jobId)
+      return job && isMisterBrushJob(job) ? structuredClone(data) : null
+    })
+    if (!snapshot) return null
+    const job = snapshot.jobs.find((entry) => entry.id === jobId)!
+    const built = await buildJobDocument(snapshot, job, 'invoice', undefined, undefined, { localOnly: true })
+    return built.pdf
   }
 
   private async read<T>(fn: (data: StoreData) => T): Promise<T> {
@@ -1810,7 +1909,7 @@ export class Store {
   photoForViewer(photoId: string) {
     return this.read((data) => {
       const viewer = currentViewer()
-      const source = viewer ? scopeStore(data, viewer) : data
+      const source = viewer ? scopeStore(data, viewer) : stripMbSync(data)
       const photo = source.photos.find((entry) => entry.id === photoId)
       return photo ? { dataUrl: photo.dataUrl } : null
     })
@@ -1825,7 +1924,7 @@ export class Store {
     void this.backfillCustomerLocations()
     return this.read((data) => {
       const viewer = currentViewer()
-      const source = viewer ? scopeStore(data, viewer) : data
+      const source = viewer ? scopeStore(data, viewer) : stripMbSync(data)
       const technician = viewer?.role === 'technician' || (!viewer && demoRole === 'technician')
       const techIds = technician ? (viewer?.techId ? [viewer.techId] : []) : source.techs.map((tech) => tech.id)
       const techPay = technician

@@ -116,6 +116,7 @@ function isOpenApi(req: Request) {
   if (req.method === 'POST' && req.path === '/api/tap/return') return true
   if (req.method === 'POST' && req.path === '/api/integrations/zelle-alert') return true
   if (req.method === 'POST' && req.path === '/api/client-errors') return true
+  if (req.method === 'GET' && req.path.startsWith('/api/mb-sync/')) return true
   return false
 }
 
@@ -468,6 +469,33 @@ export function createApp(dataFile: string, existing?: Store) {
     const viewer = currentViewer()
     if (viewer && isOfficeRole(viewer.role)) void store.pullHighLevelForOffice().catch(() => undefined)
     res.json(await store.bootstrap(req.get('x-demo-role')))
+  }))
+
+  app.get('/api/owner/mb-sync', asyncRoute(async (_req, res) => {
+    res.json(await store.mbSyncLog())
+  }))
+
+  app.get('/api/mb-sync/photo/:id', asyncRoute(async (req, res) => {
+    const photo = await store.mbSyncPhoto(String(req.params.id), req.query.exp, req.query.sig)
+    const match = photo ? /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(photo.dataUrl) : null
+    if (!match) {
+      res.status(404).json({ error: 'Photo not found.' })
+      return
+    }
+    res.setHeader('Content-Type', match[1].toLowerCase())
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.send(Buffer.from(match[2], 'base64'))
+  }))
+
+  app.get('/api/mb-sync/invoice/:id', asyncRoute(async (req, res) => {
+    const pdf = await store.mbSyncInvoicePdf(String(req.params.id), req.query.exp, req.query.sig)
+    if (!pdf) {
+      res.status(404).json({ error: 'Invoice not found.' })
+      return
+    }
+    res.setHeader('Content-Type', 'application/pdf')
+    res.setHeader('Cache-Control', 'private, no-store')
+    res.send(pdf)
   }))
 
   app.get('/api/photos/:id', asyncRoute(async (req, res) => {

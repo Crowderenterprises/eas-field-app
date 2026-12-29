@@ -1123,6 +1123,38 @@ export function OfficeMoney() {
   )
 }
 
+type MbSyncRow = { eventId: string; type: string; jobNumber: string; occurredAt: string; status: string; attempts: number; lastError: string; sentAt: string | null }
+
+/** Owner-only list of updates sent to the Mister Brush sync routine. */
+function MbSyncLog() {
+  const [log, setLog] = useState<{ enabled: boolean; events: MbSyncRow[]; waitingPhotoBatches: { jobId: string; photos: number }[] } | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    api<{ enabled: boolean; events: MbSyncRow[]; waitingPhotoBatches: { jobId: string; photos: number }[] }>('/api/owner/mb-sync')
+      .then((body) => { if (live) setLog(body) })
+      .catch((err: unknown) => { if (live) setError(err instanceof Error ? err.message : 'Could not load the Mister Brush sync log.') })
+    return () => { live = false }
+  }, [])
+  const label = (status: string) => (status === 'sent' ? 'Sent' : status === 'failed' ? 'Failed' : 'Waiting')
+  return (
+    <section className="card stack" data-testid="mb-sync-log">
+      <h2>Mister Brush sync</h2>
+      <p className="muted">Updates on Mister Brush jobs sent to the Mister Brush sync routine. Only you can see this list.</p>
+      {error && <p className="small">{error}</p>}
+      {log && !log.enabled && <p className="muted">The Mister Brush sync is not connected yet.</p>}
+      {log && log.waitingPhotoBatches.length > 0 && <p className="muted">{log.waitingPhotoBatches.length} photo update{log.waitingPhotoBatches.length === 1 ? '' : 's'} waiting to be grouped.</p>}
+      {log && log.enabled && log.events.length === 0 && <p className="muted">No Mister Brush updates yet.</p>}
+      {log && log.events.slice(0, 30).map((row) => (
+        <div key={row.eventId} className="between" data-testid="mb-sync-row">
+          <span>{row.jobNumber} · {row.type.replaceAll('_', ' ')}</span>
+          <span className="muted">{label(row.status)}{row.status === 'failed' && row.lastError ? ' (' + row.lastError + ')' : ''} · {new Date(row.occurredAt).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</span>
+        </div>
+      ))}
+    </section>
+  )
+}
+
 function UnmatchedZelleSection() {
   const { data, reload } = useData()
   const save = useSave()
@@ -1456,6 +1488,7 @@ export function SettingsPage() {
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Settings</h1>
       {session?.role === 'owner' && <GoogleAllow techs={data.techs} />}
+      {session?.role === 'owner' && <MbSyncLog />}
       <form
         className="card stack"
         onSubmit={async (event) => {

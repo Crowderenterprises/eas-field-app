@@ -26,6 +26,8 @@ process.on('unhandledRejection', (error) => {
   void store.recordServerError(error, 'process').catch(() => undefined)
 })
 
+store.resumeMbSync()
+
 void store.resumePendingOnMyWay().catch((error: unknown) => {
   bootLog('resume-background', { status: 'error', message: bootErrorMessage(error) })
 })

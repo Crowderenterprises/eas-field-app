@@ -5,6 +5,7 @@ import { nyDateISO, techCalendarBounds } from '../shared/format.ts'
 import type { StoreData } from '../shared/types.ts'
 import { stripHome } from '../shared/homePrivacy.ts'
 import { scopeDispatcher } from './dispatchScope.ts'
+import { stripMbSync } from './mbSync.ts'
 import { sampleDataOn } from './sampleData.ts'
 
 export type Viewer = {
@@ -213,9 +214,9 @@ export function ownEstimate(techId: string | null) {
 }
 
 export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
-  if (viewer.role === 'dispatcher') return scopeDispatcher(data)
+  if (viewer.role === 'dispatcher') return stripMbSync(scopeDispatcher(data))
   if (isOfficeRole(viewer.role)) {
-    return {
+    const office = {
       ...data,
       techs: viewer.role === 'owner' ? data.techs : data.techs.map(stripHome),
       users: [],
@@ -225,6 +226,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
       tapAttempts: [],
       surchargeRefunds: data.surchargeRefunds ?? [],
     }
+    return viewer.role === 'owner' ? office : stripMbSync(office)
   }
   const window = sampleDataOn() ? null : techCalendarBounds(nyDateISO())
   const techId = viewer.techId
@@ -235,7 +237,7 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     ...jobs.map((job) => job.customerId),
     ...estimates.map((estimate) => estimate.customerId),
   ])
-  return {
+  const scoped: StoreData = {
     ...data,
     techs: techId ? data.techs.filter((tech) => tech.id === techId) : [],
     customers: data.customers.filter((customer) => customerIds.has(customer.id)),
@@ -273,4 +275,5 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     tapAttempts: [],
     syncPlan: [],
   }
+  return stripMbSync(scoped)
 }
