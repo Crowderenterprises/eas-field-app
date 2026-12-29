@@ -88,6 +88,8 @@ export function scopeDispatcher(data: StoreData): StoreData {
     cashHandoffs: [],
     crmOutbox: [],
     unmatchedPayments: [],
+    unmatchedZelle: [],
+    zelleAlerts: [],
     surchargeRefunds: [],
     catalog: data.catalog.map((item) => ({ ...item, price: 0 })),
     techs: data.techs.map((tech) => ({

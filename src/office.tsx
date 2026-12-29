@@ -1069,6 +1069,9 @@ export function OfficeMoney() {
       <h1>Money</h1>
       <p className="muted">{PAYMENT_POLICY}</p>
       <Link className="btn secondary" to="/office/unmatched">Unmatched payments</Link>
+      {(data.unmatchedZelle ?? []).length > 0 && (
+        <Link className="btn secondary" to="/office/unmatched" data-testid="money-unmatched-zelle">Unmatched Zelle ({(data.unmatchedZelle ?? []).length})</Link>
+      )}
       <h2>Zelle waiting on the bank</h2>
       <p className="muted">Only the office confirms a Zelle deposit. The invoice is created after that confirmation.</p>
       {pending.length === 0 && <p className="muted">No Zelle payments are waiting.</p>}
@@ -1113,6 +1116,49 @@ export function OfficeMoney() {
   )
 }
 
+function UnmatchedZelleSection() {
+  const { data, reload } = useData()
+  const save = useSave()
+  const rows = data.unmatchedZelle ?? []
+  const openJobs = data.jobs.filter((job) => job.status !== 'cancelled' && jobMoney(data, job).balance > 0)
+  const [jobByRow, setJobByRow] = useState<Record<string, string>>({})
+  return (
+    <section className="stack" data-testid="unmatched-zelle">
+      <h1>Unmatched Zelle</h1>
+      <p className="muted">Chase Zelle alerts land here when the app could not match exactly one open job by the job number in the memo, or by the sender name and amount. Pick the job and apply it, or dismiss it if it is not a customer payment.</p>
+      {rows.length === 0 && <p className="muted">No unmatched Zelle payments.</p>}
+      {rows.map((row) => (
+        <article key={row.id} className="card stack" data-testid="unmatched-zelle-row">
+          <div className="between"><strong>{money(row.amount)}</strong><span className="muted">#{row.transactionNumber}</span></div>
+          <p>From {row.senderName || 'Unknown sender'}{row.sentDate ? ` · sent ${row.sentDate}` : ''}</p>
+          <p className="muted">Memo: {row.memo || 'N/A'}</p>
+          <p className="muted">{row.reason}</p>
+          <label className="field">Apply to job
+            <select value={jobByRow[row.id] ?? ''} onChange={(event) => setJobByRow({ ...jobByRow, [row.id]: event.target.value })}>
+              <option value="">Pick a job</option>
+              {openJobs.map((job) => {
+                const customer = data.customers.find((item) => item.id === job.customerId)
+                return <option key={job.id} value={job.id}>{jobPayCode(job)} · {customer?.name ?? job.id} · {money(jobMoney(data, job).balance)}</option>
+              })}
+            </select>
+          </label>
+          <div className="btn-row">
+            <button className="btn" type="button" disabled={save.pending || !jobByRow[row.id]} onClick={() => save.run(async () => {
+              await save.post(`/api/unmatched-zelle/${row.id}/apply`, { jobId: jobByRow[row.id] })
+              await reload()
+            }, row.id)}>Apply to job</button>
+            <button className="btn secondary" type="button" disabled={save.pending} onClick={() => save.run(async () => {
+              await save.post(`/api/unmatched-zelle/${row.id}/dismiss`, {})
+              await reload()
+            }, `dismiss-${row.id}`)}>Dismiss</button>
+          </div>
+          <ActionError message={save.errorFor(row.id)} />
+        </article>
+      ))}
+    </section>
+  )
+}
+
 export function UnmatchedPage() {
   usePage('Unmatched payments')
   const { data, reload } = useData()
@@ -1124,6 +1170,7 @@ export function UnmatchedPage() {
   const [stripePaymentId, setStripePaymentId] = useState('')
   return (
     <div className="stack" style={{ marginTop: 16 }}>
+      <UnmatchedZelleSection />
       <h1>Match payment</h1>
       <p className="muted">Tap to Pay from the Stripe app lands here when the job code is missing and the amount does not match exactly one open job within 30 minutes.</p>
       <h2>Surcharge refunds</h2>

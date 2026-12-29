@@ -20,6 +20,9 @@ import { zelleQrUrl, zelleReceivedMessage, zelleSendMessage } from '../shared/ze
 import { cashReceivedMessage } from '../shared/cashMessage.ts'
 import { reviewIsBlocked } from '../shared/reviewMessage.ts'
 import { appointmentEta, customerMessageSkip, notSentLine, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT } from '../shared/showUp.ts'
+import { jobPayCode } from '../shared/jobNumber.ts'
+import { fileURLToPath } from 'node:url'
+import { DEFAULT_ZELLE_IGNORE_SENDERS, isIgnoredZelleSender, jobNumbersInMemo, parseZelleAmount, sameMoney, zelleNameMatches } from '../shared/zelleAlert.ts'
 import { jobIdForTapReference, readTapReference, tapAmountMatches, tapChargeSplit, tapReference } from '../shared/tapPay.ts'
 import { assignJobNumbers, nextJobNumber } from '../shared/jobNumber.ts'
 import { TAP_TEST_OPTIONS, tapTestOption } from '../shared/tapTest.ts'
@@ -36,6 +39,8 @@ import type {
   Estimate,
   Invoice,
   UnmatchedPayment,
+  UnmatchedZelle,
+  ZelleAlertRecord,
   TapTestRecord,
   Job,
   JobLine,
@@ -329,6 +334,109 @@ async function notifyCashReceived(data: StoreData, job: Job, amount: number) {
       }),
     })
   }
+}
+
+type ZelleAuto = { senderName: string; transactionNumber: string }
+
+/**
+ * The office Zelle confirmation, shared by the office button and the Chase alert auto-confirm.
+ * Marks the waiting Zelle payment received (or records a new received Zelle payment), issues the invoice,
+ * writes the job activity, queues the CRM event and completes a paid started job.
+ */
+async function confirmZelleInData(data: StoreData, id: string, inputAmount: number | undefined, auto?: ZelleAuto): Promise<{ payment: Payment; amount: number; paid: boolean }> {
+  const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
+  ownJob(data, id)
+  requirePayable(job, data)
+  const amount = inputAmount == null ? jobMoney(data, job).balance : amountOf(inputAmount)
+  assertBalance(data, job, amount)
+  const pending = data.payments.find((payment) => payment.jobId === id && payment.method === 'zelle' && payment.status === 'pending')
+  const payment = pending ?? {
+    id: uid('pay'),
+    jobId: id,
+    method: 'zelle' as const,
+    status: 'succeeded' as const,
+    amount,
+    tip: 0,
+    surcharge: 0,
+    surchargePercent: 0,
+    reference: `ZELLE-${jobCode(job)}-${uid('x').slice(-4).toUpperCase()}`,
+    brand: 'Zelle',
+    last4: '',
+    createdAt: new Date().toISOString(),
+    confirmedAt: new Date().toISOString(),
+    ...actorStamp(),
+  }
+  if (pending) {
+    if (Math.abs(pending.amount - amount) > 0.001) throw new HttpError(400, 'That amount does not match the Zelle payment waiting on this job.')
+    pending.status = 'succeeded'
+    pending.confirmedAt = new Date().toISOString()
+  } else {
+    data.payments.push(payment)
+  }
+  const saved = pending ?? payment
+  if (auto) {
+    saved.autoConfirmed = true
+    saved.zelleTransactionNumber = auto.transactionNumber
+    saved.zelleSenderName = auto.senderName
+    saved.recordedByName = 'Chase Zelle alert'
+    saved.recordedByUserId = null
+  }
+  issueInvoice(data, saved)
+  if (auto) {
+    audit(data, 'payment', `Chase alert auto-confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id} (#${auto.transactionNumber}).`)
+    data.activity.push({
+      id: uid('act'),
+      jobId: id,
+      text: `Zelle $${saved.amount.toFixed(2)} from ${auto.senderName} auto-confirmed from Chase alert #${auto.transactionNumber}`,
+      createdAt: new Date().toISOString(),
+    })
+  } else {
+    audit(data, 'payment', `Office confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id}.`)
+    data.activity.push({
+      id: uid('act'),
+      jobId: id,
+      text: `Zelle received, $${saved.amount.toFixed(2)}. No card surcharge.`,
+      createdAt: new Date().toISOString(),
+    })
+  }
+  await queueCrm(data, {
+    kind: 'payment_recorded',
+    jobId: id,
+    summary: `Zelle received for $${saved.amount.toFixed(2)}.`,
+    customerContact: customerContactFor(job),
+  })
+  await completeIfPaid(data, job, 'Paid job marked completed.')
+  return { payment: saved, amount: saved.amount, paid: jobMoney(data, job).balance <= 0 }
+}
+
+function zelleIgnoreSenders(): string[] {
+  try {
+    const file = fileURLToPath(new URL('../config/zelle-alerts.json', import.meta.url))
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { ignoreSenders?: unknown }
+    if (Array.isArray(parsed.ignoreSenders)) return parsed.ignoreSenders.map((entry) => String(entry)).filter(Boolean)
+  } catch {
+    // Fall back to the built-in list.
+  }
+  return DEFAULT_ZELLE_IGNORE_SENDERS
+}
+
+export type ZelleAlertInput = {
+  senderName?: unknown
+  amount?: unknown
+  sentDate?: unknown
+  transactionNumber?: unknown
+  memo?: unknown
+  gmailMessageId?: unknown
+}
+
+export type ZelleAlertResult = {
+  outcome: 'confirmed' | 'unmatched' | 'ignored' | 'duplicate'
+  transactionNumber: string
+  jobId?: string | null
+  jobCode?: string | null
+  unmatchedId?: string | null
+  reason?: string
+  previousOutcome?: string
 }
 
 async function notifyZelleReceived(data: StoreData, job: Job, amount: number) {
@@ -3118,53 +3226,9 @@ export class Store {
     officeOnly()
     let zelleBackground: { jobId: string; amount: number } | null = null
     return this.update(async (data) => {
-      const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
-      ownJob(data, id)
-      requirePayable(job, data)
-      const amount = input.amount == null ? jobMoney(data, job).balance : amountOf(input.amount)
-      assertBalance(data, job, amount)
-      const pending = data.payments.find((payment) => payment.jobId === id && payment.method === 'zelle' && payment.status === 'pending')
-      const payment = pending ?? {
-        id: uid('pay'),
-        jobId: id,
-        method: 'zelle' as const,
-        status: 'succeeded' as const,
-        amount,
-        tip: 0,
-        surcharge: 0,
-        surchargePercent: 0,
-        reference: `ZELLE-${jobCode(job)}-${uid('x').slice(-4).toUpperCase()}`,
-        brand: 'Zelle',
-        last4: '',
-        createdAt: new Date().toISOString(),
-        confirmedAt: new Date().toISOString(),
-        ...actorStamp(),
-      }
-      if (pending) {
-        if (Math.abs(pending.amount - amount) > 0.001) throw new HttpError(400, 'That amount does not match the Zelle payment waiting on this job.')
-        pending.status = 'succeeded'
-        pending.confirmedAt = new Date().toISOString()
-      } else {
-        data.payments.push(payment)
-      }
-      const saved = pending ?? payment
-      issueInvoice(data, saved)
+      const saved = await confirmZelleInData(data, id, input.amount)
       zelleBackground = { jobId: id, amount: saved.amount }
-      audit(data, 'payment', `Office confirmed Zelle received for $${saved.amount.toFixed(2)} on ${id}.`)
-      data.activity.push({
-        id: uid('act'),
-        jobId: id,
-        text: `Zelle received, $${saved.amount.toFixed(2)}. No card surcharge.`,
-        createdAt: new Date().toISOString(),
-      })
-      await queueCrm(data, {
-        kind: 'payment_recorded',
-        jobId: id,
-        summary: `Zelle received for $${saved.amount.toFixed(2)}.`,
-        customerContact: customerContactFor(job),
-      })
-      await completeIfPaid(data, job, 'Paid job marked completed.')
-      return { payment: clone(saved), money: jobMoney(data, job), paid: jobMoney(data, job).balance <= 0 }
+      return { payment: clone(saved.payment), money: jobMoney(data, must(data.jobs.find((entry) => entry.id === id), 'Job not found.')), paid: saved.paid }
     }).then((saved) => {
       const target = zelleBackground as { jobId: string; amount: number } | null
       if (target) this.trackBackground(this.afterZelleReceived(target.jobId, target.amount))
@@ -4470,6 +4534,194 @@ export class Store {
       attempt.paymentRef = payment.reference
       return tapSuccessPayload(data, jobId, payment.reference, false)
     }).then((saved) => this.sendQueuedTapReceipts(saved))
+  }
+
+  /**
+   * A Chase "You received money with Zelle" alert forwarded by the Gmail routine.
+   * Confirms exactly one matching job through the same path as the office Zelle confirmation,
+   * otherwise records an Unmatched Zelle item for the office. Ignored senders are recorded only.
+   */
+  async processZelleAlert(input: ZelleAlertInput): Promise<{ result: ZelleAlertResult; confirmed: { jobId: string; amount: number } | null }> {
+    const senderName = text(input.senderName, 120)
+    const transactionNumber = text(input.transactionNumber, 60).replace(/\s+/g, '')
+    const memo = text(input.memo, 240)
+    const sentDate = text(input.sentDate, 60)
+    const gmailMessageId = text(input.gmailMessageId, 80)
+    const amount = parseZelleAmount(input.amount)
+    if (!transactionNumber) throw new HttpError(400, 'The Zelle alert needs a transaction number.')
+    if (amount == null) throw new HttpError(400, 'The Zelle alert needs an amount.')
+    const ignoreList = zelleIgnoreSenders()
+    let confirmed: { jobId: string; amount: number } | null = null
+    const result = await this.update(async (data): Promise<ZelleAlertResult> => {
+      if (!Array.isArray(data.zelleAlerts)) data.zelleAlerts = []
+      if (!Array.isArray(data.unmatchedZelle)) data.unmatchedZelle = []
+      const seen = data.zelleAlerts.find((row) => row.transactionNumber === transactionNumber)
+      if (seen) {
+        return { outcome: 'duplicate', transactionNumber, jobId: seen.jobId, unmatchedId: seen.unmatchedId, previousOutcome: seen.outcome }
+      }
+      const record: ZelleAlertRecord = {
+        transactionNumber,
+        gmailMessageId,
+        senderName,
+        amount,
+        sentDate,
+        memo,
+        outcome: 'unmatched',
+        jobId: null,
+        unmatchedId: null,
+        receivedAt: new Date().toISOString(),
+      }
+      data.zelleAlerts.push(record)
+      if (isIgnoredZelleSender(senderName, ignoreList)) {
+        record.outcome = 'ignored'
+        audit(data, 'payment', `Zelle alert #${transactionNumber} from ${senderName} for $${amount.toFixed(2)} is on the ignore list. Recorded only.`)
+        return { outcome: 'ignored', transactionNumber }
+      }
+      const alreadyUsed = data.payments.some((payment) => payment.zelleTransactionNumber === transactionNumber)
+      const openJobs = data.jobs.filter((job) => job.status !== 'cancelled' && jobMoney(data, job).balance > 0.001)
+      // Identity check (Mr. Crowder, Dec 28, 2026): never auto-confirm unless the Zelle sender is the job's linked customer.
+      const linkedCustomer = (job: Job): Customer | null => {
+        if (!job.customerId) return null
+        const found = data.customers.filter((entry) => entry.id === job.customerId)
+        return found.length === 1 ? found[0]! : null
+      }
+      const senderRecords = data.customers.filter((entry) => zelleNameMatches(senderName, entry.name))
+      const senderIsCustomer = (job: Job): string => {
+        const customer = linkedCustomer(job)
+        if (!customer) return `${jobPayCode(job)} has no single linked customer, so the sender cannot be verified.`
+        if (!zelleNameMatches(senderName, customer.name)) return `The sender ${senderName || '(no name)'} is not the customer on ${jobPayCode(job)} (${customer.name}).`
+        if (senderRecords.length > 1) return `The sender name matches ${senderRecords.length} customer records, so it is not clear who paid.`
+        return ''
+      }
+      let target: Job | null = null
+      let reason = ''
+      const memoNumbers = jobNumbersInMemo(memo)
+      const memoJobs = memoNumbers.length > 0 ? data.jobs.filter((job) => typeof job.jobNumber === 'number' && memoNumbers.includes(job.jobNumber)) : []
+      if (memoJobs.length > 0) {
+        // The memo names a job: only that job can be confirmed, and only if the balance and the sender both match.
+        const memoMatches = memoJobs.filter((job) => job.status !== 'cancelled' && sameMoney(jobMoney(data, job).balance, amount))
+        if (memoMatches.length > 1) reason = 'The memo names more than one job with that balance.'
+        else if (memoMatches.length === 0) reason = `The job number in the memo (${memoJobs.map((job) => jobPayCode(job)).join(', ')}) does not have an open balance equal to this amount.`
+        else {
+          const problem = senderIsCustomer(memoMatches[0]!)
+          if (problem) reason = problem
+          else target = memoMatches[0]!
+        }
+      } else {
+        if (senderRecords.length > 1) {
+          reason = `The sender name matches ${senderRecords.length} customer records, so it is not clear who paid.`
+        } else if (senderRecords.length === 1) {
+          const customer = senderRecords[0]!
+          const candidates = openJobs.filter((job) => job.customerId === customer.id && linkedCustomer(job)?.id === customer.id && sameMoney(jobMoney(data, job).balance, amount))
+          if (candidates.length === 1) target = candidates[0]!
+          else if (candidates.length > 1) reason = `${candidates.length} open jobs for this customer have that balance.`
+          else {
+            const openForCustomer = openJobs.filter((job) => job.customerId === customer.id)
+            reason = openForCustomer.length > 0
+              ? `The amount does not match the balance on ${openForCustomer.map((job) => jobPayCode(job)).join(', ')}.`
+              : memoNumbers.length > 0
+                ? 'The job number in the memo was not found, and this customer has no open job.'
+                : 'This customer has no open job.'
+          }
+        } else {
+          const sameAmount = openJobs.filter((job) => sameMoney(jobMoney(data, job).balance, amount))
+          reason = sameAmount.length > 0
+            ? `No customer record matches the sender name. ${sameAmount.length} open job${sameAmount.length === 1 ? ' has' : 's have'} this amount, but the sender is not verified as the customer.`
+            : 'No customer record matches the sender name.'
+        }
+      }
+      if (alreadyUsed) {
+        target = null
+        reason = 'This Chase transaction is already recorded on a payment.'
+      }
+      if (target) {
+        try {
+          const saved = await confirmZelleInData(data, target.id, amount, { senderName, transactionNumber })
+          confirmed = { jobId: target.id, amount: saved.amount }
+          record.outcome = 'confirmed'
+          record.jobId = target.id
+          return { outcome: 'confirmed', transactionNumber, jobId: target.id, jobCode: jobPayCode(target) }
+        } catch (error) {
+          if (!(error instanceof HttpError)) throw error
+          confirmed = null
+          reason = `${jobPayCode(target)} matched, but it could not be confirmed: ${error.message}`
+        }
+      }
+      const row: UnmatchedZelle = {
+        id: uid('zelleum'),
+        senderName,
+        amount,
+        sentDate,
+        transactionNumber,
+        memo,
+        gmailMessageId,
+        reason: reason || 'No open job matches the sender name and amount.',
+        createdAt: new Date().toISOString(),
+      }
+      data.unmatchedZelle.push(row)
+      record.outcome = 'unmatched'
+      record.unmatchedId = row.id
+      audit(data, 'payment', `Unmatched Zelle #${transactionNumber} from ${senderName} for $${amount.toFixed(2)}. ${row.reason}`)
+      return { outcome: 'unmatched', transactionNumber, unmatchedId: row.id, reason: row.reason }
+    })
+    return { result, confirmed }
+  }
+
+  /** Sends the Zelle receipt after an auto-confirm, exactly as after an office confirmation. */
+  sendZelleReceiptAfterConfirm(jobId: string, amount: number) {
+    this.trackBackground(this.afterZelleReceived(jobId, amount))
+  }
+
+  listUnmatchedZelle() {
+    officeOnly()
+    return this.read((data) => clone(data.unmatchedZelle ?? []))
+  }
+
+  /** Office applies an Unmatched Zelle item to a job with the same confirmation the office uses by hand. */
+  async applyUnmatchedZelle(id: string, jobId: string) {
+    officeOnly()
+    let zelleBackground: { jobId: string; amount: number } | null = null
+    return this.update(async (data) => {
+      if (!Array.isArray(data.unmatchedZelle)) data.unmatchedZelle = []
+      const row = must(data.unmatchedZelle.find((entry) => entry.id === id), 'That Unmatched Zelle item is not in the list.')
+      if (!jobId) throw new HttpError(400, 'Pick a job.')
+      if (data.payments.some((payment) => payment.zelleTransactionNumber === row.transactionNumber)) {
+        throw new HttpError(409, 'That Chase transaction is already recorded on a payment.')
+      }
+      const saved = await confirmZelleInData(data, jobId, row.amount, { senderName: row.senderName, transactionNumber: row.transactionNumber })
+      data.unmatchedZelle = data.unmatchedZelle.filter((entry) => entry.id !== id)
+      const record = (data.zelleAlerts ?? []).find((entry) => entry.transactionNumber === row.transactionNumber)
+      if (record) {
+        record.outcome = 'applied'
+        record.jobId = jobId
+        record.unmatchedId = null
+      }
+      audit(data, 'payment', `Office applied Unmatched Zelle #${row.transactionNumber} to ${jobId}.`)
+      zelleBackground = { jobId, amount: saved.amount }
+      const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
+      return { payment: clone(saved.payment), money: jobMoney(data, job), paid: saved.paid }
+    }).then((saved) => {
+      const target = zelleBackground as { jobId: string; amount: number } | null
+      if (target) this.trackBackground(this.afterZelleReceived(target.jobId, target.amount))
+      return saved
+    })
+  }
+
+  /** Office removes an Unmatched Zelle item that is not a customer payment. Nothing is marked paid. */
+  async dismissUnmatchedZelle(id: string) {
+    officeOnly()
+    return this.update((data) => {
+      if (!Array.isArray(data.unmatchedZelle)) data.unmatchedZelle = []
+      const row = must(data.unmatchedZelle.find((entry) => entry.id === id), 'That Unmatched Zelle item is not in the list.')
+      data.unmatchedZelle = data.unmatchedZelle.filter((entry) => entry.id !== id)
+      const record = (data.zelleAlerts ?? []).find((entry) => entry.transactionNumber === row.transactionNumber)
+      if (record) {
+        record.outcome = 'dismissed'
+        record.unmatchedId = null
+      }
+      audit(data, 'payment', `Office dismissed Unmatched Zelle #${row.transactionNumber} from ${row.senderName} for $${row.amount.toFixed(2)}. Nothing was marked paid.`)
+      return { dismissed: true as const, id }
+    })
   }
 
   listUnmatched() {

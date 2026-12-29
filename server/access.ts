@@ -257,6 +257,8 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
     unmatchedPayments: [],
+    unmatchedZelle: [],
+    zelleAlerts: [],
     surchargeRefunds: [],
     auditLog: [],
     calendarOutbox: (data.calendarOutbox ?? []).filter((entry) => jobIds.has(entry.jobId)),

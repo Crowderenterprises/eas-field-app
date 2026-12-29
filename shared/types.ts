@@ -212,6 +212,11 @@ export type Payment = {
   refundedAmount?: number
   /** Set when a card receipt was queued for this payment, so it is never sent twice. */
   receiptQueuedAt?: string
+  /** Zelle confirmed automatically from a Chase alert email. */
+  autoConfirmed?: boolean
+  /** Chase Zelle transaction number. */
+  zelleTransactionNumber?: string
+  zelleSenderName?: string
 }
 
 export type CashHandoff = {
@@ -472,6 +477,33 @@ export type UnmatchedPayment = {
   reason: string
 }
 
+/** A Chase Zelle alert the app could not match to exactly one job. The office applies or dismisses it. */
+export type UnmatchedZelle = {
+  id: string
+  senderName: string
+  amount: number
+  sentDate: string
+  transactionNumber: string
+  memo: string
+  gmailMessageId: string
+  reason: string
+  createdAt: string
+}
+
+/** Every Chase Zelle transaction the app has seen, so the same one is never applied twice. */
+export type ZelleAlertRecord = {
+  transactionNumber: string
+  gmailMessageId: string
+  senderName: string
+  amount: number
+  sentDate: string
+  memo: string
+  outcome: 'confirmed' | 'unmatched' | 'ignored' | 'applied' | 'dismissed'
+  jobId: string | null
+  unmatchedId: string | null
+  receivedAt: string
+}
+
 export type PayRuleChange = {
   id: string
   techId: string
@@ -593,6 +625,8 @@ export type StoreData = {
   processedWebhooks: string[]
   processedStripeIds: string[]
   unmatchedPayments: UnmatchedPayment[]
+  unmatchedZelle?: UnmatchedZelle[]
+  zelleAlerts?: ZelleAlertRecord[]
   tapAttempts: TapAttempt[]
   surchargeRefunds: SurchargeRefund[]
   syncPlan: SyncPlanRow[]

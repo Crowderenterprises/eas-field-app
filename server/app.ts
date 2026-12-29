@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
@@ -112,6 +113,7 @@ function isOpenApi(req: Request) {
   if (req.method === 'POST' && req.path === '/api/highlevel/webhook') return true
   if (req.method === 'POST' && req.path === '/api/estimates/signed') return true
   if (req.method === 'POST' && req.path === '/api/tap/return') return true
+  if (req.method === 'POST' && req.path === '/api/integrations/zelle-alert') return true
   if (req.method === 'POST' && req.path === '/api/client-errors') return true
   return false
 }
@@ -653,6 +655,39 @@ export function createApp(dataFile: string, existing?: Store) {
 
   app.post('/api/jobs/:id/payments/tap-office', asyncRoute(async (req, res) => {
     res.json(await store.markTapPaid(req.params.id, req.body ?? {}))
+  }))
+
+  // Chase Zelle alert forwarded by the Gmail routine. Authenticated by the shared secret header.
+  app.post('/api/integrations/zelle-alert', asyncRoute(async (req, res) => {
+    const expected = process.env.ZELLE_ALERT_SECRET?.trim() ?? ''
+    if (!expected) {
+      res.status(503).json({ error: 'Zelle alerts are not configured.' })
+      return
+    }
+    const given = String(req.get('x-zelle-alert-secret') ?? '').trim()
+    const a = createHash('sha256').update(given).digest()
+    const b = createHash('sha256').update(expected).digest()
+    if (!given || !timingSafeEqual(a, b)) {
+      res.status(401).json({ error: 'Unauthorized' })
+      return
+    }
+    const { result, confirmed } = await store.processZelleAlert(req.body ?? {})
+    if (confirmed) store.sendZelleReceiptAfterConfirm(confirmed.jobId, confirmed.amount)
+    res.json(result)
+  }))
+
+  app.get('/api/unmatched-zelle', asyncRoute(async (_req, res) => {
+    res.json(await store.listUnmatchedZelle())
+  }))
+
+  app.post('/api/unmatched-zelle/:id/apply', asyncRoute(async (req, res) => {
+    requireOfficeZelleConfirm(req)
+    res.json(await store.applyUnmatchedZelle(req.params.id, String(req.body?.jobId ?? '')))
+  }))
+
+  app.post('/api/unmatched-zelle/:id/dismiss', asyncRoute(async (req, res) => {
+    requireOfficeZelleConfirm(req)
+    res.json(await store.dismissUnmatchedZelle(req.params.id))
   }))
 
   app.get('/api/unmatched', asyncRoute(async (_req, res) => {
