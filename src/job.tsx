@@ -204,7 +204,7 @@ export function JobDetail() {
   const started = job.status === 'started' || job.status === 'completed'
   const notes = visitNotes(job.customerNotes, customer?.notes, job.officeNotes)
   const call = customer?.phone ? phoneLink(customer.phone, 'tel') : ''
-  const text = customer?.phone && !dnd ? phoneLink(customer.phone, 'sms') : ''
+  const text = customer?.phone ? phoneLink(customer.phone, 'sms') : ''
   const showDirections = job.status === 'scheduled' || job.status === 'on_my_way'
   const showEstimate = true
   const showSigning = started && hasBefore && !signed
@@ -268,8 +268,8 @@ export function JobDetail() {
         {dnd && session?.role === 'office' && <p className="small">{officeMb ? 'Mister Brush - do not text' : 'Do not text'}</p>}
         {settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
         <div className="show-contact">
-          {call ? <a href={call} data-testid="job-call">Call</a> : <span>Call</span>}
-          {text ? <a href={text} data-testid="job-text">Text</a> : <span>Text</span>}
+          {call ? <a href={call} data-testid="job-call">Call</a> : <span className="disabled" aria-disabled="true">Call</span>}
+          {text ? <a href={text} data-testid="job-text">Text</a> : <span className="disabled" aria-disabled="true">Text</span>}
         </div>
       </section>
 

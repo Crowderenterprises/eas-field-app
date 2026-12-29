@@ -126,7 +126,8 @@ describe('CRM history import', { concurrency: false }, () => {
       assert.equal(brush?.source, 'mister_brush')
       const brushCustomer = boot.customers.find((customer) => customer.id === brush?.customerId)
       assert.match(brushCustomer?.notes ?? '', /Mister Brush/)
-      assert.equal(brushCustomer?.phone, '')
+      assert.equal(brushCustomer?.phone, '4045550177')
+      assert.equal(brushCustomer?.email, '')
       const listed = await store.searchCustomers('Unknown Past')
       assert.equal(listed.results[0]?.jobs.some((job) => job.id === unknown?.id), true)
       const techId = unknown?.techId

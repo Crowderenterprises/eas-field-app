@@ -6631,7 +6631,7 @@ export class Store {
             audit(data, 'crm_sync', `Kept the app contact for ${customer.name}. The HighLevel change was older. No customer message was sent.`)
           } else {
             if (change.name) customer.name = change.name
-            if (!brush && change.phone) customer.phone = change.phone
+            if (change.phone && (!brush || !customer.phone)) customer.phone = change.phone
             if (!brush && change.email?.includes('@') && !change.email.toLowerCase().includes('enterprisescrowder')) customer.email = change.email
             if (brush && !customer.notes.includes('Mister Brush')) customer.notes = `${customer.notes} Mister Brush. Do not message.`.trim()
             audit(data, 'crm_sync', `HighLevel contact ${change.remoteId} applied with last-write-wins. No customer message was sent.`)

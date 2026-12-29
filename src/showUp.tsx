@@ -33,7 +33,7 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   const notes = visitNotes(job.customerNotes, customer?.notes, job.officeNotes)
   const dnd = isDnd(job)
   const call = customer?.phone ? phoneLink(customer.phone, 'tel') : ''
-  const text = customer?.phone && !dnd ? phoneLink(customer.phone, 'sms') : ''
+  const text = customer?.phone ? phoneLink(customer.phone, 'sms') : ''
   const sent = Boolean(job.onMyWaySentAt)
   const started = job.status === 'started' || job.status === 'completed'
 
@@ -121,8 +121,8 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
       {note && !note.startsWith('Not texted') && <p className="small">{note}</p>}
 
       <div className="show-contact">
-        {call ? <a href={call} data-testid={`call-${job.id}`}>Call</a> : <span>Call</span>}
-        {text ? <a href={text} data-testid={`text-${job.id}`}>Text</a> : <span>Text</span>}
+        {call ? <a href={call} data-testid={`call-${job.id}`}>Call</a> : <span className="disabled" aria-disabled="true">Call</span>}
+        {text ? <a href={text} data-testid={`text-${job.id}`}>Text</a> : <span className="disabled" aria-disabled="true">Text</span>}
       </div>
       <ActionError message={save.error} />
     </article>

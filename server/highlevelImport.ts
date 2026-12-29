@@ -798,7 +798,7 @@ export function applyImportedAppointments(
       const next: Customer = {
         id: customerLocal,
         name: contact ? contactName(contact) : (event.title || 'Customer').slice(0, 80),
-        phone: brush ? '' : (contact?.phone || '').slice(0, 30),
+        phone: (contact?.phone || '').slice(0, 30),
         email: brush ? '' : (contact?.email || '').slice(0, 120),
         line1: (contact?.address1 || '').slice(0, 120),
         city: (contact?.city || '').slice(0, 60),
@@ -816,10 +816,10 @@ export function applyImportedAppointments(
       if (contact) {
         const nextName = contactName(contact)
         if (nextName && nextName !== 'Customer' && customer.name !== nextName) customer.name = nextName
+        const nextPhone = (contact.phone || '').slice(0, 30)
+        if (nextPhone && customer.phone !== nextPhone) customer.phone = nextPhone
         if (!brush) {
-          const nextPhone = (contact.phone || '').slice(0, 30)
           const nextEmail = (contact.email || '').slice(0, 120)
-          if (nextPhone && customer.phone !== nextPhone) customer.phone = nextPhone
           if (nextEmail && customer.email !== nextEmail) customer.email = nextEmail
         }
       }

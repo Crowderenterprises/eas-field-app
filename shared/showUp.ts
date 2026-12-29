@@ -120,8 +120,13 @@ export function visitNotes(...parts: Array<string | undefined | null>): string {
 }
 
 export function phoneLink(phone: string, kind: 'tel' | 'sms'): string {
-  const digits = phone.replace(/[^\d+]/g, '')
-  return digits ? `${kind}:${digits}` : ''
+  const raw = phone.trim()
+  const digits = raw.replace(/\D/g, '')
+  if (!digits) return ''
+  if (raw.startsWith('+')) return `${kind}:+${digits}`
+  if (digits.length === 10) return `${kind}:+1${digits}`
+  if (digits.length === 11 && digits.startsWith('1')) return `${kind}:+${digits}`
+  return `${kind}:${digits}`
 }
 
 export function textSentLabel(iso: string): string {

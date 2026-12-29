@@ -392,6 +392,7 @@ label.field, div.field { display: flex; flex-direction: column; gap: 6px; font-w
 .show-alt { font-weight: 750; color: var(--navy); }
 .show-contact { display: flex; gap: 16px; }
 .show-contact a, .show-contact span { font-weight: 750; color: var(--navy); min-height: 44px; display: inline-flex; align-items: center; }
+.show-contact span { color: var(--muted, #5c6b77); opacity: 0.5; cursor: not-allowed; }
 .show-sent { font-weight: 750; }
 .btn.tap-launch.secondary { background: var(--card); color: var(--navy); border: 2px solid var(--navy); }
 .show-scheduled { background: var(--scheduled-bg); color: var(--ink); }

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { customerMessageSkip, navigateLinks, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
+import { customerMessageSkip, navigateLinks, onMyWayAlreadyHandled, onMyWayEmailHtml, onMyWaySms, ON_MY_WAY_EMAIL_SUBJECT, phoneLink, showUpChip, smsSendAllowed } from '../shared/showUp.ts'
 import { createApp } from './app.ts'
 import { Store } from './store.ts'
 
@@ -78,6 +78,12 @@ describe('showing up', () => {
     assert.equal(showUpChip({ status: 'started', signed: false, paid: false }), 'In progress')
     assert.equal(showUpChip({ status: 'started', signed: true, paid: false }), 'Signed')
     assert.equal(showUpChip({ status: 'completed', signed: true, paid: true }), 'Paid')
+    assert.equal(phoneLink('(305) 784-8543', 'tel'), 'tel:+13057848543')
+    assert.equal(phoneLink('(305) 784-8543', 'sms'), 'sms:+13057848543')
+    assert.equal(phoneLink('+16783007511', 'tel'), 'tel:+16783007511')
+    assert.equal(phoneLink('1-404-555-0100', 'sms'), 'sms:+14045550100')
+    assert.equal(phoneLink('', 'tel'), '')
+    assert.equal(phoneLink('---', 'sms'), '')
   })
 
   test('on my way does not text in the sample demo, a second tap does not send again, and arrival needs no checklist', async () => {

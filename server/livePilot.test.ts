@@ -342,9 +342,10 @@ describe('live pilot', { concurrency: false }, () => {
       assert.ok(brush)
       const dryer = jobs.find((job) => job.source === 'direct')
       assert.equal(dryer?.lines[0].price, 69)
-      const customer = (boot.customers as { name: string; notes: string; phone: string }[]).find((row) => row.name === 'Brush Customer')
+      const customer = (boot.customers as { name: string; notes: string; phone: string; email?: string }[]).find((row) => row.name === 'Brush Customer')
       assert.match(customer?.notes ?? '', /Mister Brush - do not text/)
-      assert.equal(customer?.phone, '')
+      assert.equal(customer?.phone, '4045550101')
+      assert.equal(customer?.email, '')
       assert.equal(requested.some((url) => url.includes(BLOCKED_CALENDAR_ID)), false)
       const blockedOnly = applyImportedAppointments(createSeed('2026-12-26'), [{
         id: 'appt_blocked',
