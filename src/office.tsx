@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
@@ -96,6 +96,8 @@ function JobLine({ job, note }: { job: Job; note: string }) {
   )
 }
 
+const TeamLiveMap = lazy(() => import('./teamLiveMap.tsx').then((module) => ({ default: module.TeamLiveMap })))
+
 export function Dispatch() {
   usePage('Dispatch')
   const { data, patchLocal, reload } = useData()
@@ -161,6 +163,11 @@ export function Dispatch() {
         <strong>{formatDay(date)}</strong>
         <button className="btn secondary inline" type="button" onClick={() => move(addDays(date, 1))}>Next</button>
       </div>
+      {(session?.role === 'owner' || session?.role === 'dispatcher') && (
+        <Suspense fallback={<div className="card muted">Loading team live map…</div>}>
+          <TeamLiveMap />
+        </Suspense>
+      )}
       <div className="chips phone-only">
         <button type="button" className="chip" onClick={() => setFilter('all')}>All</button>
         {columns.map((column) => (

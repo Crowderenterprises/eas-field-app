@@ -13,6 +13,7 @@ import { CatalogScreen, Dashboard, Dispatch, DispatcherJobs, JobForm, OfficeMone
 import { ErrorLogPage, ProblemReportsPage, ReportProblemPage } from './support.tsx'
 import { CustomersPage } from './customers.tsx'
 import { useSession } from './session.tsx'
+import { LocationTracker } from './locationTracker.tsx'
 import { signedInHome, signedOutPath, sessionUsable } from '../shared/signIn.ts'
 import { LoadError, Loading, OfficeChrome, PageState, TechChrome } from './ui.tsx'
 
@@ -53,6 +54,7 @@ function TechLayout() {
   return (
     <PageState>
       <TechChrome>
+        <LocationTracker />
         <Outlet />
       </TechChrome>
     </PageState>

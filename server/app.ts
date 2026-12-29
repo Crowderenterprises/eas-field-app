@@ -15,6 +15,7 @@ import { stripHomeAddress, stripHomeKeys } from '../shared/homePrivacy.ts'
 import { dispatcherMayCall, dispatcherMayOpenPage, stripMoney } from './dispatchScope.ts'
 import { HttpError, Store } from './store.ts'
 import { lookupGeocode, lookupRoute } from './routeLookup.ts'
+import { liveLocationsFor, registerLocationRoutes } from './locations.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -827,6 +828,8 @@ export function createApp(dataFile: string, existing?: Store) {
   app.post('/api/settlements', asyncRoute(async (req, res) => {
     res.json(await store.markSettlement(String(req.body?.start ?? ''), String(req.body?.end ?? '')))
   }))
+
+  registerLocationRoutes(app, liveLocationsFor(store))
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'Not found.' })

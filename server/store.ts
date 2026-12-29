@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import type { LocationHost } from './locations.ts'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { effectiveSurchargePercent, payOverTimeAvailable, proportionalSurchargeRefund, surchargeAppliesToMethod, surchargeForFunding, surchargePlanFromEnv, type CardFunding, type SurchargeChannel } from '../shared/billing.ts'
@@ -1786,6 +1787,23 @@ export class Store {
       () => undefined,
     )
     return task
+  }
+
+  /** Separate, small storage for today's technician locations; never rewrites the live document. */
+  locationHost(): LocationHost {
+    return {
+      backend: this.backend,
+      file: this.file,
+      snapshot: (fn) => this.read(fn),
+      database: (fn) => {
+        const task = this.queue.then(async () => {
+          if (!this.db) throw new Error('Could not use the database. The connection is missing.')
+          return fn(this.db as Db)
+        })
+        this.queue = task.then(() => undefined, () => undefined)
+        return task
+      },
+    }
   }
 
   /** One photo, only if this viewer can see its job. */

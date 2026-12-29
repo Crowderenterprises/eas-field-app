@@ -4,6 +4,7 @@ import { createApp } from './app.ts'
 import { bootErrorMessage, bootErrorStatus, bootLog } from './bootLog.ts'
 import { pullIntervalMs, pullIntervalSeconds } from './highlevelPull.ts'
 import { Store } from './store.ts'
+import { liveLocationsFor } from './locations.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dataFile = process.env.DATA_FILE || path.join(root, 'data', 'store.json')
@@ -49,4 +50,21 @@ if (process.env.HIGHLEVEL_TOKEN && process.env.HIGHLEVEL_LOCATION_ID && pullSeco
   }, pullIntervalMs()).unref()
 } else {
   bootLog('startup-pull', { status: 'skipped', reason: 'highlevel-not-configured' })
+}
+
+const locations = liveLocationsFor(store)
+locations.start()
+
+let shuttingDown = false
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.once(signal, () => {
+    if (shuttingDown) return
+    shuttingDown = true
+    locations.stop()
+    const timeout = setTimeout(() => process.exit(0), 5000)
+    timeout.unref()
+    void locations.flush()
+      .catch(() => console.error('Could not save technician locations during shutdown.'))
+      .finally(() => process.exit(0))
+  })
 }

@@ -940,3 +940,76 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
   .users-actions { width: 100%; }
   .users-actions .btn { flex: 1; }
 }
+
+/* Live technician locations */
+.location-consent {
+  margin: 12px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--teal);
+  background: var(--card);
+  border-radius: 14px;
+}
+.location-indicator {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 8px 0;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: var(--mint);
+  color: var(--ink);
+  font-size: 0.8rem;
+  font-weight: 600;
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.location-indicator.location-off { background: var(--band); color: var(--muted); font-weight: 500; }
+.location-indicator button { padding: 2px; text-decoration: underline; color: var(--ink); }
+.team-live { border: 1px solid var(--line); border-radius: 16px; background: var(--card); min-width: 0; }
+.team-live h2 { font-size: 1.2rem; }
+.team-live-canvas { height: 340px; isolation: isolate; }
+.team-live-icon { display: flex; align-items: center; justify-content: center; border: 0; background: transparent; }
+.team-live-pin {
+  position: relative;
+  max-width: 160px;
+  box-sizing: border-box;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: #1b6f6b;
+  color: #fff;
+  border: 2px solid #fff;
+  box-shadow: 0 2px 7px rgba(0,0,0,.3);
+  text-align: center;
+  line-height: 1.15;
+}
+.team-live-pin strong, .team-live-pin small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.team-live-pin strong { font-size: 13px; }
+.team-live-pin small { font-size: 11px; }
+.team-live-pin.stale { background: #6b7280; }
+.team-live-dot {
+  position: absolute;
+  bottom: -7px;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translateX(-50%) rotate(45deg);
+  background: inherit;
+}
+.team-live-list { list-style: none; padding: 0; margin: 0; }
+.team-live-list li { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.team-live-list li:last-child { padding-bottom: 0; }
+.team-live-list li.stale, .team-live-list li.stale a { color: #777f86; }
+.team-live-name { padding: 0; font-weight: 750; text-align: left; }
+.team-live-list li:not(.stale) .team-live-name::before {
+  content: '';
+  display: inline-block;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: #1f9d68;
+  margin-right: 7px;
+}
+.team-live-seen { flex: none; margin-left: 8px; }

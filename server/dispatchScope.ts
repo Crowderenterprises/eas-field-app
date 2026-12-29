@@ -116,6 +116,7 @@ export function scopeDispatcher(data: StoreData): StoreData {
 
 export function dispatcherMayCall(method: string, pathName: string) {
   if (pathName === '/api/bootstrap' || pathName === '/api/office/customers' || pathName === '/api/route' || pathName === '/api/geocode') return method === 'GET'
+  if (pathName === '/api/locations') return method === 'GET'
   if (pathName === '/api/health' || pathName === '/api/auth' || pathName === '/api/readiness') return method === 'GET'
   if (pathName === '/api/dispatch/reorder' && method === 'POST') return true
   if (pathName === '/api/estimates/check-pending' && method === 'POST') return true
