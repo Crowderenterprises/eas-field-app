@@ -298,6 +298,12 @@ function applyCrmStatus(job: Job, next: JobStatus, data?: StoreData) {
   job.status = next
 }
 
+function mentionsCrmJob(body: string, identifier: string) {
+  if (!identifier) return false
+  const escaped = identifier.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&')
+  return new RegExp('(?<![A-Za-z0-9_-])' + escaped + '(?![A-Za-z0-9_-])').test(body)
+}
+
 export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: string[], notes: string[]) {
   const link = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.remoteId === contactId)
   if (!link) return
@@ -337,15 +343,26 @@ export function applyCrmTagsAndNotes(data: StoreData, contactId: string, tags: s
         data.payments.push(row)
       }
     }
-    const signedNote = notes.some((body) => /estimate-signed|signed document|signed estimate|service agreement signed/i.test(body) && (body.includes(job.id) || body.includes('EAS job')))
-    if ((lower.includes('estimate-signed') || signedNote) && !job.paySignedAt) {
+    // Contact-wide CRM tags must not rewrite closed or paid jobs.
+    const openJobs = jobs.filter((entry) => entry.status !== 'completed' && entry.status !== 'cancelled')
+    const crmInferenceAllowed = job.status !== 'completed' && job.status !== 'cancelled' &&
+      !data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')
+    const soleOpenJob = openJobs.length === 1 && openJobs[0].id === job.id
+    const isMisterBrush = job.source === 'mister_brush'
+    const namesThisJob = (body: string) => mentionsCrmJob(body, job.id) || mentionsCrmJob(body, jobPayCode(job))
+    const signedNote = notes.some((body) => /estimate-signed|signed document|signed estimate|service agreement signed/i.test(body) &&
+      (isMisterBrush ? namesThisJob(body) : (body.includes(job.id) || body.includes('EAS job'))))
+    const signed = (lower.includes('estimate-signed') && soleOpenJob && !isMisterBrush) || signedNote
+    if (crmInferenceAllowed && signed && !job.paySignedAt) {
       job.paySignedAt = new Date().toISOString()
       job.paySignName = job.paySignName || 'Signed in CRM'
       if (!job.paySignDataUrl) job.paySignDataUrl = 'data:image/png;base64,crm'
     }
     const paidTag = lower.includes('paid-card') || lower.includes('paid-zelle') || lower.includes('paid-tap') || lower.includes('paid-cash')
-    const notePaid = notes.some((body) => /paid-(card|zelle|tap|cash)/i.test(body) && (body.includes(job.id) || jobs.length === 1))
-    if ((paidTag && (jobs.length === 1 || Boolean(note))) || notePaid) {
+    const notePaid = notes.some((body) => /paid-(card|zelle|tap|cash)/i.test(body) &&
+      (isMisterBrush ? namesThisJob(body) : (body.includes(job.id) || jobs.length === 1)))
+    const paidFromTag = paidTag && soleOpenJob && !isMisterBrush
+    if (crmInferenceAllowed && (paidFromTag || notePaid)) {
       if (!data.payments.some((payment) => payment.jobId === job.id && payment.status === 'succeeded')) {
         const blob = `${lower.join(' ')} ${notes.join(' ')}`.toLowerCase()
         data.payments.push({
