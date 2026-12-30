@@ -126,10 +126,11 @@ async function postMessage(fetchImpl: typeof fetch, token: string, body: Record<
     const res = await fetchImpl(`${API}/conversations/messages`, {
       method: 'POST', headers: headers(token), body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
     })
-    const payload = await res.json().catch(() => ({})) as { messageId?: string }
-    return { ok: res.ok, messageId: payload.messageId ?? '' }
+    const payload = await res.json().catch(() => ({})) as { messageId?: string; message?: unknown; error?: unknown }
+    const error = res.ok ? '' : `${res.status} ${String(Array.isArray(payload.message) ? payload.message.join('; ') : payload.message ?? payload.error ?? '')}`.trim().slice(0, 200)
+    return { ok: res.ok, messageId: payload.messageId ?? '', error }
   } catch {
-    return { ok: false, messageId: '' }
+    return { ok: false, messageId: '', error: 'network error' }
   }
 }
 
@@ -191,8 +192,8 @@ export async function sendMisterBrushPaidInvoice(input: {
   }
 
   const message = paidInvoiceMessage(customer.name, payment)
-  let sms = { ok: false, messageId: '' }
-  let mail = { ok: false, messageId: '' }
+  let sms = { ok: false, messageId: '', error: '' }
+  let mail = { ok: false, messageId: '', error: '' }
   try {
     if (canText) sms = await postMessage(fetchImpl, token, { type: 'SMS', contactId, message, fromNumber: FROM_NUMBER, toNumber: phone })
     if (canEmail) {
@@ -207,10 +208,12 @@ export async function sendMisterBrushPaidInvoice(input: {
   }
   const channels = [canText ? (sms.ok ? 'text' : 'text failed') : '', canEmail ? (mail.ok ? 'email' : 'email failed') : ''].filter(Boolean)
   const anySent = sms.ok || mail.ok
+  const errors = [canText && !sms.ok && sms.error ? `text: ${sms.error}` : '', canEmail && !mail.ok && mail.error ? `email: ${mail.error}` : ''].filter(Boolean)
+  if (errors.length) console.error(`Mister Brush paid invoice send problem for job ${job.id}: ${errors.join(' | ')}`)
   await addNote(fetchImpl, token, contactId, `EAS job ${job.id}: paid invoice for Stripe payment ${payment.reference} ${anySent ? `sent by ${channels.join(' and ')}` : 'could not be sent'} (Mister Brush, owner-approved invoice only). DND ${restored.ok ? 'restored as before' : 'RESTORE FAILED - check DND and tags'}.`)
   return {
     status: anySent ? 'sent' : 'failed',
-    detail: `Paid invoice ${channels.join(' and ') || 'not sent'}. DND ${restored.ok ? 'restored' : 'RESTORE FAILED'}.`,
+    detail: `Paid invoice ${channels.join(' and ') || 'not sent'}.${errors.length ? ` (${errors.join('; ')})` : ''} DND ${restored.ok ? 'restored' : 'RESTORE FAILED'}.`,
     texted: sms.ok,
     emailed: mail.ok,
     smsMessageId: sms.messageId,
