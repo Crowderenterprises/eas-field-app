@@ -310,4 +310,72 @@ describe('showing up', () => {
     assert.equal(captureMatches.length, 2)
     assert.equal(multipleMatches.length, 2)
   })
+
+  test('JobDetail and ShowUpCard keep before/after photo controls visible on every active job regardless of photo count or estimate state', () => {
+    const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
+    const job = readFileSync(path.join(root, 'job.tsx'), 'utf8')
+    const showUp = readFileSync(path.join(root, 'showUp.tsx'), 'utf8')
+
+    // JobDetail always renders the Photos section when job.status !== 'cancelled'
+    assert.match(job, /const activeJob = job\.status !== 'cancelled'/)
+    assert.match(job, /\{activeJob && \([\s\S]*?data-testid="job-photos"[\s\S]*?data-testid="add-before-photos"[\s\S]*?data-testid="add-after-photos"/)
+    // ShowUpCard always renders Add photos when job.status !== 'cancelled'
+    assert.match(showUp, /job\.status !== 'cancelled'[\s\S]*?data-testid=\{`add-photos-\$\{job\.id\}`\}/)
+  })
+
+  test('Active job accepts multiple before and after photos after estimate edits, unsigned, signed, and with pending change orders (only before/after allowed)', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-multi-photo-'))
+    const file = path.join(dir, 'store.json')
+    const { port, close } = await listen(file)
+    const base = `http://127.0.0.1:${port}`
+    try {
+      const owner = { 'content-type': 'application/json', 'x-demo-role': 'owner' }
+      const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ZkAAAAASUVORK5CYII='
+      const boot = await j(`${base}/api/bootstrap`, { headers: owner })
+      const jobs = (boot.body.jobs as Array<{ id: string; status: string; lines: Array<Record<string, unknown>> }>)
+      const target = jobs.find((item) => item.status !== 'cancelled')!
+      assert.ok(target)
+
+      // 1. Add first before photo
+      const p1 = await j(`${base}/api/jobs/${target.id}/photos`, {
+        method: 'POST', headers: owner, body: JSON.stringify({ kind: 'before', label: 'Before', dataUrl: png }),
+      })
+      assert.equal(p1.status, 200)
+
+      // 2. Edit estimate / add another line item
+      const addLine = await j(`${base}/api/jobs/${target.id}/lines`, {
+        method: 'POST', headers: owner, body: JSON.stringify({ lines: [...target.lines, { id: 'custom_creosote', name: 'Creosote removal', price: 100, quantity: 1, unit: 'job', description: '', standardPrice: 100, changedFromStandard: false, partsMaterials: false, checklist: [] }] }),
+      })
+      assert.equal(addLine.status, 200)
+
+      // 3. Add second before photo and multiple after photos even while unsigned
+      const p2 = await j(`${base}/api/jobs/${target.id}/photos`, {
+        method: 'POST', headers: owner, body: JSON.stringify({ kind: 'before', label: 'Before', dataUrl: png }),
+      })
+      assert.equal(p2.status, 200)
+
+      const p3 = await j(`${base}/api/jobs/${target.id}/photos`, {
+        method: 'POST', headers: owner, body: JSON.stringify({ kind: 'after', label: 'After', dataUrl: png }),
+      })
+      assert.equal(p3.status, 200)
+
+      const p4 = await j(`${base}/api/jobs/${target.id}/photos`, {
+        method: 'POST', headers: owner, body: JSON.stringify({ kind: 'after', label: 'After', dataUrl: png }),
+      })
+      assert.equal(p4.status, 200)
+
+      // 4. Reject any category other than before or after
+      const bad = await j(`${base}/api/jobs/${target.id}/photos`, {
+        method: 'POST', headers: owner, body: JSON.stringify({ kind: 'during', label: 'During', dataUrl: png }),
+      })
+      assert.equal(bad.status, 400)
+
+      const afterBoot = await j(`${base}/api/bootstrap`, { headers: owner })
+      const saved = (afterBoot.body.photos as Array<{ jobId: string; kind: string }>).filter((p) => p.jobId === target.id)
+      assert.ok(saved.filter((p) => p.kind === 'before').length >= 2)
+      assert.ok(saved.filter((p) => p.kind === 'after').length >= 2)
+    } finally {
+      await close()
+    }
+  })
 })

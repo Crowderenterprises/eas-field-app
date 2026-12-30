@@ -199,8 +199,11 @@ export function JobDetail() {
   const dnd = isDnd(job)
   const officeMb = session?.role === 'office' && job.source === 'mister_brush'
   const photos = data.photos.filter((photo) => photo.jobId === job.id)
-  const hasBefore = photos.some((photo) => photo.kind === 'before')
-  const hasAfter = photos.some((photo) => photo.kind === 'after')
+  const beforeCount = photos.filter((photo) => photo.kind === 'before').length
+  const afterCount = photos.filter((photo) => photo.kind === 'after').length
+  const hasBefore = beforeCount > 0
+  const hasAfter = afterCount > 0
+  const activeJob = job.status !== 'cancelled'
   const signed = jobIsSigned(data, job)
   const pendingOrder = pendingChangeOrder(data, job.id)
   const started = job.status === 'started' || job.status === 'completed'
@@ -341,6 +344,20 @@ export function JobDetail() {
           {!signed && <Link className="btn" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="send-estimate">Send estimate</Link>}
         </section>
       )}
+      {activeJob && (
+        <section className="card stack" data-testid="job-photos">
+          <div className="between">
+            <strong>Photos</strong>
+            <span className="small muted" data-testid="job-photos-count">Before: {beforeCount} · After: {afterCount}</span>
+          </div>
+          <Link className="btn secondary" to={`/jobs/${job.id}/photos?kind=before`} data-testid="add-before-photos">
+            {beforeCount > 0 ? 'Add more before photos' : 'Add before photos'}
+          </Link>
+          <Link className="btn secondary" to={`/jobs/${job.id}/photos?kind=after`} data-testid="add-after-photos">
+            {afterCount > 0 ? 'Add more after photos' : 'Add after photos'}
+          </Link>
+        </section>
+      )}
       {pendingOrder && showEstimate && (
         <section className="card stack" data-testid="change-order-pending">
           <strong>Change order CO{pendingOrder.number} needs a signature</strong>
@@ -455,7 +472,11 @@ export function PhotosPage() {
   const save = useSave()
   const [error, setError] = useState<string | null>(null)
   const [progress, setProgress] = useState<string | null>(null)
+  const job = data.jobs.find((item) => item.id === id)
+  const cancelled = job?.status === 'cancelled'
   const photos = data.photos.filter((photo) => photo.jobId === id)
+  const beforeCount = photos.filter((photo) => photo.kind === 'before').length
+  const afterCount = photos.filter((photo) => photo.kind === 'after').length
   const focus = params.get('kind') === 'after' ? 'after' : 'before'
 
   async function onFiles(kind: 'before' | 'after', fileList: FileList | null) {
@@ -482,8 +503,15 @@ export function PhotosPage() {
 
   return (
     <div className="pad stack" data-testid="photos-page">
+      {cancelled ? (
+        <p className="muted" data-testid="photos-cancelled">Cancelled jobs cannot add new photos.</p>
+      ) : (
+        <>
       <section className="card stack" data-testid="before-photos-section">
-        <strong>Before photos</strong>
+        <div className="between">
+          <strong>Before photos</strong>
+          <span className="small muted" data-testid="before-photos-count">{beforeCount}</span>
+        </div>
         <label className={focus === 'before' ? 'btn tap-launch' : 'btn'} data-testid="take-before-photo">
           Take photo
           <input
@@ -512,7 +540,10 @@ export function PhotosPage() {
         </label>
       </section>
       <section className="card stack" data-testid="after-photos-section">
-        <strong>After photos</strong>
+        <div className="between">
+          <strong>After photos</strong>
+          <span className="small muted" data-testid="after-photos-count">{afterCount}</span>
+        </div>
         <label className={focus === 'after' ? 'btn tap-launch' : 'btn'} data-testid="take-after-photo">
           Take photo
           <input
@@ -540,6 +571,8 @@ export function PhotosPage() {
           />
         </label>
       </section>
+        </>
+      )}
       {progress && <p className="small muted" data-testid="photo-progress">{progress}</p>}
       <ActionError message={error || save.error} />
       <Link className="btn secondary" to={`/jobs/${id}`}>Back to the job</Link>

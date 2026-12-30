@@ -98,6 +98,11 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
       {started && (
         <Link className="btn secondary" to={`/jobs/${job.id}/items`} data-testid={`add-item-${job.id}`}>Add item</Link>
       )}
+      {job.status !== 'cancelled' && (
+        <Link className="btn secondary" to={`/jobs/${job.id}/photos?kind=${hasBefore && !hasAfter ? 'after' : 'before'}`} data-testid={`add-photos-${job.id}`}>
+          {photos.length > 0 ? `Add photos (${photos.length})` : 'Add photos'}
+        </Link>
+      )}
 
       {(job.status === 'scheduled' || job.status === 'on_my_way') && (
         <>
