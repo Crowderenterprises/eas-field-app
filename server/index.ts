@@ -2,6 +2,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApp } from './app.ts'
 import { bootErrorMessage, bootErrorStatus, bootLog } from './bootLog.ts'
+import { estimatesConfigured } from './estimatesApi.ts'
 import { pullIntervalMs, pullIntervalSeconds } from './highlevelPull.ts'
 import { Store } from './store.ts'
 import { liveLocationsFor } from './locations.ts'
@@ -52,6 +53,27 @@ if (process.env.HIGHLEVEL_TOKEN && process.env.HIGHLEVEL_LOCATION_ID && pullSeco
   }, pullIntervalMs()).unref()
 } else {
   bootLog('startup-pull', { status: 'skipped', reason: 'highlevel-not-configured' })
+}
+
+const signaturePollSeconds = (() => {
+  const raw = Number(process.env.ESTIMATE_SIGNATURE_POLL_SECONDS)
+  return Number.isFinite(raw) && raw >= 0 ? raw : 60
+})()
+if (estimatesConfigured() && signaturePollSeconds > 0) {
+  let checkingSignatures = false
+  const runSignaturePoll = () => {
+    if (checkingSignatures) return
+    checkingSignatures = true
+    void store.checkPendingSignatures()
+      .then((result) => {
+        if (result.signed > 0) bootLog('pending-signatures', { status: 'ok', checked: result.checked, signed: result.signed })
+      })
+      .catch((error: unknown) => {
+        bootLog('pending-signatures', { status: 'error', statusCode: bootErrorStatus(error), message: bootErrorMessage(error) })
+      })
+      .finally(() => { checkingSignatures = false })
+  }
+  setInterval(runSignaturePoll, signaturePollSeconds * 1000).unref()
 }
 
 const locations = liveLocationsFor(store)

@@ -2486,6 +2486,7 @@ export class Store {
       completedAt: existing?.completedAt ?? null,
       jobNumber: existing?.jobNumber ?? null,
       estimateSignToken: existing?.estimateSignToken ?? '',
+      ...(existing?.estimateSignCreatedAt ? { estimateSignCreatedAt: existing.estimateSignCreatedAt } : {}),
       estimateSignUrl: existing?.estimateSignUrl ?? '',
       estimateRemoteId: existing?.estimateRemoteId ?? '',
       estimateRemoteNumber: existing?.estimateRemoteNumber ?? '',
@@ -7287,15 +7288,30 @@ export class Store {
     })
   }
 
-  /** Checks the estimates site for jobs whose signing link went out but is not signed yet, so a remote signature shows up without opening the job. */
-  async checkPendingSignatures(fetchImpl: typeof fetch = globalThis.fetch) {
+  /** Checks the estimates site for jobs whose signing link exists (even if sending was blocked or done outside the app) and is not signed yet. */
+  async checkPendingSignatures(fetchImpl: typeof fetch = globalThis.fetch, nowMs: number = Date.now()) {
     if (!estimatesConfigured()) return { checked: 0, signed: 0 }
-    const today = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    const cutoffMs = nowMs - 30 * 24 * 60 * 60 * 1000
+    const tokenTimeMs = (job: Job): number => {
+      if (job.estimateSignCreatedAt) {
+        const parsed = Date.parse(job.estimateSignCreatedAt)
+        if (Number.isFinite(parsed)) return parsed
+      }
+      const candidates = [
+        job.updatedAt ? Date.parse(job.updatedAt) : Number.NaN,
+        job.createdAt ? Date.parse(job.createdAt) : Number.NaN,
+        job.date ? Date.parse(`${job.date}T12:00:00Z`) : Number.NaN,
+      ].filter((value) => Number.isFinite(value))
+      return candidates.length ? Math.max(...candidates) : 0
+    }
     const pending = await this.read((data) => data.jobs
-      .filter((job) => job.estimateSignToken && job.estimateRemoteStatus !== 'approved' && !job.remoteSignedAt && !(job.paySignedAt && job.paySignName))
-      .filter((job) => job.status !== 'cancelled' && job.date >= today)
+      .filter((job) => Boolean(job.estimateSignToken) && job.estimateRemoteStatus !== 'approved' && !job.remoteSignedAt && !(job.paySignedAt && job.paySignName))
+      .filter((job) => job.status !== 'cancelled' && job.status !== 'completed')
+      .map((job) => ({ id: job.id, token: job.estimateSignToken, sortMs: tokenTimeMs(job) }))
+      .filter((item) => item.sortMs >= cutoffMs)
+      .sort((a, b) => b.sortMs - a.sortMs)
       .slice(0, 15)
-      .map((job) => ({ id: job.id, token: job.estimateSignToken })))
+      .map(({ id, token }) => ({ id, token })))
     const found: { id: string; remote: Awaited<ReturnType<typeof readRemoteEstimate>>; signatureDataUrl: string }[] = []
     for (const item of pending) {
       try {
@@ -7325,14 +7341,21 @@ export class Store {
   }
 
   async applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string; signerIp?: string; signatureDataUrl?: string }, fetchImpl: typeof fetch = globalThis.fetch) {
+    const token = input.token?.trim() ?? ''
+    const estimateNumber = input.estimateNumber?.trim() ?? ''
+    const contactId = input.contactId?.trim() ?? ''
     const match = await this.read((data) => {
-      const job = data.jobs.find((entry) => (
-        (input.token && entry.estimateSignToken === input.token)
-        || (input.estimateNumber && entry.estimateRemoteNumber === input.estimateNumber)
-        || (input.contactId && data.crmLinks?.some((link) => link.kind === 'contact' && link.remoteId === input.contactId && link.localId === entry.customerId))
-      ))
+      const byToken = token ? data.jobs.find((entry) => entry.estimateSignToken === token) : undefined
+      const byNumber = !byToken && estimateNumber ? data.jobs.find((entry) => entry.estimateRemoteNumber === estimateNumber) : undefined
+      const byContact = !byToken && !byNumber && contactId
+        ? (() => {
+            const matches = data.jobs.filter((entry) => data.crmLinks?.some((link) => link.kind === 'contact' && link.remoteId === contactId && link.localId === entry.customerId))
+            return matches.find((entry) => Boolean(entry.estimateSignToken) && entry.estimateRemoteStatus !== 'approved' && !entry.remoteSignedAt) ?? matches[0]
+          })()
+        : undefined
+      const job = byToken ?? byNumber ?? byContact
       if (!job) throw new HttpError(404, 'No job matches that signed estimate.')
-      return { jobId: job.id, token: job.estimateSignToken }
+      return { jobId: job.id, token: job.estimateSignToken || token }
     })
     let signatureDataUrl = input.signatureDataUrl ?? ''
     let signerIp = input.signerIp ?? ''
@@ -7409,6 +7432,7 @@ export class Store {
       const live = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       if (remote && !live.estimateSignToken) {
         live.estimateSignToken = remote.token
+        live.estimateSignCreatedAt = new Date().toISOString()
         live.estimateSignUrl = remote.url
         live.estimateRemoteId = remote.id
         live.estimateRemoteNumber = remote.number
@@ -7435,6 +7459,7 @@ export class Store {
       const live = data.jobs.find((entry) => entry.id === jobId)
       if (!live || live.estimateSignToken) return
       live.estimateSignToken = remote.token
+      live.estimateSignCreatedAt = new Date().toISOString()
       live.estimateSignUrl = remote.url
       live.estimateRemoteId = remote.id
       live.estimateRemoteNumber = remote.number

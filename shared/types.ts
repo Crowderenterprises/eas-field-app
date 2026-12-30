@@ -154,6 +154,7 @@ export type Job = {
   completedAt?: string | null
   jobNumber?: number | null
   estimateSignToken: string
+  estimateSignCreatedAt?: string | null
   estimateSignUrl: string
   estimateRemoteId: string
   estimateRemoteNumber: string

@@ -653,7 +653,7 @@ export function createApp(dataFile: string, existing?: Store) {
       return
     }
     const signPage = String(req.body?.signPageUrl ?? '')
-    const signToken = signPage.split('/e/')[1] ?? ''
+    const signToken = String(req.body?.token ?? '').trim() || (signPage.split('/e/')[1] ?? '').split(/[/?#]/)[0]?.trim() || ''
     const signatureRaw = String(req.body?.signaturePng ?? req.body?.signature_png ?? req.body?.signatureDataUrl ?? '')
     res.json(await store.applySignedEstimate({
       contactId: String(req.body?.contactId ?? ''),

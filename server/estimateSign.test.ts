@@ -273,4 +273,166 @@ describe('estimate PDF and remote signing', { concurrency: false }, () => {
       }
     }
   })
+
+  test('checkPendingSignatures polls DND-blocked jobs without documentSends rows, skips completed/cancelled/stale (>30d), and webhook matches token before contactId', async () => {
+    const previous = {
+      SAMPLE_DATA: process.env.SAMPLE_DATA,
+      HIGHLEVEL_SEND: process.env.HIGHLEVEL_SEND,
+      HIGHLEVEL_TOKEN: process.env.HIGHLEVEL_TOKEN,
+      HIGHLEVEL_LOCATION_ID: process.env.HIGHLEVEL_LOCATION_ID,
+      EAS_ESTIMATES_API_KEY: process.env.EAS_ESTIMATES_API_KEY,
+      EAS_ESTIMATES_URL: process.env.EAS_ESTIMATES_URL,
+      EAS_ESTIMATES_WEBHOOK_TOKEN: process.env.EAS_ESTIMATES_WEBHOOK_TOKEN,
+      DATABASE_URL: process.env.DATABASE_URL,
+    }
+    process.env.SAMPLE_DATA = 'off'
+    delete process.env.DATABASE_URL
+    process.env.HIGHLEVEL_SEND = '1'
+    process.env.HIGHLEVEL_TOKEN = 'hl-token-test'
+    process.env.HIGHLEVEL_LOCATION_ID = 'Dbs7UaJZQxQa9Id1tniu'
+    process.env.EAS_ESTIMATES_API_KEY = 'estimate-key-test'
+    process.env.EAS_ESTIMATES_URL = 'https://estimates.example.test'
+    process.env.EAS_ESTIMATES_WEBHOOK_TOKEN = 'webhook-key-test'
+    const dir = mkdtempSync(path.join(tmpdir(), 'eas-dnd-poll-'))
+    const file = path.join(dir, 'store.json')
+    const { Store } = await import('./store.ts')
+    const store = new Store(file)
+    const { app } = createApp(file, store)
+    const server = app.listen(0, '127.0.0.1')
+    const port = await new Promise<number>((resolve) => {
+      server.once('listening', () => resolve((server.address() as AddressInfo).port))
+    })
+    const close = () => new Promise<void>((done, reject) => server.close((err) => (err ? reject(err) : done())))
+    const base = `http://127.0.0.1:${port}`
+    const polledTokens: string[] = []
+    const original = globalThis.fetch
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const url = String(input)
+      if (url.startsWith(base)) return original(input, init)
+      if (url.includes('/contacts/hl_contact_dnd')) {
+        return new Response(JSON.stringify({ contact: { id: 'hl_contact_dnd', name: 'Kevin DND', phone: '4045550111', email: 'kevin@example.com', dnd: true, tags: ['mister brush'] } }), { status: 200 })
+      }
+      if (url === 'https://estimates.example.test/api/v1/estimates' && init?.method === 'POST') {
+        return new Response(JSON.stringify({ id: 'est_dnd', token: 'tok-dnd-1', number: 'EAS-DND-1', url: 'https://estimates.example.test/e/tok-dnd-1' }), { status: 201 })
+      }
+      const statusMatch = /^https:\/\/estimates\.example\.test\/api\/v1\/estimates\/([^/?]+)/.exec(url)
+      if (statusMatch) {
+        const tok = statusMatch[1]
+        polledTokens.push(tok)
+        if (tok === 'tok-dnd-1') {
+          return new Response(JSON.stringify({ status: 'approved', signed_at: '2026-12-30T18:06:39.000Z', signer_name: 'Kevin DND' }), { status: 200 })
+        }
+        return new Response(JSON.stringify({ status: 'sent' }), { status: 200 })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+    try {
+      const now = Date.parse('2026-12-30T18:10:00.000Z')
+      const dayMs = 24 * 60 * 60 * 1000
+      // Seed jobs directly via store.update:
+      // 1) DND job dated 5 days ago, sendCustomerDocument will create tok-dnd-1 and be blocked (no documentSends row)
+      // 2) Completed job with token (must NOT be polled)
+      // 3) Cancelled job with token (must NOT be polled)
+      // 4) Stale job whose token was created 31 days ago (must NOT be polled)
+      // 5) Two jobs for the same contactId: earlier job has no matching token, later job has tok-webhook-2
+      type StoreInternal = {
+        update<T>(fn: (data: import('../shared/types.ts').StoreData) => T | Promise<T>): Promise<T>
+        read<T>(fn: (data: import('../shared/types.ts').StoreData) => T | Promise<T>): Promise<T>
+      }
+      const internal = store as unknown as StoreInternal
+      await internal.update((data) => {
+        data.customers.push(
+          { id: 'cust_dnd', name: 'Kevin DND', phone: '4045550111', email: 'kevin@example.com', line1: '123 Main St', city: 'Atlanta', state: 'GA', zip: '30342', neighborhood: '', lat: 0, lng: 0, notes: 'Mister Brush job' },
+          { id: 'cust_multi', name: 'Repeat Client', phone: '4045550222', email: 'repeat@example.com', line1: '456 Oak Ave', city: 'Atlanta', state: 'GA', zip: '30342', neighborhood: '', lat: 0, lng: 0, notes: '' },
+        )
+        data.crmLinks = [
+          { kind: 'contact', localId: 'cust_dnd', remoteId: 'hl_contact_dnd', updatedAt: new Date(now).toISOString() },
+          { kind: 'contact', localId: 'cust_multi', remoteId: 'hl_contact_multi', updatedAt: new Date(now).toISOString() },
+        ]
+        const baseJob = {
+          techId: null,
+          start: '09:00',
+          end: '10:00',
+          source: 'mister_brush' as const,
+          lines: [{ id: 'l1', catalogId: null, name: 'Chimney sweep', description: '', unit: 'job', quantity: 1, price: 249, standardPrice: 249, changedFromStandard: false, partsMaterials: false, checklist: [] }],
+          customerNotes: '',
+          officeNotes: '',
+          paySignName: '',
+          paySignDataUrl: '',
+          paySignedAt: null,
+          paySignIp: '',
+          signedTotal: null,
+          originalLines: [],
+          recordedByName: 'Owner',
+          recordedByUserId: null,
+          payTerms: null,
+          onMyWaySentAt: null,
+          onMyWayTexted: false,
+          arrivedAt: null,
+          completedAt: null,
+          estimateSignToken: '',
+          estimateSignUrl: '',
+          estimateRemoteId: '',
+          estimateRemoteNumber: '',
+          estimateRemoteStatus: '',
+        }
+        data.jobs.push(
+          { ...baseJob, id: 'job_dnd', customerId: 'cust_dnd', date: '2026-12-25', status: 'scheduled', doNotMessage: true, createdAt: new Date(now - 5 * dayMs).toISOString(), updatedAt: new Date(now - 5 * dayMs).toISOString() },
+          { ...baseJob, id: 'job_completed', customerId: 'cust_dnd', date: '2026-12-30', status: 'completed', createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), estimateSignToken: 'tok-completed', estimateSignCreatedAt: new Date(now - dayMs).toISOString(), estimateSignUrl: 'https://estimates.example.test/e/tok-completed' },
+          { ...baseJob, id: 'job_cancelled', customerId: 'cust_dnd', date: '2026-12-30', status: 'cancelled', createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), estimateSignToken: 'tok-cancelled', estimateSignCreatedAt: new Date(now - dayMs).toISOString(), estimateSignUrl: 'https://estimates.example.test/e/tok-cancelled' },
+          { ...baseJob, id: 'job_stale', customerId: 'cust_dnd', date: '2026-11-20', status: 'scheduled', createdAt: new Date(now - 40 * dayMs).toISOString(), updatedAt: new Date(now - 31 * dayMs).toISOString(), estimateSignToken: 'tok-stale', estimateSignCreatedAt: new Date(now - 31 * dayMs).toISOString(), estimateSignUrl: 'https://estimates.example.test/e/tok-stale' },
+          { ...baseJob, id: 'job_multi_old', customerId: 'cust_multi', date: '2026-12-20', status: 'scheduled', source: 'direct', createdAt: new Date(now - 10 * dayMs).toISOString(), updatedAt: new Date(now - 10 * dayMs).toISOString(), estimateSignToken: 'tok-other', estimateSignCreatedAt: new Date(now - 10 * dayMs).toISOString() },
+          { ...baseJob, id: 'job_multi_target', customerId: 'cust_multi', date: '2026-12-30', status: 'scheduled', source: 'direct', createdAt: new Date(now - dayMs).toISOString(), updatedAt: new Date(now - dayMs).toISOString(), estimateSignToken: 'tok-webhook-2', estimateSignCreatedAt: new Date(now - dayMs).toISOString(), estimateRemoteNumber: 'EAS-MULTI-2' },
+        )
+      })
+      await store.saveEstimate({ customerId: 'cust_dnd', jobId: 'job_dnd', lines: [{ name: 'Chimney sweep', price: 249 }], note: '' })
+
+      // DND blocks sending, so no documentSends row is created, but estimateSignToken + estimateSignCreatedAt ARE saved.
+      await assert.rejects(() => store.sendCustomerDocument('job_dnd', { kind: 'estimate' }), /do-not-text/i)
+      const afterBlock = await store.bootstrap()
+      const dndJobBefore = afterBlock.jobs.find((entry) => entry.id === 'job_dnd')
+      assert.equal(dndJobBefore?.estimateSignToken, 'tok-dnd-1')
+      assert.ok(dndJobBefore?.estimateSignCreatedAt)
+
+      assert.equal((await internal.read((data) => (data.documentSends ?? []).filter((row) => row.jobId === 'job_dnd').length)), 0)
+
+      // checkPendingSignatures polls tok-dnd-1 (even with past job date and 0 documentSends), plus recent open tokens,
+      // and skips completed, cancelled, and >30d stale tokens.
+      polledTokens.length = 0
+      const res = await store.checkPendingSignatures(globalThis.fetch, now)
+      assert.equal(res.signed, 1)
+      assert.deepEqual(polledTokens, ['tok-dnd-1', 'tok-webhook-2', 'tok-other'])
+
+      const afterPoll = await store.bootstrap()
+      const dndJobAfter = afterPoll.jobs.find((entry) => entry.id === 'job_dnd')
+      assert.equal(dndJobAfter?.estimateRemoteStatus, 'approved')
+      assert.equal(dndJobAfter?.remoteSignedAt, '2026-12-30T18:06:39.000Z')
+      assert.equal(dndJobAfter?.paySignName, 'Kevin DND')
+
+      // Webhook matches job_multi_target by token (even with trailing query string and an earlier job sharing contactId).
+      const hook = await j(`${base}/api/estimates/signed`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer webhook-key-test' },
+        body: JSON.stringify({
+          event: 'estimate.signed',
+          contactId: 'hl_contact_multi',
+          signerName: 'Repeat Client',
+          signedAt: '2026-12-30T18:09:00.000Z',
+          signPageUrl: 'https://estimates.example.test/e/tok-webhook-2?src=sms',
+        }),
+      })
+      assert.equal(hook.status, 200)
+      assert.equal(hook.body.jobId, 'job_multi_target')
+      const afterHook = await store.bootstrap()
+      assert.equal(afterHook.jobs.find((entry) => entry.id === 'job_multi_target')?.estimateRemoteStatus, 'approved')
+      assert.equal(afterHook.jobs.find((entry) => entry.id === 'job_multi_old')?.estimateRemoteStatus, '')
+    } finally {
+      globalThis.fetch = original
+      await close()
+      for (const [key, value] of Object.entries(previous)) {
+        if (value == null) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
 })
