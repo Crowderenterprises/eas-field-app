@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname } from 'node:path'
 import { effectiveSurchargePercent, payOverTimeAvailable, proportionalSurchargeRefund, surchargeAppliesToMethod, surchargeForFunding, surchargePlanFromEnv, type CardFunding, type SurchargeChannel } from '../shared/billing.ts'
 import { BRAND, REVIEW_URL, ZELLE, normalizeZelleSettings } from '../shared/brand.ts'
+import { TERMS_V6_VERSION } from '../shared/estimateTerms.ts'
 import { addDays, formatAddress, nyDateISO, round2 , weekRange } from '../shared/format.ts'
 import { easternTime as easternClock } from '../shared/activityFeed.ts'
 import { normalizePayoutWeekday, payoutDateForWeek, settlementWeek } from '../shared/payout.ts'
@@ -580,7 +581,12 @@ async function notifyCardReceived(data: StoreData, job: Job, payment: Payment) {
   data.activity.push({ id: uid('act'), jobId: job.id, text: `Receipt ${parts.join(' and ')}.`, createdAt: new Date().toISOString() })
 }
 
-async function storeRemoteSignature(data: StoreData, job: Job, input: { signerName: string; signedAt: string | null; signerIp: string; signatureDataUrl: string }) {
+async function storeRemoteSignature(data: StoreData, job: Job, input: { signerName: string; signedAt: string | null; signerIp: string; signatureDataUrl: string; termsVersion?: string | null }) {
+  // Terms version comes from the estimates site. A signature first seen here without one was signed before v6.
+  if (input.termsVersion === TERMS_V6_VERSION) job.termsVersion = TERMS_V6_VERSION
+  else if (input.termsVersion === 'legacy') job.termsVersion = job.termsVersion || 'legacy'
+  // No version reported (older estimates site, or lookup failed): leave it unset, which shows the earlier terms.
+  // The pending-signature check fills it in later from the estimates site.
   // Owner request (Dec 28, 2026): the tech gets a clear in-app notice whenever the customer signs remotely.
   if (!job.remoteSignedAt) {
     const signedAt = input.signedAt || new Date().toISOString()
@@ -3696,9 +3702,13 @@ export class Store {
     return this.update((data) => {
       const link = must(data.links.find((entry) => entry.token === token), 'This pay link is not in the sample data.')
       const job = must(data.jobs.find((entry) => entry.id === link.jobId), 'Job not found.')
+      const signedBefore = signedJob(job, data)
       job.paySignName = signatureName
       job.paySignDataUrl = signatureDataUrl
       job.paySignedAt = new Date().toISOString()
+      // Re-signing keeps the terms the customer first signed under.
+      if (!signedBefore) job.termsVersion = TERMS_V6_VERSION
+      else if (!job.termsVersion) job.termsVersion = 'legacy'
       stampSigned(job)
       data.activity.push({
         id: uid('act'),
@@ -3719,9 +3729,13 @@ export class Store {
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
+      const signedBefore = signedJob(job, data)
       job.paySignName = signatureName
       job.paySignDataUrl = signatureDataUrl
       job.paySignedAt = new Date().toISOString()
+      // Re-signing keeps the terms the customer first signed under.
+      if (!signedBefore) job.termsVersion = TERMS_V6_VERSION
+      else if (!job.termsVersion) job.termsVersion = 'legacy'
       stampSigned(job)
       data.activity.push({
         id: uid('act'),
@@ -3815,7 +3829,7 @@ export class Store {
   async payToken(token: string, body: Record<string, unknown>) {
     assertNoCardFields(body)
     const method = body.method
-    if (method === 'check' || method === 'cheque') throw new HttpError(400, 'Checks are not accepted.')
+    if (method === 'check' || method === 'cheque') throw new HttpError(400, 'That payment method is not accepted.')
     if (typeof method === 'string' && isDroppedPayMethod(method)) {
       throw new HttpError(400, 'That payment method is not offered.')
     }
@@ -5404,16 +5418,26 @@ export class Store {
     return this.update(async (data) => {
       const estimate = must(data.estimates.find((entry) => entry.id === id), 'Estimate not found.')
       ownEstimate(estimate.techId)
+      const estimateSignedBefore = estimate.status === 'signed'
+      const jobForEstimate = estimate.jobId ? data.jobs.find((entry) => entry.id === estimate.jobId) : data.jobs.find((entry) => entry.customerId === estimate.customerId && entry.techId === estimate.techId)
+      const jobSignedBefore = jobForEstimate ? signedJob(jobForEstimate, data) : false
       estimate.status = 'signed'
       estimate.signatureName = signatureName
       estimate.signatureDataUrl = signatureDataUrl
       estimate.signedAt = new Date().toISOString()
+      if (!estimateSignedBefore) estimate.termsVersion = TERMS_V6_VERSION
+      else if (!estimate.termsVersion) estimate.termsVersion = 'legacy'
       const job = estimate.jobId ? data.jobs.find((entry) => entry.id === estimate.jobId) : data.jobs.find((entry) => entry.customerId === estimate.customerId && entry.techId === estimate.techId)
       if (job) {
         ownJob(data, job.id)
         job.paySignName = signatureName
         job.paySignDataUrl = signatureDataUrl
         job.paySignedAt = estimate.signedAt
+        if (job.termsVersion !== TERMS_V6_VERSION) {
+          // The job keeps earlier terms if it was already signed before this estimate signature.
+          if (jobSignedBefore && !estimateSignedBefore) job.termsVersion = job.termsVersion || 'legacy'
+          else job.termsVersion = estimate.termsVersion ?? 'legacy'
+        }
         stampSigned(job)
       }
       await queueCrm(data, {
@@ -6293,6 +6317,7 @@ export class Store {
       checklist: [],
     })))
     order.status = 'signed'
+    order.termsVersion = TERMS_V6_VERSION
     order.signatureName = signatureName
     order.signatureDataUrl = signatureDataUrl
     order.signedAt = new Date().toISOString()
@@ -7229,6 +7254,7 @@ export class Store {
           signedAt: remote.signedAt,
           signerIp: remote.signerIp,
           signatureDataUrl,
+          termsVersion: remote.termsVersion,
         })
       }
       return { signed: signedJob(job, data), status: job.estimateRemoteStatus, signUrl: job.estimateSignUrl }
@@ -7255,8 +7281,7 @@ export class Store {
         // A slow or failed lookup is retried on the next check.
       }
     }
-    if (!found.length) return { checked: pending.length, signed: 0 }
-    await this.update(async (data) => {
+    if (found.length) await this.update(async (data) => {
       for (const item of found) {
         const job = data.jobs.find((entry) => entry.id === item.id)
         if (!job || job.remoteSignedAt) continue
@@ -7266,10 +7291,37 @@ export class Store {
           signedAt: item.remote.signedAt,
           signerIp: item.remote.signerIp,
           signatureDataUrl: item.signatureDataUrl,
+          termsVersion: item.remote.termsVersion,
         })
       }
     })
-    return { checked: pending.length, signed: found.length }
+    // Jobs already marked signed (for example from a CRM tag) with no stored terms version: ask the estimates site
+    // which terms the customer signed under, so a v6 signature is not shown with the earlier terms.
+    const unversioned = await this.read((data) => data.jobs
+      .filter((job) => job.estimateSignToken && !job.termsVersion && signedJob(job, data))
+      .filter((job) => job.status !== 'cancelled' && job.date >= today)
+      .slice(0, 10)
+      .map((job) => ({ id: job.id, token: job.estimateSignToken })))
+    const versions: { id: string; version: string }[] = []
+    for (const item of unversioned) {
+      try {
+        const remote = await readRemoteEstimate(item.token, process.env, timedFetch(fetchImpl, 10_000))
+        // Signed in this app, not on the estimates site: it was signed before v6, since later signatures are stamped.
+        if (remote.status !== 'approved') versions.push({ id: item.id, version: 'legacy' })
+        else versions.push({ id: item.id, version: remote.termsVersion === TERMS_V6_VERSION ? TERMS_V6_VERSION : 'legacy' })
+      } catch {
+        // Retried on the next check.
+      }
+    }
+    if (versions.length) {
+      await this.update(async (data) => {
+        for (const item of versions) {
+          const job = data.jobs.find((entry) => entry.id === item.id)
+          if (job && !job.termsVersion) job.termsVersion = item.version
+        }
+      })
+    }
+    return { checked: pending.length + unversioned.length, signed: found.length }
   }
 
   async applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string; signerIp?: string; signatureDataUrl?: string }, fetchImpl: typeof fetch = globalThis.fetch) {
@@ -7284,11 +7336,14 @@ export class Store {
     })
     let signatureDataUrl = input.signatureDataUrl ?? ''
     let signerIp = input.signerIp ?? ''
-    if (match.token && (!signatureDataUrl || !signerIp)) {
+    let remoteTermsVersion: string | null = null
+    // Also read the estimates site for the terms version the customer signed under.
+    if (match.token) {
       const bounded = timedFetch(fetchImpl, 15_000)
       try {
         const remote = await readRemoteEstimate(match.token, process.env, bounded)
         signerIp = signerIp || remote.signerIp
+        remoteTermsVersion = remote.termsVersion
         if (!signatureDataUrl) signatureDataUrl = await readRemoteSignature(match.token, remote, process.env, bounded)
       } catch (error) {
         console.info(`Estimate signature lookup failed for ${match.jobId}: ${error instanceof Error ? error.message : 'unknown error'}`)
@@ -7302,6 +7357,7 @@ export class Store {
         signedAt: input.signedAt ?? null,
         signerIp,
         signatureDataUrl,
+        termsVersion: remoteTermsVersion,
       })
       return { jobId: job.id, signed: true }
     })

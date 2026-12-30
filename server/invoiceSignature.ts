@@ -2,7 +2,7 @@ import { isSignatureImage } from '../shared/signature.ts'
 import type { Estimate, Job, StoreData } from '../shared/types.ts'
 import { estimatesBaseUrl, estimatesConfigured, readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
 
-export type InvoiceSignature = { signed: boolean; name: string; image: string; signedAt: string | null }
+export type InvoiceSignature = { signed: boolean; name: string; image: string; signedAt: string | null; termsVersion?: string | null }
 type Cached = { value: InvoiceSignature | null; until: number; localSigned: boolean }
 const cache = new Map<string, Cached>()
 
@@ -54,6 +54,7 @@ export async function resolveInvoiceSignature(data: StoreData, job: Job, estimat
     }
     const value: InvoiceSignature = {
       signed: true,
+      termsVersion: remote.status.termsVersion ?? null,
       name: remote.status.signerName.trim() || local.name || data.customers.find((entry) => entry.id === job.customerId)?.name || 'Customer',
       image: isSignatureImage(remote.image) ? remote.image : '',
       signedAt: validTime(remote.status.signedAt) ?? local.signedAt,

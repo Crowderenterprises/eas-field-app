@@ -54,7 +54,7 @@ export const PAYMENT_CONNECTIONS: PaymentConnection[] = [
     liveCharges: false,
     state: 'ready',
     now: 'The screen shows the business QR, payee CROWDER AIR SOLUTIONS LLC, and tag expressairsolutions. There is no card surcharge. The payment stays pending until the office confirms the deposit, and the invoice is created then.',
-    needs: 'No payment account to connect. Only the office confirms each deposit in the bank. Checks are not accepted.',
+    needs: 'No payment account to connect. Only the office confirms each deposit in the bank.',
   },
   {
     id: 'tap_to_pay',

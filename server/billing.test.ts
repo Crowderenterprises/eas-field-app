@@ -381,7 +381,7 @@ describe('card surcharge, signature, invoice, and zelle confirm', { concurrency:
         body: JSON.stringify({ method: 'check', tip: 0 }),
       })
       assert.equal(check.status, 400)
-      assert.match(String(check.body.error), /Checks/)
+      assert.match(String(check.body.error), /not accepted/)
     } finally {
       if (previous == null) delete process.env.SURCHARGE_ENABLED
       else process.env.SURCHARGE_ENABLED = previous

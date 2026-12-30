@@ -9,7 +9,7 @@ export const BRAND = {
   owner: 'Mr. Crowder',
 } as const
 
-export const PAYMENT_POLICY = 'Pay over time with Affirm or Klarna. Zelle stays available. Checks are not accepted.'
+export const PAYMENT_POLICY = 'Pay over time with Affirm or Klarna. Zelle stays available.'
 
 export const REVIEW_URL = 'https://g.page/r/CT6yCU38fsPUEAI/review'
 

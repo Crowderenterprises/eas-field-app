@@ -1,16 +1,8 @@
 import { BRAND } from '../shared/brand.ts'
+import { documentTermsVersion, termsSet } from '../shared/estimateTerms.ts'
 import type { InvoiceChangeSignature } from '../shared/signature.ts'
 import { InvoiceSignatures } from './invoiceSignatures.tsx'
 
-const TERMS = [
-  { title: 'Work and price', body: 'By signing, you authorize the work and price on this Estimate/Invoice. Extra work or charges require your separate written approval (signature, text, or email).' },
-  { title: 'Payment', body: 'Due in full on completion, by card in person (Tap to Pay) or Zelle. Zelle: no fee. Credit cards: 3% surcharge, not more than our cost and never over 3%; none on debit or prepaid cards. The surcharge is shown before you pay and on your receipt.' },
-  { title: 'Timing', body: 'We usually do the work the same day, or on a later day if you prefer.' },
-  { title: 'Photos', body: 'Before/after photos and camera images are kept with your job record as evidence of the work performed.' },
-  { title: 'Conditions and liability', body: 'We are not responsible for pre-existing damage or worn equipment. Our liability is limited to the job price, except for gross negligence, willful misconduct, or anything the law does not allow us to limit. We make no health, allergy, or mold-elimination claims or guarantees.', strong: true },
-  { title: 'Contact us first', body: 'Please contact us within 7 days at (470) 470-4078 or support@expressairsolutions.com. This does not waive any of your legal or card-issuer rights.' },
-  { title: 'E-signature and e-delivery', body: 'By checking the e-delivery box, you agree to sign and receive these documents by email or text as a PDF you confirm you can open. You may withdraw this consent or ask for a paper copy by contacting us.' },
-]
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -34,6 +26,8 @@ export type EstimateSheetDocument = {
   changeOrderSignatures?: InvoiceChangeSignature[]
   photosHeading: string
   photos: { caption: string; dataUrl: string }[]
+  /** Terms version stamped when signed ('v6'); missing on documents signed before v6. */
+  termsVersion?: string | null
 }
 
 function money(amount: number) {
@@ -67,6 +61,8 @@ function totalLabel(doc: EstimateSheetDocument) {
 }
 
 export function EstimateSheet({ document }: { document: EstimateSheetDocument }) {
+  const terms = termsSet(documentTermsVersion(Boolean(document.signatureName || document.signedAt), document.termsVersion))
+  const TERMS = terms.terms
   return (
     <article className="est-doc" data-testid="estimate-sheet">
       <div className="est-topbar" />
@@ -133,7 +129,7 @@ export function EstimateSheet({ document }: { document: EstimateSheetDocument })
           <div className="est-total-box"><span>{totalLabel(document)}</span><span>{money(document.total)}</span></div>
         </div>
 
-        <p className="est-fine">Payment options: Zelle – no fee. Debit and prepaid cards – no surcharge (card rules ban surcharging those). Credit card or Tap to Pay credit – a 3% surcharge (never more than our cost); shown before you pay and listed on your receipt.</p>
+        <p className="est-fine">{terms.paymentOptions}</p>
         <p className="est-fine">Final scope and pricing are subject to site conditions and customer approval.</p>
 
         <section className="est-page">
@@ -149,22 +145,30 @@ export function EstimateSheet({ document }: { document: EstimateSheetDocument })
           </p>
           <div className="est-terms">
             {TERMS.map((term, index) => (
-              <div className="est-term" key={term.title}>
-                <div className="est-term-title">{index + 1}. {term.title}</div>
-                <div className={term.strong ? 'est-term-body strong' : 'est-term-body'}>{term.body}</div>
-              </div>
+              terms.inlineHeadings ? (
+                <div className="est-term" key={term.title} style={{ padding: '5px 8px', lineHeight: 1.35 }}>
+                  <div className={term.strong ? 'est-term-body strong' : 'est-term-body'}>
+                    <span className="est-term-title">{index + 1}. {term.title}. </span>{term.body}
+                  </div>
+                </div>
+              ) : (
+                <div className="est-term" key={term.title}>
+                  <div className="est-term-title">{index + 1}. {term.title}</div>
+                  <div className={term.strong ? 'est-term-body strong' : 'est-term-body'}>{term.body}</div>
+                </div>
+              )
             ))}
           </div>
           {document.kind === 'invoice' ? (
             document.signatureName || document.changeOrderSignatures?.length ? (
               <>
-                {document.signatureName ? <p className="est-accept">By signing, I accept this Estimate/Invoice and these terms.</p> : null}
+                {document.signatureName ? <p className="est-accept">{terms.acceptance}</p> : null}
                 <InvoiceSignatures name={document.signatureName} image={document.signatureDataUrl} signedAt={document.signedAt} changeOrders={document.changeOrderSignatures} />
               </>
             ) : null
           ) : (
             <>
-              <p className="est-accept">By signing, I accept this Estimate/Invoice and these terms.</p>
+              <p className="est-accept">{terms.acceptance}</p>
               {document.signatureName ? <p className="est-signed">Signed by {document.signatureName}</p> : null}
             </>
           )}

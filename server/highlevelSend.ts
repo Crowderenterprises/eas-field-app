@@ -1,4 +1,5 @@
 import { disclosureVisible } from '../shared/billing.ts'
+import { documentTermsVersion } from '../shared/estimateTerms.ts'
 import { BRAND } from '../shared/brand.ts'
 import { isDnd, jobMoney, lineAmount } from '../shared/selectors.ts'
 import type { Customer, DocumentSend, Estimate, Job, StoreData } from '../shared/types.ts'
@@ -69,6 +70,20 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
     ? (remote.localOnly ? localInvoiceSignature(data, job, estimate) : await resolveInvoiceSignature(data, job, estimate, remote.env ?? process.env, remote.fetchImpl ?? globalThis.fetch))
     : null
   const invoiceChanges = kind === 'invoice' ? invoiceChangeSignatures(data, job.id) : []
+  // Signed documents keep the terms they were signed under; unsigned ones show the current v6 terms.
+  const jobEstimate = estimate ?? data.estimates.find((entry) => entry.jobId === job.id)
+  const storedTermsVersion = kind === 'change_order' && order
+    ? order.termsVersion
+    : (job.termsVersion || jobEstimate?.termsVersion || (kind === 'invoice' ? invoiceSignature?.termsVersion : null) || null)
+  const documentSigned = kind === 'change_order' && order
+    ? order.status === 'signed' || Boolean(order.signedAt)
+    : kind === 'invoice' && invoiceSignature
+      ? invoiceSignature.signed
+      : Boolean(
+        job.paySignedAt || job.paySignName || job.remoteSignedAt || job.estimateRemoteStatus === 'approved'
+        || jobEstimate?.status === 'signed' || estimate?.status === 'signed',
+      )
+  const termsVersion = documentTermsVersion(Boolean(documentSigned), storedTermsVersion)
   const pdf = await renderDocumentPdf({
     kind,
     number: kind === 'change_order' && order ? `${number}-CO${order.number}` : number,
@@ -97,6 +112,7 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
       : undefined,
     photos: pages.map((page) => ({ bytes: page.bytes, contentType: page.contentType, caption: page.label })),
     photosHeading: 'Before and after photos',
+    termsVersion,
     deliveryContact: [customer.email, customer.phone].filter((value) => value && !value.toLowerCase().includes('gmail.com') && !value.toLowerCase().includes('enterprisescrowder')).join(' · '),
   })
   const fileName = kind === 'invoice'
@@ -135,6 +151,7 @@ export async function buildJobDocument(data: StoreData, job: Job, kind: 'invoice
       ...(invoiceSignature ? { signatureDataUrl: invoiceSignature.image, changeOrderSignatures: invoiceChanges } : {}),
       estimateNumber: job.estimateRemoteNumber || estimate?.id || '',
       photosHeading: 'Before and after photos',
+      termsVersion,
       photos: pages.map((page) => ({ caption: page.label, dataUrl: page.dataUrl })),
     },
   }

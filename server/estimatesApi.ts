@@ -90,6 +90,8 @@ export type RemoteEstimateStatus = {
   signerIp: string
   signatureFileId: string
   signaturePng: string
+  /** Terms version the customer signed under, from the estimates site: 'v6', 'legacy', or null until signed / on an older site. */
+  termsVersion: string | null
 }
 
 function signatureDataUrl(value: string) {
@@ -115,6 +117,8 @@ export async function readRemoteEstimate(token: string, env: NodeJS.ProcessEnv =
     signatureFileId?: string | null
     signature_png?: string | null
     signaturePng?: string | null
+    terms_version?: string | null
+    termsVersion?: string | null
     error?: string
   }
   if (!response.ok) throw new Error(body.error || 'The estimate status could not be read.')
@@ -125,6 +129,7 @@ export async function readRemoteEstimate(token: string, env: NodeJS.ProcessEnv =
     signerIp: body.signer_ip ?? '',
     signatureFileId: body.signature_file_id || body.signatureFileId || '',
     signaturePng: signatureDataUrl(body.signature_png || body.signaturePng || ''),
+    termsVersion: body.terms_version ?? body.termsVersion ?? null,
   }
 }
 

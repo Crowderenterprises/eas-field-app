@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { inflateSync } from 'node:zlib'
+import { documentTermsVersion, termsSet } from '../shared/estimateTerms.ts'
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib'
 
 const PAGE_W = 612
@@ -27,20 +28,9 @@ const BRAND = {
   issuedBy: 'Estimate issued by Crowder Air Solutions LLC',
 }
 
-const TERMS: { title: string; body: string; strong?: boolean }[] = [
-  { title: 'Work and price', body: 'By signing, you authorize the work and price on this Estimate/Invoice. Extra work or charges require your separate written approval (signature, text, or email).' },
-  { title: 'Payment', body: 'Due in full on completion, by card in person (Tap to Pay) or Zelle. Zelle: no fee. Credit cards: 3% surcharge, not more than our cost and never over 3%; none on debit or prepaid cards. The surcharge is shown before you pay and on your receipt.' },
-  { title: 'Timing', body: 'We usually do the work the same day, or on a later day if you prefer.' },
-  { title: 'Photos', body: 'Before/after photos and camera images are kept with your job record as evidence of the work performed.' },
-  { title: 'Conditions and liability', body: 'We are not responsible for pre-existing damage or worn equipment. Our liability is limited to the job price, except for gross negligence, willful misconduct, or anything the law does not allow us to limit. We make no health, allergy, or mold-elimination claims or guarantees.', strong: true },
-  { title: 'Contact us first', body: 'Please contact us within 7 days at (470) 470-4078 or support@expressairsolutions.com. This does not waive any of your legal or card-issuer rights.' },
-  { title: 'E-signature and e-delivery', body: 'By checking the e-delivery box, you agree to sign and receive these documents by email or text as a PDF you confirm you can open. You may withdraw this consent or ask for a paper copy by contacting us.' },
-]
 
-const PAYMENT_OPTIONS = 'Payment options: Zelle – no fee. Debit and prepaid cards – no surcharge (card rules ban surcharging those). Credit card or Tap to Pay credit – a 3% surcharge (never more than our cost); shown before you pay and listed on your receipt.'
 const SCOPE_NOTE = 'Final scope and pricing are subject to site conditions and customer approval.'
 const THANKS = 'Thank you for choosing Express Air Solutions.'
-const ACCEPTANCE = 'By signing, I accept this Estimate/Invoice and these terms.'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
@@ -68,6 +58,8 @@ export type DocumentPdfInput = {
   changeOrderSignatures?: { number: number; name: string; png: Buffer | null; signedAt: string | null }[]
   photos: { bytes: Buffer; contentType: string; caption: string }[]
   photosHeading?: string
+  /** Terms version stamped when the document was signed ('v6'); missing on documents signed before v6. */
+  termsVersion?: string | null
 }
 
 function win(text: string) {
@@ -203,7 +195,9 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
   }
   top = drawTotals(page, input, top, font, bold)
   top += 12
-  for (const paragraph of [PAYMENT_OPTIONS, SCOPE_NOTE]) {
+  const terms = termsSet(documentTermsVersion(Boolean(input.signatureName || input.signedAt), input.termsVersion))
+  const TERMS = terms.terms
+  for (const paragraph of [terms.paymentOptions, SCOPE_NOTE]) {
     const lines = wrap(paragraph, font, 8.5, RIGHT - LEFT)
     for (const lineText of lines) {
       page.drawText(lineText, { x: LEFT, y: baseline(top, 8.5), size: 8.5, font, color: ink })
@@ -221,31 +215,84 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
   page.drawText(`Date of transaction: ${longDate(input.issuedDate)}`, { x: LEFT, y: baseline(top, 8.5), size: 8.5, font, color: muted })
   top += 16
 
-  TERMS.forEach((term, index) => {
-    const titleLines = wrap(`${index + 1}. ${term.title}`, bold, 9, 128)
-    const bodyFont = term.strong ? bold : font
-    const bodyLines = wrap(term.body, bodyFont, 9, 370)
-    const count = Math.max(titleLines.length, bodyLines.length)
-    const rowH = count * 12 + 8
-    if (top + rowH > PAGE_H - BOTTOM - 150) {
-      page = addPage()
-      top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
-    }
-    if (index % 2 === 0) {
-      page.drawRectangle({ x: LEFT, y: PAGE_H - top - rowH, width: RIGHT - LEFT, height: rowH, color: band })
-    }
-    titleLines.forEach((lineText, lineIndex) => {
-      page.drawText(lineText, { x: LEFT + 6, y: baseline(top + 5 + lineIndex * 12, 9), size: 9, font: bold, color: navy })
+  if (!terms.inlineHeadings) {
+    // Legacy layout, exactly as documents signed before v6 were rendered.
+    TERMS.forEach((term, index) => {
+      const titleLines = wrap(`${index + 1}. ${term.title}`, bold, 9, 128)
+      const bodyFont = term.strong ? bold : font
+      const bodyLines = wrap(term.body, bodyFont, 9, 370)
+      const count = Math.max(titleLines.length, bodyLines.length)
+      const rowH = count * 12 + 8
+      if (top + rowH > PAGE_H - BOTTOM - 150) {
+        page = addPage()
+        top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+      }
+      if (index % 2 === 0) {
+        page.drawRectangle({ x: LEFT, y: PAGE_H - top - rowH, width: RIGHT - LEFT, height: rowH, color: band })
+      }
+      titleLines.forEach((lineText, lineIndex) => {
+        page.drawText(lineText, { x: LEFT + 6, y: baseline(top + 5 + lineIndex * 12, 9), size: 9, font: bold, color: navy })
+      })
+      bodyLines.forEach((lineText, lineIndex) => {
+        page.drawText(lineText, { x: LEFT + 148, y: baseline(top + 5 + lineIndex * 12, 9), size: 9, font: bodyFont, color: ink })
+      })
+      top += rowH
     })
-    bodyLines.forEach((lineText, lineIndex) => {
-      page.drawText(lineText, { x: LEFT + 148, y: baseline(top + 5 + lineIndex * 12, 9), size: 9, font: bodyFont, color: ink })
+  } else {
+    TERMS.forEach((term, index) => {
+      // Inline headings use the full page width so all terms and the signature can share a page.
+      const size = 9
+      const leading = 11.5
+      const maxWidth = RIGHT - LEFT - 12
+      const rows: { text: string; bold: boolean }[][] = []
+      let row: { text: string; bold: boolean }[] = []
+      let width = 0
+      const words = [
+        ...((index + 1) + '. ' + term.title + '.').split(/\s+/).map(text => ({ text, bold: true })),
+        ...win(term.body).split(/\s+/).map(text => ({ text, bold: Boolean(term.strong) })),
+      ]
+      for (const word of words) {
+        const f = word.bold ? bold : font
+        const ww = f.widthOfTextAtSize(word.text, size)
+        const space = row.length ? font.widthOfTextAtSize(' ', size) : 0
+        if (row.length && width + space + ww > maxWidth) {
+          rows.push(row)
+          row = []
+          width = 0
+        }
+        const gap = row.length ? font.widthOfTextAtSize(' ', size) : 0
+        row.push(word)
+        width += gap + ww
+      }
+      if (row.length) rows.push(row)
+      const rowH = rows.length * leading + 6
+      if (top + rowH > PAGE_H - BOTTOM - 170) {
+        page = addPage()
+        top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+      }
+      if (index % 2 === 0) {
+        page.drawRectangle({ x: LEFT, y: PAGE_H - top - rowH, width: RIGHT - LEFT, height: rowH, color: band })
+      }
+      rows.forEach((lineWords, lineIndex) => {
+        let x = LEFT + 6
+        lineWords.forEach((word, j) => {
+          if (j) x += font.widthOfTextAtSize(' ', size)
+          const f = word.bold ? bold : font
+          page.drawText(word.text, { x, y: baseline(top + 3 + lineIndex * leading, size), size, font: f, color: term.strong || word.bold ? navy : ink })
+          x += f.widthOfTextAtSize(word.text, size)
+        })
+      })
+      top += rowH
     })
-    top += rowH
-  })
+  }
 
   top += 12
+  if (terms.inlineHeadings && top > PAGE_H - BOTTOM - 160) {
+    page = addPage()
+    top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
+  }
   const delivery = input.deliveryContact?.trim() || 'on file'
-  const agree = `I agree to the e-delivery consent in term 7. Email/phone for delivery: ${delivery}`
+  const agree = `I agree to the e-delivery consent in term ${terms.eDeliveryTerm}. Email/phone for delivery: ${delivery}`
   page.drawRectangle({ x: LEFT, y: PAGE_H - top - 11, width: 10, height: 10, borderColor: navy, borderWidth: 1 })
   if (input.signatureName) drawCheck(page, LEFT, PAGE_H - top - 11)
   const agreeLines = wrap(agree, font, 9, RIGHT - LEFT - 18)
@@ -277,7 +324,7 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
         page = addPage()
         top = drawMiniHeader(page, 'TERMS & ACCEPTANCE', input.number, logo, font, bold)
       }
-      page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
+      page.drawText(terms.acceptance, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
       top += 22
     }
     for (const block of blocks) {
@@ -316,7 +363,7 @@ export async function renderDocumentPdf(input: DocumentPdfInput): Promise<Buffer
       top += rowH + 30
     }
   } else {
-    page.drawText(ACCEPTANCE, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
+    page.drawText(terms.acceptance, { x: LEFT, y: baseline(top, 10), size: 10, font: bold, color: navy })
     top += 22
     if (top > PAGE_H - BOTTOM - 160) {
       page = addPage()

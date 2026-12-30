@@ -159,6 +159,8 @@ export type Job = {
   estimateRemoteStatus: string
   /** Set when the customer signed the estimate remotely on the estimates site. Drives the in-app signed notice. */
   remoteSignedAt?: string | null
+  /** Terms version the estimate was signed under ('v6' from December 29, 2026). Signed jobs without one were signed before v6. */
+  termsVersion?: string | null
   routeOrder?: number
   payLabel?: 'Paid' | 'Awaiting payment' | 'Payment unknown'
   /** Imported from the CRM with no paid tag, note, or invoice. */
@@ -206,6 +208,8 @@ export type ChangeOrder = {
   signatureName: string
   signatureDataUrl: string
   signedAt: string | null
+  /** Terms version the change order was signed under ('v6'); missing when signed before v6. */
+  termsVersion?: string | null
   createdAt: string
   createdByName: string
   createdByUserId: string | null
@@ -296,6 +300,8 @@ export type Estimate = {
   signedAt: string | null
   createdAt: string
   jobId: string | null
+  /** Terms version the estimate was signed under ('v6'); missing when signed before v6. */
+  termsVersion?: string | null
 }
 
 export type TimeEntry = {

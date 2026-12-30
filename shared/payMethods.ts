@@ -104,10 +104,10 @@ export function payPageFooter(input: { mode?: string; publishableKey?: string })
   const key = input.publishableKey ?? ''
   const live = input.mode === 'stripe_live' || key.startsWith('pk_live_')
   if (live) {
-    return 'Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. Checks are not accepted.'
+    return 'Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved.'
   }
   if (input.mode === 'stripe_test' || key.startsWith('pk_test_')) {
-    return 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. A live card is not charged. Checks are not accepted.'
+    return 'Stripe test mode. Card, Apple Pay, Google Pay, Affirm, Klarna, and Amazon Pay are offered in that order. Each payment is one-time. The card is not saved. A live card is not charged.'
   }
-  return 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved. Checks are not accepted.'
+  return 'These are test buttons until a Stripe test key is connected. Use 4242 4242 4242 4242 for a successful test. A number starting with 4000 declines. The full number is not saved.'
 }
