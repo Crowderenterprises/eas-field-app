@@ -52,6 +52,12 @@ async function setup(name: string, opts: { misterBrush: boolean; email?: string;
     const method = String(init?.method ?? 'GET').toUpperCase()
     const body = init?.body && typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) as Record<string, unknown> : {}
     if (url.includes('leadconnectorhq.com')) calls.push({ method, url, body })
+    const statusMatch = url.match(/\/conversations\/messages\/(msg_\d+)$/)
+    if (statusMatch && method === 'GET') {
+      const failed = process.env.MB_TEST_DELIVERY_FAILS === '1'
+      // Delivery is decided shortly after the send, like HighLevel.
+      return new Response(JSON.stringify({ message: { id: statusMatch[1], status: failed && contact.dnd ? 'failed' : 'delivered', meta: failed && contact.dnd ? { error: 'Cannot send message as DND is active' } : undefined } }), { status: 200 })
+    }
     if (url.includes('/conversations/messages')) {
       sent.push({ ...(body as { type?: string }), dndAtSend: contact.dnd })
       return new Response(JSON.stringify({ messageId: 'msg_' + sent.length, status: 'pending' }), { status: 201 })

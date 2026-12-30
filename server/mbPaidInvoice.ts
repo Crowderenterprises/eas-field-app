@@ -27,6 +27,8 @@ export type MbInvoiceResult = {
   texted?: boolean
   emailed?: boolean
   smsMessageId?: string
+  smsStatus?: string
+  emailStatus?: string
   emailMessageId?: string
   dndRestored?: boolean
   before?: { dnd: boolean; dndSettings: unknown; tags: string[] }
@@ -142,6 +144,39 @@ async function addNote(fetchImpl: typeof fetch, token: string, contactId: string
   } catch { /* the app activity still records the send */ }
 }
 
+
+/**
+ * HighLevel accepts the message, then checks DND when it actually sends it a moment later.
+ * Wait until each message leaves "pending" so DND is not turned back on before it goes out.
+ */
+async function waitForDelivery(fetchImpl: typeof fetch, token: string, messageId: string, tries = 15, gapMs = 1000) {
+  if (!messageId) return 'unknown'
+  let status = 'pending'
+  for (let i = 0; i < tries; i++) {
+    try {
+      const res = await fetchImpl(`${API}/conversations/messages/${encodeURIComponent(messageId)}`, { headers: headers(token), signal: AbortSignal.timeout(10000) })
+      if (res.status === 404 || res.status === 401 || res.status === 403) return 'unknown'
+      if (res.ok) {
+        const body = await res.json().catch(() => ({})) as { message?: { status?: string }; status?: string }
+        status = String(body.message?.status ?? body.status ?? status)
+        if (status && status !== 'pending' && status !== 'queued') return status
+      }
+    } catch { /* try again */ }
+    await new Promise((resolve) => setTimeout(resolve, gapMs))
+  }
+  return status
+}
+
+async function messageError(fetchImpl: typeof fetch, token: string, messageId: string) {
+  try {
+    const res = await fetchImpl(`${API}/conversations/messages/${encodeURIComponent(messageId)}`, { headers: headers(token), signal: AbortSignal.timeout(10000) })
+    const body = await res.json().catch(() => ({})) as { message?: { meta?: { error?: string }; error?: string }; meta?: { error?: string }; error?: string }
+    return String(body.message?.meta?.error ?? body.message?.error ?? body.meta?.error ?? body.error ?? '')
+  } catch {
+    return ''
+  }
+}
+
 export function paidInvoiceMessage(customerName: string, payment: Payment) {
   const first = customerName.trim().split(/\s+/)[0] || ''
   const paidTotal = Math.round((payment.amount + (payment.tip || 0) + Math.max(0, payment.surcharge - (payment.surchargeRefunded ?? 0))) * 100) / 100
@@ -210,6 +245,11 @@ export async function sendMisterBrushPaidInvoice(input: {
       })
     }
   } catch { /* reported below as failed channels */ }
+  // Keep DND off until HighLevel has actually sent each message.
+  const smsStatus = sms.ok ? await waitForDelivery(fetchImpl, token, sms.messageId) : ''
+  const mailStatus = mail.ok ? await waitForDelivery(fetchImpl, token, mail.messageId) : ''
+  if (sms.ok && smsStatus === 'failed') { sms = { ...sms, ok: false, error: `delivery failed: ${await messageError(fetchImpl, token, sms.messageId) || 'failed'}` } }
+  if (mail.ok && mailStatus === 'failed') { mail = { ...mail, ok: false, error: `delivery failed: ${await messageError(fetchImpl, token, mail.messageId) || 'failed'}` } }
   const restored = needsLift ? await restoreContact(fetchImpl, token, contactId, before) : { ok: true, after: await readContact(fetchImpl, token, contactId) }
   if (!restored.ok) {
     console.error(`DND RESTORE FAILED for Mister Brush contact ${contactId} (job ${job.id}). Check DND and tags in HighLevel now. Expected dnd=${before.dnd} tags=${JSON.stringify(before.tags)}`)
@@ -225,6 +265,8 @@ export async function sendMisterBrushPaidInvoice(input: {
     texted: sms.ok,
     emailed: mail.ok,
     smsMessageId: sms.messageId,
+    smsStatus,
+    emailStatus: mailStatus,
     emailMessageId: mail.messageId,
     dndRestored: restored.ok,
     before: { dnd: before.dnd, dndSettings: before.dndSettings, tags: before.tags },
