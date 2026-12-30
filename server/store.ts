@@ -121,6 +121,7 @@ import { applyOfficeConfig } from './officeConfig.ts'
 import { applyPaidInvoices, loadCrmState, markUnknownImportedPayments, restoreImportedCompletions, syncAppointmentAssignment, syncPilotCrm } from './pilotCrm.ts'
 import { rebuildPaymentsFromStripe } from './stripeRebuild.ts'
 import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDocument } from './highlevelSend.ts'
+import { isStripePaidMethod, sendMisterBrushPaidInvoice, type MbInvoiceResult } from './mbPaidInvoice.ts'
 import { invoiceChangeSignatures, localInvoiceSignature, resolveInvoiceSignature } from './invoiceSignature.ts'
 import { isSignatureImage } from '../shared/signature.ts'
 import { estimatesConfigured, readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
@@ -5179,6 +5180,10 @@ export class Store {
       const payment = scratch.payments.find((entry) => entry.id === paymentId)
       const job = payment && scratch.jobs.find((entry) => entry.id === payment.jobId)
       if (!payment || !job || payment.status !== 'succeeded') return
+      if (job.source === 'mister_brush' && isStripePaidMethod(payment.method)) {
+        await this.deliverMisterBrushPaidInvoice(payment.id)
+        return
+      }
       const before = scratch.activity.length
       await notifyCardReceived(scratch, job, payment)
       const added = scratch.activity.slice(before)
@@ -5186,6 +5191,68 @@ export class Store {
     } catch (error) {
       bootLog('card-receipt-send', { paymentId, status: 'error', message: bootErrorMessage(error) })
     }
+  }
+
+  /**
+   * Owner decision (Dec 30, 2026): after a Stripe payment on a Mister Brush job, send the paid invoice
+   * by text and email, like direct customers. Claimed once per payment. Other Mister Brush messages stay blocked.
+   */
+  private async deliverMisterBrushPaidInvoice(paymentId: string, options: { retryFailed?: boolean } = {}): Promise<MbInvoiceResult> {
+    const claim = await this.update((data) => {
+      const payment = data.payments.find((entry) => entry.id === paymentId)
+      const job = payment && data.jobs.find((entry) => entry.id === payment.jobId)
+      if (!payment || !job) return { ok: false as const, detail: 'Payment not found.' }
+      if (job.source !== 'mister_brush') return { ok: false as const, detail: 'Not a Mister Brush job.' }
+      if (payment.status !== 'succeeded' || !isStripePaidMethod(payment.method)) return { ok: false as const, detail: 'Only a successful Stripe payment sends this invoice.' }
+      if (payment.mbInvoiceSentAt) return { ok: false as const, detail: 'The paid invoice was already sent for this payment.' }
+      if (payment.mbInvoiceClaimedAt && !options.retryFailed) return { ok: false as const, detail: 'The paid invoice was already attempted for this payment.' }
+      payment.mbInvoiceClaimedAt = new Date().toISOString()
+      return { ok: true as const, detail: '' }
+    })
+    if (!claim.ok) return { status: 'skipped', detail: claim.detail }
+    const scratch = await this.read((data) => clone(data))
+    const payment = scratch.payments.find((entry) => entry.id === paymentId)!
+    const job = scratch.jobs.find((entry) => entry.id === payment.jobId)!
+    let result: MbInvoiceResult
+    try {
+      result = await sendMisterBrushPaidInvoice({ data: scratch, job, payment })
+    } catch (error) {
+      result = { status: 'failed', detail: bootErrorMessage(error) }
+    }
+    if (result.status === 'skipped' && result.detail === 'Sending is off.') {
+      await this.update((data) => {
+        const live = data.payments.find((entry) => entry.id === paymentId)
+        if (live && !live.mbInvoiceSentAt) delete live.mbInvoiceClaimedAt
+      })
+      return result
+    }
+    const invoice = scratch.invoices?.find((entry) => entry.paymentId === paymentId)
+    const text = result.status === 'sent'
+      ? ('Mister Brush paid invoice ' + (invoice?.number ?? '') + ' ' + result.detail).replace(/\s+/g, ' ')
+      : 'Mister Brush paid invoice not sent. ' + result.detail
+    if (result.dndRestored === false) bootLog('mb-paid-invoice-dnd-restore-failed', { paymentId, jobId: job.id })
+    await this.update((data) => {
+      const live = data.payments.find((entry) => entry.id === paymentId)
+      if (live && result.status === 'sent') live.mbInvoiceSentAt = new Date().toISOString()
+      const liveInvoice = data.invoices?.find((entry) => entry.paymentId === paymentId)
+      if (liveInvoice && result.status === 'sent') {
+        liveInvoice.delivery = 'would_send'
+        liveInvoice.preview = text
+      }
+      data.activity.push({ id: uid('act'), jobId: job.id, text, createdAt: new Date().toISOString() })
+      if (result.dndRestored === false) {
+        data.activity.push({ id: uid('act'), jobId: job.id, text: 'Office: DND or tags on this Mister Brush contact could not be restored after the invoice. Check HighLevel.', createdAt: new Date().toISOString() })
+      }
+    })
+    return result
+  }
+
+  /** Owner-only: send a Mister Brush paid invoice for an earlier Stripe payment, once. */
+  async resendMisterBrushPaidInvoice(invoiceId: string) {
+    if (currentViewer()?.role !== 'owner') throw new AccessError(403, 'Only the owner can send this invoice.')
+    const invoice = await this.read((data) => (data.invoices ?? []).find((entry) => entry.id === invoiceId))
+    if (!invoice) throw new HttpError(404, 'Invoice not found.')
+    return this.deliverMisterBrushPaidInvoice(invoice.paymentId, { retryFailed: true })
   }
 
   async addMessage(input: { jobId?: string; authorName?: string; authorRole?: Role; body?: string }) {

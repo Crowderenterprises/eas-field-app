@@ -145,7 +145,8 @@ describe('customer messages go by text and email', { concurrency: false }, () =>
     }
   })
 
-  test('a Mister Brush customer gets no card receipt', async () => {
+  // Owner decision (Dec 30, 2026): Mister Brush customers get the paid invoice after a Stripe payment.
+  test('a Mister Brush customer gets the paid invoice after a card payment', async () => {
     const { store, job, sent, restore } = await setup('card-receipt-mb', { phone: '4045550111', email: 'both@example.com', tags: ['mister brush'] })
     process.env.STRIPE_SECRET_KEY = ['sk', 'test', 'not-a-real-secret'].join('_')
     process.env.STRIPE_PUBLISHABLE_KEY = ['pk', 'test', 'not-a-real-key'].join('_')
@@ -157,7 +158,7 @@ describe('customer messages go by text and email', { concurrency: false }, () =>
       await store.startCheckout(token!, { tip: 0 }, 'http://127.0.0.1:9').catch(() => undefined)
       await store.completeCheckout(token!, 'cs_test_both').catch(() => undefined)
       await store.flushBackground()
-      assert.equal(sent.filter((row) => /we received your card payment/.test(bodyOf(row))).length, 0)
+      assert.equal(sent.filter((row) => /we received your card payment/.test(bodyOf(row))).length, 2)
     } finally {
       restore()
     }

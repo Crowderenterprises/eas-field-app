@@ -794,6 +794,10 @@ export function createApp(dataFile: string, existing?: Store) {
     res.json(await store.invoiceById(req.params.id))
   }))
 
+  app.post('/api/invoices/:id/mister-brush-paid-invoice', asyncRoute(async (req, res) => {
+    res.json(await store.resendMisterBrushPaidInvoice(String(req.params.id)))
+  }))
+
   app.post('/api/pay/:token/checkout', asyncRoute(async (req, res) => {
     res.json(await store.startCheckout(req.params.token, req.body ?? {}, publicOrigin(req)))
   }))

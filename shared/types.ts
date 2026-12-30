@@ -234,6 +234,9 @@ export type Payment = {
   refundedAmount?: number
   /** Set when a card receipt was queued for this payment, so it is never sent twice. */
   receiptQueuedAt?: string
+  /** Mister Brush paid invoice after a Stripe payment: claimed before sending so it is never sent twice. */
+  mbInvoiceClaimedAt?: string
+  mbInvoiceSentAt?: string
   /** Zelle confirmed automatically from a Chase alert email. */
   autoConfirmed?: boolean
   /** Chase Zelle transaction number. */
