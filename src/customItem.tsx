@@ -25,12 +25,15 @@ export function CustomItemPicker({
   hidePrice = false,
   limit,
   count = 0,
+  saveHint,
 }: {
   onAdd: (item: CustomItem) => void
   onPendingChange?: (pending: boolean) => void
   hidePrice?: boolean
   limit?: number
   count?: number
+  /** Shown after adding when the surrounding form still needs to be saved. */
+  saveHint?: string
 }) {
   const [open, setOpen] = useState(false)
   const [name, setName] = useState('')
@@ -38,6 +41,7 @@ export function CustomItemPicker({
   const [quantity, setQuantity] = useState('1')
   const [price, setPrice] = useState('')
   const [error, setError] = useState('')
+  const [added, setAdded] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
   const pending = open && Boolean(name.trim() || description.trim() || price.trim() || quantity !== '1')
 
@@ -75,6 +79,7 @@ export function CustomItemPicker({
       setError(`This estimate can hold up to ${limit} items.`)
       return
     }
+    setAdded(true)
     onAdd({
       catalogId: null,
       name: name.trim(),
@@ -134,6 +139,7 @@ export function CustomItemPicker({
           <button className="btn ghost" type="button" data-testid="cancel-custom-item" onClick={close}>Cancel</button>
         </div>
       )}
+      {!open && added && saveHint && <p className="small" role="status" data-testid="custom-item-hint">{saveHint}</p>}
     </>
   )
 }

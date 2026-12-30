@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { diffLines, snapshotLines, UPSELL_IDS } from '../shared/changeOrders.ts'
 import { lineAmount } from '../shared/selectors.ts'
 import { money } from '../shared/format.ts'
-import { commitLinePrice, commitQuantity } from '../shared/numberField.ts'
+import { commitLinePrice, commitPrice, commitQuantity } from '../shared/numberField.ts'
 import type { CatalogItem, ChangeOrder } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
@@ -12,7 +12,7 @@ import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { jobIsSigned } from './showUp.tsx'
 import { GrowTextarea } from './growText.tsx'
-import { CUSTOM_PENDING_MESSAGE, focusCustomItem } from './customItem.tsx'
+import { focusCustomItem } from './customItem.tsx'
 import { ActionError, Logo, usePage } from './ui.tsx'
 
 type DraftLine = {
@@ -82,6 +82,9 @@ export function JobItemsPage() {
     setNoChangeNote('')
   }
   const [noChangeNote, setNoChangeNote] = useState('')
+  const [customError, setCustomError] = useState('')
+  const [savedNote, setSavedNote] = useState('')
+  const savingRef = useRef(false)
 
   useEffect(() => {
     if (!job) return
@@ -120,6 +123,7 @@ export function JobItemsPage() {
 
   function editLines(update: (current: DraftLine[]) => DraftLine[]) {
     setNoChangeNote('')
+    setSavedNote('')
     setLines(update)
   }
 
@@ -134,14 +138,37 @@ export function JobItemsPage() {
     }])
   }
 
-  async function persist(next: DraftLine[]) {
-    if (customOpen && (customName.trim() || customDescription.trim() || customPrice.trim())) {
-      setNoChangeNote(CUSTOM_PENDING_MESSAGE)
-      focusCustomItem(customNameRef.current)
-      return
+  function customPending() {
+    return customOpen && Boolean(customName.trim() || customDescription.trim() || customPrice.trim())
+  }
+
+  async function persist(next: DraftLine[], destination: 'job' | 'stay' | 'send' = 'job') {
+    if (savingRef.current) return
+    const includedCustom = customPending()
+    let combined = next
+    if (includedCustom) {
+      setCustomError('')
+      const price = Number(customPrice)
+      let error = ''
+      if (!customName.trim()) error = 'Enter a name for this custom item.'
+      else if (!customPrice.trim() || !Number.isFinite(price) || price < 0 || (price > 0 && price < 1) || price > 20000) {
+        error = 'Enter a price of $0 or between $1 and $20,000.'
+      } else if (next.length >= 20) error = 'This estimate can hold up to 20 items.'
+      if (error) {
+        setCustomError(error)
+        focusCustomItem(customNameRef.current)
+        return
+      }
+      combined = [...next, {
+        id: newId(),
+        catalogId: null,
+        name: customName.trim(),
+        description: customDescription.trim(),
+        quantity: commitQuantity(customQty),
+        price: commitPrice(customPrice),
+      }]
     }
-    const saved = committed(next)
-    setLines(saved)
+    const saved = committed(combined)
     if (signed) {
       const diff = diffLines(snapshotLines(job!.lines), saved.map((line) => ({
         id: line.id,
@@ -156,10 +183,42 @@ export function JobItemsPage() {
         return
       }
     }
+    savingRef.current = true
     setNoChangeNote('')
-    const result = await save.run(() => save.post<{ mode: string; changeOrder: ChangeOrder | null }>(`/api/jobs/${job!.id}/items`, { lines: saved }))
-    if (result?.changeOrder) navigate(`/jobs/${job!.id}/change-order`)
-    else if (result) navigate(`/jobs/${job!.id}`)
+    setSavedNote('')
+    try {
+      const result = await save.run(() => save.post<{ mode: string; changeOrder: ChangeOrder | null }>('/api/jobs/' + job!.id + '/items', { lines: saved }))
+      if (!result) {
+        if (includedCustom) setCustomError('The custom item was not saved.')
+        return
+      }
+      setLines(saved)
+      if (includedCustom) closeCustom()
+      if (result.changeOrder) navigate('/jobs/' + job!.id + '/change-order')
+      else if (destination === 'send') navigate('/jobs/' + job!.id + '/send?kind=estimate')
+      else if (destination === 'stay') setSavedNote('Custom item saved to the estimate.')
+      else navigate('/jobs/' + job!.id)
+    } finally {
+      savingRef.current = false
+    }
+  }
+
+  function sendEstimate(event: { preventDefault: () => void }) {
+    if (savingRef.current) {
+      event.preventDefault()
+      return
+    }
+    const current = committed(lines)
+    const normalized = (rows: { id: string; catalogId: string | null; name: string; description?: string; quantity: number; price: number }[]) =>
+      JSON.stringify(rows.map((line) => [line.id, line.catalogId, line.name, line.description ?? '', line.quantity || 1, line.price]))
+    if (customPending() || normalized(current) !== normalized(job!.lines)) {
+      event.preventDefault()
+      if (current.length === 0 && !customPending()) {
+        setNoChangeNote('Keep at least one line on the job.')
+        return
+      }
+      void persist(lines, 'send')
+    }
   }
 
   return (
@@ -206,19 +265,12 @@ export function JobItemsPage() {
       <button className="btn add-custom-item" type="button" data-testid="add-custom-item" aria-expanded={customOpen} onClick={openCustom}>+ Custom item</button>
       {customOpen && <form className="card stack" data-testid="custom-item" onSubmit={(event) => {
         event.preventDefault()
-        if (!customName.trim() || !customPrice) return
-        editLines((current) => [...current, {
-          id: newId(),
-          catalogId: null,
-          name: customName.trim(),
-          description: customDescription,
-          quantity: commitQuantity(customQty),
-          price: commitLinePrice(customPrice, 1),
-        }])
-        setCustomName('')
-        setCustomPrice('')
-        setCustomQty('1')
-        setCustomDescription('')
+        if (savingRef.current) return
+        if (!customPending()) {
+          setCustomError('Enter a name for this custom item.')
+          return
+        }
+        void persist(lines, 'stay')
       }}>
         <strong>Custom item</strong>
         <input ref={customNameRef} aria-label="Item name" placeholder="Item name" maxLength={80} data-testid="custom-item-name" value={customName} onChange={(event) => { setNoChangeNote(''); setCustomName(event.target.value) }} />
@@ -233,9 +285,13 @@ export function JobItemsPage() {
           />
           <input placeholder="Price" aria-label="Price" data-testid="custom-item-price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitLinePrice(current, 1)))} />
         </div>
-        <button className="btn secondary" type="submit">Add custom line</button>
-        <button className="btn ghost" type="button" data-testid="cancel-custom-item" onClick={closeCustom}>Cancel</button>
+        {customError && <p className="error" role="alert">{customError}{save.error ? ' ' + save.error : ''}</p>}
+        <button className="btn" type="submit" data-testid="save-custom-item" disabled={save.pending}>
+          {save.pending ? 'Saving…' : signed ? 'Add custom line to change order' : 'Add custom line'}
+        </button>
+        <button className="btn ghost" type="button" data-testid="cancel-custom-item" disabled={save.pending} onClick={() => { setCustomError(''); closeCustom() }}>Cancel</button>
       </form>}
+      {savedNote && <p role="status" data-testid="custom-item-saved">{savedNote}</p>}
       {lines.map((line, index) => (
         <section className="card stack" key={line.id}>
           <strong>{line.name}</strong>
@@ -273,7 +329,7 @@ export function JobItemsPage() {
       <button className="btn" type="button" data-testid="save-job-items" disabled={save.pending || lines.length === 0} onClick={() => void persist(lines)}>
         {signed ? 'Save change order' : 'Save estimate items'}
       </button>
-      {!signed && <Link className="btn" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="send-estimate">Send estimate</Link>}
+      {!signed && <Link className="btn" to={`/jobs/${job.id}/send?kind=estimate`} data-testid="send-estimate" onClick={sendEstimate}>Send estimate</Link>}
       <Link className="btn secondary" to={`/jobs/${job.id}`}>Back to the job</Link>
     </div>
   )

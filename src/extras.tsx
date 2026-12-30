@@ -538,19 +538,20 @@ export function EstimatePage() {
   const [lines, setLines] = useState<(Omit<EstimateLine, 'id'> & { id?: string })[]>(existing?.lines ?? job?.lines.map((line) => ({ name: line.name, price: line.price, quantity: line.quantity || 1, description: line.description ?? '' })) ?? [])
   const [customPending, setCustomPending] = useState(false)
   const [customError, setCustomError] = useState('')
+  const [customSaved, setCustomSaved] = useState('')
   const [note, setNote] = useState(existing?.note ?? '')
   const [name, setName] = useState(existing?.signatureName || customer?.name || '')
   const [agreed, setAgreed] = useState(false)
   const [signature, setSignature] = useState(existing?.signatureDataUrl ?? '')
   const total = lines.reduce((sum, line) => sum + lineAmount({ price: Number(line.price || 0), quantity: (line as { quantity?: number }).quantity ?? (job?.lines.find((jobLine) => jobLine.name === line.name)?.quantity), }), 0)
 
-  async function saveDraft() {
+  async function saveDraft(nextLines = lines) {
     setCustomError('')
-    if (customPending) {
+    if (customPending && nextLines === lines) {
       setCustomError(CUSTOM_PENDING_MESSAGE)
       return null
     }
-    const payload = { customerId, techId: session?.techId || existing?.techId || null, lines, note }
+    const payload = { customerId, techId: session?.techId || existing?.techId || null, lines: nextLines, note }
     const result = await save.run(() =>
       existing
         ? save.patch<{ id: string }>(`/api/estimates/${existing.id}`, payload)
@@ -594,7 +595,19 @@ export function EstimatePage() {
             onPendingChange={setCustomPending}
             limit={12}
             count={lines.length}
-            onAdd={(item) => { setLines((current) => [...current, item]); setCustomError('') }}
+            onAdd={(item) => {
+              const next = [...lines, item]
+              setLines(next)
+              setCustomError('')
+              setCustomSaved('')
+              if (customerId) {
+                void saveDraft(next).then((saved) => {
+                  if (saved) setCustomSaved('Custom item saved to the estimate.')
+                  else setCustomError('The custom item was not saved. Tap Save draft to try again.')
+                })
+              }
+            }}
+            saveHint={customerId ? undefined : 'Custom item added. Choose a customer and tap Save draft to save it.'}
           />
         ) : existing.jobId ? (
           <Link className="btn add-custom-item" to={'/jobs/' + existing.jobId + '/items?custom=1'} data-testid="add-custom-item">+ Custom item</Link>
@@ -603,6 +616,7 @@ export function EstimatePage() {
           <GrowTextarea value={note} disabled={existing?.status === 'signed'} onChange={(event) => setNote(event.target.value)} />
         </label>
         {customError && <p className="error" role="alert">{customError}</p>}
+        {customSaved && <p className="small" role="status">{customSaved}</p>}
         <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(total)}</p>
         {payOverTimeAvailable(total, data.settings.payOverTimeMinimum) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
         <p className="small muted">Sample quote. Not a contract.</p>

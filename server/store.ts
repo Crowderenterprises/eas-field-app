@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { LocationHost } from './locations.ts'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -13,7 +13,7 @@ import { tipFromPercent, tipPercentOf } from '../shared/payTip.ts'
 import { diffLines, lineTotal, pendingChangeOrder, snapshotLines } from '../shared/changeOrders.ts'
 import { stripeLineDescription } from '../shared/lineText.ts'
 import { techShortName } from '../shared/names.ts'
-import { isDnd, jobMoney, jobPrice, lineAmount, payoutBreakdown, techStatement } from '../shared/selectors.ts'
+import { isDnd, jobMoney, jobPrice, lineAmount, lineQuantity, payoutBreakdown, techStatement } from '../shared/selectors.ts'
 import { buildPaymentForStripeLink, tapCallbackUrl, tapLaunchDescription, tapLaunchTotals, type TapCardChoice } from '../shared/paymentForStripe.ts'
 import { payLinkSms } from '../shared/payLinkMessage.ts'
 import { reviewRequestPlan } from '../shared/reviewMessage.ts'
@@ -641,6 +641,117 @@ function historyEntry(detail: string) {
   }
 }
 
+
+function estimateItemsKey(job: Job): string {
+  const extra = job as unknown as Record<string, unknown>
+  return JSON.stringify({
+    lines: (job.lines ?? []).map((line) => {
+      const item = line as unknown as Record<string, unknown>
+      return [
+        line.name ?? '',
+        line.description ?? '',
+        Math.round((Number(line.price) || 0) * 100),
+        lineQuantity(line),
+        Number(item.discount) || 0,
+      ]
+    }),
+    discount: Number(extra.discount) || 0,
+    discountAmount: Number(extra.discountAmount) || 0,
+    discountPercent: Number(extra.discountPercent) || 0,
+  })
+}
+
+function estimateLinkSigned(job: Job, data: StoreData): boolean {
+  return signedJob(job, data) || Boolean(job.remoteSignedAt || job.paySignedAt)
+}
+
+function estimateLinkIdentity(kind: 'token' | 'number', value: string): string {
+  return kind + ':' + createHash('sha256').update(value).digest('hex')
+}
+
+function supersededEstimateLink(data: StoreData, token = '', number = ''): boolean {
+  const old = data.supersededEstimateLinks ?? []
+  if (!old.length) return false
+  return Boolean(
+    (token && old.includes(estimateLinkIdentity('token', token)))
+    || (number && old.includes(estimateLinkIdentity('number', number))),
+  )
+}
+
+function recordSupersededEstimateLink(data: StoreData, jobId: string, link: { token: string; id: string; number: string }) {
+  if (!Array.isArray(data.supersededEstimateLinks)) data.supersededEstimateLinks = []
+  for (const [kind, value] of [['token', link.token], ['number', link.number]] as const) {
+    if (!value) continue
+    const key = estimateLinkIdentity(kind, value)
+    if (!data.supersededEstimateLinks.includes(key)) data.supersededEstimateLinks.push(key)
+  }
+  const number = link.number || link.id
+  data.activity.push({
+    id: uid('act'),
+    jobId,
+    text: 'Signing link' + (number ? ' ' + number : '') + ' was for the old items; a new one will be made on the next send',
+    createdAt: new Date().toISOString(),
+  })
+}
+
+type EstimateLinkSnapshot = {
+  key: string
+  token: string
+  url: string
+  id: string
+  number: string
+  signed: boolean
+}
+
+function snapshotEstimateLink(data: StoreData, job: Job): EstimateLinkSnapshot | null {
+  if (!(job.estimateSignToken || job.estimateSignUrl || job.estimateRemoteId)) return null
+  return {
+    key: estimateItemsKey(job),
+    token: job.estimateSignToken ?? '',
+    url: job.estimateSignUrl ?? '',
+    id: job.estimateRemoteId ?? '',
+    number: job.estimateRemoteNumber ?? '',
+    signed: estimateLinkSigned(job, data),
+  }
+}
+
+function snapshotEstimateLinks(data: StoreData): Map<string, EstimateLinkSnapshot> {
+  const before = new Map<string, EstimateLinkSnapshot>()
+  for (const job of data.jobs ?? []) {
+    const snapshot = snapshotEstimateLink(data, job)
+    if (snapshot && !snapshot.signed) before.set(job.id, snapshot)
+  }
+  return before
+}
+
+/** An unsigned signing link holds the items it was created with. Editing them needs a fresh link. */
+function clearChangedEstimateLink(data: StoreData, job: Job, before: EstimateLinkSnapshot | null | undefined): boolean {
+  if (!before || before.signed || estimateLinkSigned(job, data)) return false
+  if ((job.estimateSignToken ?? '') !== before.token || (job.estimateSignUrl ?? '') !== before.url
+      || (job.estimateRemoteId ?? '') !== before.id) return false
+  if (estimateItemsKey(job) === before.key) return false
+  recordSupersededEstimateLink(data, job.id, before)
+  job.estimateSignToken = ''
+  job.estimateSignUrl = ''
+  job.estimateRemoteId = ''
+  job.estimateRemoteNumber = ''
+  job.estimateRemoteStatus = ''
+  delete job.estimateSignCreatedAt
+  return true
+}
+
+function clearChangedEstimateLinks(data: StoreData, before: Map<string, EstimateLinkSnapshot>) {
+  if (!before.size) return
+  for (const job of data.jobs ?? []) clearChangedEstimateLink(data, job, before.get(job.id))
+}
+
+function discardStaleSentLink(data: StoreData, live: Job, remote: { token: string; id: string; number: string; itemsKey?: string }): boolean {
+  if (estimateLinkSigned(live, data)) return false
+  if (supersededEstimateLink(data, remote.token, '')) return true
+  if (remote.itemsKey === undefined || remote.itemsKey === estimateItemsKey(live)) return false
+  recordSupersededEstimateLink(data, live.id, remote)
+  return true
+}
 
 function syncDraftEstimate(data: StoreData, job: Job) {
   const estimate = data.estimates.find((entry) => entry.jobId === job.id && entry.status !== 'signed')
@@ -1777,7 +1888,9 @@ export class Store {
           ensureCollections(data)
           shiftSampleDates(data)
           const mbBefore = snapshotForMbSync(data)
+          const linksBefore = snapshotEstimateLinks(data)
           const result = await runWithDeferredCrm(async () => fn(data))
+          clearChangedEstimateLinks(data, linksBefore)
           if (collectMbSyncEvents(mbBefore, data)) this.mbSyncWanted = true
           this.data = data
           return { data, result }
@@ -1788,7 +1901,9 @@ export class Store {
       }
       shiftSampleDates(this.data)
       const mbBefore = snapshotForMbSync(this.data)
+      const linksBefore = snapshotEstimateLinks(this.data)
       const result = await runWithDeferredCrm(async () => fn(this.data))
+      clearChangedEstimateLinks(this.data, linksBefore)
       if (collectMbSyncEvents(mbBefore, this.data)) this.mbSyncWanted = true
       if (!this.importing && !sampleDataOn() && highlevelSendOn()) {
         this.pilotSyncWanted = true
@@ -2540,8 +2655,10 @@ export class Store {
       if (index < 0) throw new HttpError(404, 'Job not found.')
       const before = data.jobs[index]
       const previousPrice = jobPrice(before)
+      const linkBefore = snapshotEstimateLink(data, before)
       const job = this.jobFrom(data, patch, before)
       data.jobs[index] = job
+      clearChangedEstimateLink(data, job, linkBefore)
       const nextPrice = jobPrice(job)
       if (previousPrice !== nextPrice) audit(data, 'price_change', `Job ${job.id} price changed from ${previousPrice.toFixed(2)} to ${nextPrice.toFixed(2)}.`)
       await noteCalendar(data, job, 'update')
@@ -6119,6 +6236,7 @@ export class Store {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, jobId)
       if (signedJob(job, data)) throw new HttpError(400, 'After signing, change items with a change order.')
+      const linkBefore = snapshotEstimateLink(data, job)
       const catalogBefore = JSON.stringify(data.catalog)
       for (const raw of lines) {
         const line = raw as { id?: string; catalogId?: string | null; name?: string; price?: number; quantity?: number; partsMaterials?: boolean }
@@ -6155,6 +6273,7 @@ export class Store {
       Object.assign(job, actorStamp())
       if (JSON.stringify(data.catalog) !== catalogBefore) throw new HttpError(500, 'A job line must not change the standard price book.')
       audit(data, 'price_change', `Job ${job.id} lines were changed on that job only.`)
+      clearChangedEstimateLink(data, job, linkBefore)
       syncDraftEstimate(data, job)
       return clone(job)
     })
@@ -6168,7 +6287,9 @@ export class Store {
       void demoRole
       if (!signedJob(job, data)) {
         const previousTotal = jobPrice(job)
+        const linkBefore = snapshotEstimateLink(data, job)
         this.applyProposedLines(data, job, proposed)
+        clearChangedEstimateLink(data, job, linkBefore)
         syncDraftEstimate(data, job)
         const nextTotal = jobPrice(job)
         const actor = historyEntry('').actor
@@ -7341,7 +7462,7 @@ export class Store {
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
       ownJob(data, job.id)
-      if (!job.estimateSignToken || !remote) return { signed: signedJob(job, data), status: job.estimateRemoteStatus }
+      if (!job.estimateSignToken || !remote || job.estimateSignToken !== token) return { signed: signedJob(job, data), status: job.estimateRemoteStatus }
       job.estimateRemoteStatus = remote.status
       if (remote.status === 'approved') {
         await storeRemoteSignature(data, job, {
@@ -7379,22 +7500,27 @@ export class Store {
       .sort((a, b) => b.sortMs - a.sortMs)
       .slice(0, 15)
       .map(({ id, token }) => ({ id, token })))
-    const found: { id: string; remote: Awaited<ReturnType<typeof readRemoteEstimate>>; signatureDataUrl: string }[] = []
+    const found: { id: string; token: string; remote: Awaited<ReturnType<typeof readRemoteEstimate>>; signatureDataUrl: string }[] = []
     for (const item of pending) {
       try {
         const remote = await readRemoteEstimate(item.token, process.env, timedFetch(fetchImpl, 10_000))
         if (remote.status !== 'approved') continue
         const signatureDataUrl = await readRemoteSignature(item.token, remote, process.env, timedFetch(fetchImpl, 10_000)).catch(() => '')
-        found.push({ id: item.id, remote, signatureDataUrl })
+        found.push({ id: item.id, token: item.token, remote, signatureDataUrl })
       } catch {
         // A slow or failed lookup is retried on the next check.
       }
     }
     if (!found.length) return { checked: pending.length, signed: 0 }
-    await this.update(async (data) => {
+    const signed = await this.update(async (data) => {
+      let stale = 0
       for (const item of found) {
         const job = data.jobs.find((entry) => entry.id === item.id)
         if (!job || job.remoteSignedAt) continue
+        if (!job.estimateSignToken || job.estimateSignToken !== item.token) {
+          stale++
+          continue
+        }
         job.estimateRemoteStatus = 'approved'
         await storeRemoteSignature(data, job, {
           signerName: item.remote.signerName,
@@ -7403,8 +7529,9 @@ export class Store {
           signatureDataUrl: item.signatureDataUrl,
         })
       }
+      return found.length - stale
     })
-    return { checked: pending.length, signed: found.length }
+    return { checked: pending.length, signed }
   }
 
   async applySignedEstimate(input: { contactId?: string; estimateNumber?: string; signerName?: string; signedAt?: string; token?: string; signerIp?: string; signatureDataUrl?: string }, fetchImpl: typeof fetch = globalThis.fetch) {
@@ -7412,6 +7539,9 @@ export class Store {
     const estimateNumber = input.estimateNumber?.trim() ?? ''
     const contactId = input.contactId?.trim() ?? ''
     const match = await this.read((data) => {
+      const current = data.jobs.find((entry) => (token && entry.estimateSignToken === token)
+        || (!token && estimateNumber && entry.estimateRemoteNumber === estimateNumber))
+      if (!current && supersededEstimateLink(data, token, estimateNumber)) return { ignored: true as const }
       const byToken = token ? data.jobs.find((entry) => entry.estimateSignToken === token) : undefined
       const byNumber = !byToken && estimateNumber ? data.jobs.find((entry) => entry.estimateRemoteNumber === estimateNumber) : undefined
       const byContact = !byToken && !byNumber && contactId
@@ -7422,8 +7552,9 @@ export class Store {
         : undefined
       const job = byToken ?? byNumber ?? byContact
       if (!job) throw new HttpError(404, 'No job matches that signed estimate.')
-      return { jobId: job.id, token: job.estimateSignToken || token }
+      return { ignored: false as const, jobId: job.id, token: job.estimateSignToken || token, currentToken: job.estimateSignToken || '' }
     })
+    if (match.ignored) return { signed: false, ignored: true }
     let signatureDataUrl = input.signatureDataUrl ?? ''
     let signerIp = input.signerIp ?? ''
     if (match.token && (!signatureDataUrl || !signerIp)) {
@@ -7438,6 +7569,12 @@ export class Store {
     }
     return this.update(async (data) => {
       const job = must(data.jobs.find((entry) => entry.id === match.jobId), 'Job not found.')
+      const current = (token && job.estimateSignToken === token)
+        || (!token && estimateNumber && job.estimateRemoteNumber === estimateNumber)
+      if ((!current && supersededEstimateLink(data, token, estimateNumber))
+          || ((job.estimateSignToken || '') !== match.currentToken && supersededEstimateLink(data, match.currentToken))) {
+        return { signed: false, ignored: true }
+      }
       job.estimateRemoteStatus = 'approved'
       await storeRemoteSignature(data, job, {
         signerName: input.signerName ?? '',
@@ -7457,6 +7594,7 @@ export class Store {
     const scratch = await this.read((data) => structuredClone(data))
     const job = must(scratch.jobs.find((entry) => entry.id === jobId), 'Job not found.')
     ownJob(scratch, job.id)
+    const sentItemsKey = estimateItemsKey(job)
     const unpriced = unpricedCustomItem(job)
     if (unpriced) throw new HttpError(400, 'Set a price for ' + unpriced.name + ' before sending.')
     if (kind === 'estimate') syncDraftEstimate(scratch, job)
@@ -7487,7 +7625,7 @@ export class Store {
       throw new HttpError(502, `The ${kind} could not be sent because an outside service did not answer. Nothing was sent. Try Send again.`)
     }
     const remote = kind === 'estimate' && job.estimateSignToken
-      ? { token: job.estimateSignToken, url: job.estimateSignUrl, id: job.estimateRemoteId, number: job.estimateRemoteNumber }
+      ? { token: job.estimateSignToken, url: job.estimateSignUrl, id: job.estimateRemoteId, number: job.estimateRemoteNumber, itemsKey: sentItemsKey }
       : null
     if (result.blocked) {
       // Keep a signing link that was created, so a retry reuses it instead of making a second estimate.
@@ -7497,7 +7635,9 @@ export class Store {
     const sends = result.sends.length ? result.sends : (scratch.documentSends ?? []).slice(sendsBefore)
     return this.update((data) => {
       const live = must(data.jobs.find((entry) => entry.id === jobId), 'Job not found.')
-      if (remote && !live.estimateSignToken) {
+      if (remote && !live.estimateSignToken && discardStaleSentLink(data, live, remote)) {
+        // The items changed while this estimate was being sent.
+      } else if (remote && !live.estimateSignToken) {
         live.estimateSignToken = remote.token
         live.estimateSignCreatedAt = new Date().toISOString()
         live.estimateSignUrl = remote.url
@@ -7521,10 +7661,11 @@ export class Store {
     })
   }
 
-  private saveEstimateLink(jobId: string, remote: { token: string; url: string; id: string; number: string }) {
+  private saveEstimateLink(jobId: string, remote: { token: string; url: string; id: string; number: string; itemsKey?: string }) {
     return this.update((data) => {
       const live = data.jobs.find((entry) => entry.id === jobId)
       if (!live || live.estimateSignToken) return
+      if (discardStaleSentLink(data, live, remote)) return
       live.estimateSignToken = remote.token
       live.estimateSignCreatedAt = new Date().toISOString()
       live.estimateSignUrl = remote.url

@@ -603,7 +603,7 @@ function DispatcherNewJob() {
           <option value="">Add a service</option>
           {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
-        <CustomItemPicker hidePrice onPendingChange={setCustomPending} onAdd={(item) => { setCustomItems((current) => [...current, item]); setError('') }} />
+        <CustomItemPicker hidePrice saveHint="Custom item added. Save the job at the bottom to create it with this item." onPendingChange={setCustomPending} onAdd={(item) => { setCustomItems((current) => [...current, item]); setError('') }} />
       </div>
       <label className="field">Visit note<GrowTextarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
       <label className="field">Office note<GrowTextarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
@@ -624,6 +624,7 @@ function OfficeJobForm() {
   const job = data.jobs.find((item) => item.id === id)
   const [customPending, setCustomPending] = useState(false)
   const [customError, setCustomError] = useState('')
+  const [customSaved, setCustomSaved] = useState('')
   const [customerId, setCustomerId] = useState(job?.customerId ?? '')
   const [date, setDate] = useState(job?.date ?? params.get('date') ?? data.today)
   const [start, setStart] = useState(job?.start ?? '09:00')
@@ -777,7 +778,27 @@ function OfficeJobForm() {
         </select>
         {job && jobIsSigned(data, job)
           ? <Link className="btn add-custom-item" to={'/jobs/' + job.id + '/items?custom=1'} data-testid="add-custom-item">+ Custom item</Link>
-          : <CustomItemPicker onPendingChange={setCustomPending} onAdd={(item) => { setLines((current) => [...current, { ...item, partsMaterials: false }]); setCustomError('') }} />}
+          : <CustomItemPicker
+              onPendingChange={setCustomPending}
+              saveHint={job ? undefined : 'Custom item added. Tap Save job at the bottom to create the job with this item.'}
+              onAdd={(item) => {
+                const next = [...lines, { ...item, partsMaterials: false }]
+                setLines(next)
+                setCustomError('')
+                setCustomSaved('')
+                if (job) {
+                  void save.run(() => save.patch<Job>('/api/jobs/' + job.id, { lines: next })).then((saved) => {
+                    if (saved) {
+                      setLines((current) => current.map((line, index) => ({ ...line, id: line.id ?? saved.lines[index]?.id })))
+                      setCustomSaved('Custom item saved to the job.')
+                    } else {
+                      setCustomError('The custom item was not saved. Tap Save job to try again.')
+                    }
+                  })
+                }
+              }}
+            />}
+          {customSaved && <p className="small" role="status">{customSaved}</p>}
       </div>
       <label className="field">Visit note<GrowTextarea data-testid="office-visit-note" value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
       <label className="field">Office note<GrowTextarea data-testid="office-office-note" value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>

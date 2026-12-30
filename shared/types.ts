@@ -657,6 +657,8 @@ export type StoreData = {
   syncPlan: SyncPlanRow[]
   documentSends: DocumentSend[]
   changeOrders: ChangeOrder[]
+  /** Hashed identifiers of signing links cleared after an unsigned estimate was edited. */
+  supersededEstimateLinks?: string[]
   tapTestLog?: TapTestRecord[]
   problemReports?: ProblemReport[]
   errorLog?: ErrorLogEntry[]

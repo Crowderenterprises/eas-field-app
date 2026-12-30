@@ -478,9 +478,9 @@ export function mbSyncLogForOwner(data: StoreData) {
 
 /** Remove the feed's private log from anything a non-owner can read. */
 export function stripMbSync<T extends StoreData>(data: T): T {
-  const copy = data as T & MbSyncData & { customerStatusCrmQueue?: unknown }
-  if ('mbSyncOutbox' in copy || 'mbSyncPhotoBatches' in copy || 'customerStatusCrmQueue' in copy) {
-    const { mbSyncOutbox: _a, mbSyncPhotoBatches: _b, customerStatusCrmQueue: _c, ...rest } = copy
+  const copy = data as T & MbSyncData & { customerStatusCrmQueue?: unknown; supersededEstimateLinks?: unknown }
+  if ('mbSyncOutbox' in copy || 'mbSyncPhotoBatches' in copy || 'customerStatusCrmQueue' in copy || 'supersededEstimateLinks' in copy) {
+    const { mbSyncOutbox: _a, mbSyncPhotoBatches: _b, customerStatusCrmQueue: _c, supersededEstimateLinks: _d, ...rest } = copy
     return rest as T
   }
   return data
