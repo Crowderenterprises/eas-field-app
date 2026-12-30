@@ -124,7 +124,8 @@ import { buildJobDocument, DEFAULT_DOCUMENT_MESSAGE, fillDocumentMessage, sendDo
 import { isStripePaidMethod, sendMisterBrushPaidInvoice, type MbInvoiceResult } from './mbPaidInvoice.ts'
 import { invoiceChangeSignatures, localInvoiceSignature, resolveInvoiceSignature } from './invoiceSignature.ts'
 import { isSignatureImage } from '../shared/signature.ts'
-import { estimatesConfigured, readRemoteEstimate, readRemoteSignature } from './estimatesApi.ts'
+import { estimatesConfigured, listRemoteEstimates, readRemoteEstimate, readRemoteEstimateDetails, readRemoteSignature, type RemoteEstimateDetails } from './estimatesApi.ts'
+import { autoPayLinkSendingOn, readCrmContact, sendSignedPayLink, type AutoPayLinkRecord } from './autoPayLink.ts'
 import { OWNER_TECH_ID, sampleDataOn, tapAppFromEnv } from './sampleData.ts'
 import { applyDemoTechUsers } from './demoTechUsers.ts'
 import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './googleAuth.ts'
@@ -1493,6 +1494,182 @@ async function noteCalendar(data: StoreData, job: { id: string; date: string; st
   })
 }
 
+// ---- Automatic pay link after signing (owner approval, Dec 30, 2026 4:02 PM ET) ----
+
+function jobSignedForAutoPay(job: Job): boolean {
+  if (job.paySignName === 'Signed in CRM') return false
+  return Boolean((job.paySignedAt && job.paySignName) || job.remoteSignedAt || job.estimateRemoteStatus === 'approved')
+}
+
+function signedJobIdsForAutoPay(data: StoreData): Set<string> {
+  return new Set((data.jobs ?? []).filter(jobSignedForAutoPay).map((job) => job.id))
+}
+
+function autoPayKeysForJob(job: Job): string[] {
+  const keys = [`job:${job.id}`]
+  if (job.estimateRemoteNumber) keys.push(`est:${job.estimateRemoteNumber}`)
+  if (job.estimateSignToken) keys.push(`tok:${job.estimateSignToken}`)
+  return keys
+}
+
+function autoPayRecords(data: StoreData) {
+  if (!data.autoPayLink) data.autoPayLink = {}
+  if (!data.autoPayLink.records) data.autoPayLink.records = {}
+  return data.autoPayLink.records
+}
+
+/**
+ * Runs inside every save. Once the automation is armed (autoPayLink.since set at startup),
+ * any job that just became signed gets one claimed record. The claim is saved together with
+ * the signature, so later polls, edits or restarts never send it twice.
+ */
+function queueAutoPayLinksForNewlySigned(data: StoreData, before: Set<string>) {
+  const since = data.autoPayLink?.since
+  if (!since) return
+  const sinceMs = Date.parse(since)
+  for (const job of data.jobs ?? []) {
+    if (before.has(job.id) || !jobSignedForAutoPay(job)) continue
+    const records = autoPayRecords(data)
+    const keys = autoPayKeysForJob(job)
+    if (keys.some((key) => records[key])) continue
+    const signedAt = job.remoteSignedAt || job.paySignedAt || ''
+    const signedMs = Date.parse(signedAt)
+    const now = new Date().toISOString()
+    const record: AutoPayLinkRecord = {
+      key: keys[0],
+      jobId: job.id,
+      estimateNumber: job.estimateRemoteNumber || '',
+      status: 'claimed',
+      detail: '',
+      claimedAt: now,
+    }
+    if (Number.isFinite(signedMs) && Number.isFinite(sinceMs) && signedMs < sinceMs) {
+      record.status = 'baseline'
+      record.detail = 'Signed before the automatic pay link was turned on.'
+      record.finishedAt = now
+    }
+    for (const key of keys) records[key] = record
+  }
+}
+
+function autoPayOrigin(env: NodeJS.ProcessEnv = process.env) {
+  return (env.APP_BASE_URL?.trim() || env.RENDER_EXTERNAL_URL?.trim() || 'https://eas-field-app-pilot.onrender.com').replace(/\/$/, '')
+}
+
+function remoteEstimateHasJob(data: StoreData, token: string, number: string): boolean {
+  return data.jobs.some((job) => (token && job.estimateSignToken === token) || (number && job.estimateRemoteNumber === number))
+}
+
+function createPayOnlyJob(data: StoreData, input: {
+  token: string
+  number: string
+  remoteId: string
+  details: RemoteEstimateDetails
+  contactId: string
+  signedAt: string
+  signerName: string
+  signatureDataUrl: string
+  misterBrush: boolean
+}): Job {
+  const { details } = input
+  const now = new Date().toISOString()
+  let customer = input.contactId
+    ? data.customers.find((entry) => data.crmLinks?.some((link) => link.kind === 'contact' && link.remoteId === input.contactId && link.localId === entry.id))
+    : undefined
+  const addressParts = details.serviceAddress.split(',').map((part) => part.trim())
+  if (!customer) {
+    customer = {
+      id: uid('cus'),
+      name: details.customerName || 'Customer',
+      phone: details.customerPhone,
+      email: details.customerEmail.toLowerCase().includes('enterprisescrowder') ? '' : details.customerEmail,
+      line1: addressParts[0] ?? '',
+      city: addressParts[1] ?? '',
+      state: (addressParts[2] ?? '').split(/\s+/)[0] ?? '',
+      zip: (addressParts[2] ?? '').split(/\s+/)[1] ?? '',
+      neighborhood: '',
+      lat: 0,
+      lng: 0,
+      notes: '',
+    }
+    data.customers.push(customer)
+    if (input.contactId) {
+      if (!data.crmLinks) data.crmLinks = []
+      data.crmLinks.push({ kind: 'contact', localId: customer.id, remoteId: input.contactId, updatedAt: now })
+    }
+  } else {
+    if (!customer.phone && details.customerPhone) customer.phone = details.customerPhone
+    if (!customer.email && details.customerEmail && !details.customerEmail.toLowerCase().includes('enterprisescrowder')) customer.email = details.customerEmail
+  }
+  const jobId = uid('payonly')
+  const lines: Job['lines'] = details.lineItems.map((item) => ({
+    id: uid('line'),
+    catalogId: null,
+    name: item.description || 'Service',
+    description: item.explanation || '',
+    price: round2(item.unitPriceCents / 100),
+    quantity: item.qty > 0 ? item.qty : 1,
+    unit: 'job',
+    standardPrice: null,
+    changedFromStandard: false,
+    partsMaterials: false,
+    checklist: [],
+  }))
+  if (details.discountCents > 0) {
+    lines.push({ id: uid('line'), catalogId: null, name: 'Discount', description: '', price: -round2(details.discountCents / 100), quantity: 1, unit: 'job', standardPrice: null, changedFromStandard: false, partsMaterials: false, checklist: [] })
+  }
+  if (details.taxCents > 0) {
+    lines.push({ id: uid('line'), catalogId: null, name: 'Tax', description: '', price: round2(details.taxCents / 100), quantity: 1, unit: 'job', standardPrice: null, changedFromStandard: false, partsMaterials: false, checklist: [] })
+  }
+  const linesTotal = round2(lines.reduce((sum, line) => sum + line.price * (line.quantity || 1), 0))
+  const total = round2(details.totalCents / 100)
+  if (lines.length === 0 || Math.abs(linesTotal - total) > 0.009) {
+    lines.length = 0
+    lines.push({ id: uid('line'), catalogId: null, name: `Estimate ${input.number}`.trim(), description: '', price: total, quantity: 1, unit: 'job', standardPrice: null, changedFromStandard: false, partsMaterials: false, checklist: [] })
+  }
+  const image = input.signatureDataUrl.startsWith('data:image/') && input.signatureDataUrl.length <= 500_000 ? input.signatureDataUrl : ''
+  const job: Job = {
+    id: jobId,
+    customerId: customer.id,
+    techId: null,
+    date: '',
+    start: '',
+    end: '',
+    status: 'scheduled',
+    source: 'direct',
+    doNotMessage: input.misterBrush,
+    payOnly: true,
+    keepOffMisterBrush: true,
+    payOnlyMisterBrush: input.misterBrush,
+    lines,
+    customerNotes: '',
+    officeNotes: `Pay-only record for estimate ${input.number} signed on the estimates site. Not a scheduled job.`,
+    createdAt: now,
+    paySignName: input.signerName || 'Signed',
+    paySignDataUrl: image,
+    paySignedAt: input.signedAt,
+    paySignIp: details.signerIp || '',
+    signedTotal: total,
+    originalLines: [],
+    recordedByName: '',
+    recordedByUserId: null,
+    updatedAt: now,
+    payTerms: null,
+    onMyWaySentAt: null,
+    onMyWayTexted: false,
+    arrivedAt: null,
+    estimateSignToken: input.token,
+    estimateSignUrl: '',
+    estimateRemoteId: input.remoteId,
+    estimateRemoteNumber: input.number,
+    estimateRemoteStatus: 'approved',
+    remoteSignedAt: input.signedAt,
+  }
+  data.jobs.push(job)
+  data.activity.push({ id: uid('act'), jobId, text: `${customer.name} signed estimate ${input.number} on the estimates site (no worker-app job). Pay link record created.`, createdAt: now })
+  return job
+}
+
 export class Store {
   private data: StoreData
   private queue: Promise<unknown> = Promise.resolve()
@@ -1889,7 +2066,9 @@ export class Store {
           shiftSampleDates(data)
           const mbBefore = snapshotForMbSync(data)
           const linksBefore = snapshotEstimateLinks(data)
+          const signedBefore = signedJobIdsForAutoPay(data)
           const result = await runWithDeferredCrm(async () => fn(data))
+          queueAutoPayLinksForNewlySigned(data, signedBefore)
           clearChangedEstimateLinks(data, linksBefore)
           if (collectMbSyncEvents(mbBefore, data)) this.mbSyncWanted = true
           this.data = data
@@ -1902,7 +2081,9 @@ export class Store {
       shiftSampleDates(this.data)
       const mbBefore = snapshotForMbSync(this.data)
       const linksBefore = snapshotEstimateLinks(this.data)
+      const signedBefore = signedJobIdsForAutoPay(this.data)
       const result = await runWithDeferredCrm(async () => fn(this.data))
+      queueAutoPayLinksForNewlySigned(this.data, signedBefore)
       clearChangedEstimateLinks(this.data, linksBefore)
       if (collectMbSyncEvents(mbBefore, this.data)) this.mbSyncWanted = true
       if (!this.importing && !sampleDataOn() && highlevelSendOn()) {
@@ -1924,6 +2105,11 @@ export class Store {
     if (this.mbSyncWanted) {
       this.mbSyncWanted = false
       this.kickMbSync()
+    }
+    if (autoPayLinkSendingOn() && Object.values(this.data.autoPayLink?.records ?? {}).some((record) => record.status === 'claimed' && !record.finishedAt)) {
+      this.trackBackground(this.processAutoPayLinks().catch((error: unknown) => {
+        console.error(`Auto pay link processing failed: ${error instanceof Error ? error.message : 'unknown error'}`)
+      }))
     }
     if (this.customerStatusCrmWanted) {
       this.customerStatusCrmWanted = false
@@ -2149,6 +2335,8 @@ export class Store {
       if (viewer?.role === 'technician' || viewer?.role === 'dispatcher' || (!viewer && (demoRole === 'technician' || demoRole === 'dispatcher'))) {
         scoped.jobs = scoped.jobs.filter((job) => job.status !== 'cancelled')
       }
+      // Pay-only records (signed estimates with no worker-app job) are not tech jobs or route stops.
+      scoped.jobs = scoped.jobs.filter((job) => !job.payOnly)
       const linkedCustomers = new Set((data.crmLinks ?? []).filter((link) => link.kind === 'contact').map((link) => link.localId))
       scoped.jobs = scoped.jobs.map((job) => ({ ...job, customerLinked: linkedCustomers.has(job.customerId) }))
       return {
@@ -5297,7 +5485,7 @@ export class Store {
       const payment = scratch.payments.find((entry) => entry.id === paymentId)
       const job = payment && scratch.jobs.find((entry) => entry.id === payment.jobId)
       if (!payment || !job || payment.status !== 'succeeded') return
-      if (job.source === 'mister_brush' && isStripePaidMethod(payment.method)) {
+      if ((job.source === 'mister_brush' || job.payOnlyMisterBrush) && isStripePaidMethod(payment.method)) {
         await this.deliverMisterBrushPaidInvoice(payment.id)
         return
       }
@@ -5319,7 +5507,7 @@ export class Store {
       const payment = data.payments.find((entry) => entry.id === paymentId)
       const job = payment && data.jobs.find((entry) => entry.id === payment.jobId)
       if (!payment || !job) return { ok: false as const, detail: 'Payment not found.' }
-      if (job.source !== 'mister_brush') return { ok: false as const, detail: 'Not a Mister Brush job.' }
+      if (job.source !== 'mister_brush' && !job.payOnlyMisterBrush) return { ok: false as const, detail: 'Not a Mister Brush job.' }
       if (payment.status !== 'succeeded' || !isStripePaidMethod(payment.method)) return { ok: false as const, detail: 'Only a successful Stripe payment sends this invoice.' }
       if (payment.mbInvoiceSentAt) return { ok: false as const, detail: 'The paid invoice was already sent for this payment.' }
       if (payment.mbInvoiceClaimedAt && !options.retryFailed) return { ok: false as const, detail: 'The paid invoice was already attempted for this payment.' }
@@ -7476,6 +7664,237 @@ export class Store {
     })
   }
 
+  /** Arms the automatic pay link once. Signatures already present are recorded as baseline and never sent. */
+  async armAutoPayLinks(nowMs: number = Date.now()) {
+    return this.update((data) => {
+      if (data.autoPayLink?.since) return { armed: false, since: data.autoPayLink.since }
+      if (!data.autoPayLink) data.autoPayLink = {}
+      const since = new Date(nowMs).toISOString()
+      data.autoPayLink.since = since
+      const records = autoPayRecords(data)
+      let baseline = 0
+      for (const job of data.jobs ?? []) {
+        if (!jobSignedForAutoPay(job)) continue
+        const keys = autoPayKeysForJob(job)
+        if (keys.some((key) => records[key])) continue
+        const record: AutoPayLinkRecord = { key: keys[0], jobId: job.id, estimateNumber: job.estimateRemoteNumber || '', status: 'baseline', detail: 'Already signed when the automatic pay link was turned on.', claimedAt: since, finishedAt: since }
+        for (const key of keys) records[key] = record
+        baseline++
+      }
+      return { armed: true, since, baseline }
+    })
+  }
+
+  private autoPayRunning: Promise<unknown> | null = null
+
+  /** Sends the claimed automatic pay links, one per estimate. */
+  async processAutoPayLinks(fetchImpl: typeof fetch = globalThis.fetch) {
+    if (this.autoPayRunning) {
+      await this.autoPayRunning.catch(() => undefined)
+    }
+    const run = this.processAutoPayLinksNow(fetchImpl)
+    this.autoPayRunning = run
+    try {
+      return await run
+    } finally {
+      if (this.autoPayRunning === run) this.autoPayRunning = null
+    }
+  }
+
+  private async processAutoPayLinksNow(fetchImpl: typeof fetch) {
+    const results: { jobId: string; status: string; detail: string }[] = []
+    for (let guard = 0; guard < 20; guard++) {
+      const claimed = await this.update((data) => {
+        const records = data.autoPayLink?.records ?? {}
+        const seen = new Set<AutoPayLinkRecord>()
+        for (const record of Object.values(records)) {
+          if (record.status !== 'claimed' || record.finishedAt || seen.has(record)) continue
+          seen.add(record)
+          // Mark as in progress before sending so a concurrent run cannot pick it up.
+          record.finishedAt = 'sending'
+          record.attempts = (record.attempts ?? 0) + 1
+          return { ...record }
+        }
+        return null
+      })
+      if (!claimed) break
+      const outcome = await this.deliverAutoPayLink(claimed.jobId, fetchImpl)
+      results.push({ jobId: claimed.jobId, ...outcome })
+      await this.update((data) => {
+        const records = data.autoPayLink?.records ?? {}
+        const live = records[claimed.key]
+        if (!live) return
+        live.status = outcome.status
+        live.detail = outcome.detail
+        live.finishedAt = new Date().toISOString()
+        live.texted = outcome.texted
+        live.emailed = outcome.emailed
+        if (outcome.dndRestored !== undefined) live.dndRestored = outcome.dndRestored
+        data.activity.push({ id: uid('act'), jobId: claimed.jobId, text: outcome.status === 'sent' ? `Automatic ${outcome.detail.charAt(0).toLowerCase()}${outcome.detail.slice(1)}` : `Automatic pay link after signing not sent. ${outcome.detail}`, createdAt: live.finishedAt })
+        if (outcome.dndRestored === false) {
+          data.activity.push({ id: uid('act'), jobId: claimed.jobId, text: 'Office: DND or tags on this contact could not be restored after the automatic pay link. Check HighLevel.', createdAt: live.finishedAt })
+        }
+      })
+    }
+    return results
+  }
+
+  private async deliverAutoPayLink(jobId: string, fetchImpl: typeof fetch): Promise<{ status: 'sent' | 'skipped' | 'failed'; detail: string; texted: boolean; emailed: boolean; dndRestored?: boolean }> {
+    const skip = (detail: string) => ({ status: 'skipped' as const, detail, texted: false, emailed: false })
+    const prep = await this.update((data) => {
+      const job = data.jobs.find((entry) => entry.id === jobId)
+      if (!job) return { error: 'Job not found.' }
+      if (job.status === 'cancelled') return { error: 'The job is cancelled.' }
+      if (!jobSignedForAutoPay(job) && !signedJob(job, data)) return { error: 'The estimate is not signed.' }
+      if (pendingChangeOrder(data, job.id)) return { error: 'A change order is waiting for a signature.' }
+      const balance = jobMoney(data, job).balance
+      if (balance <= 0) return { error: 'Already paid, so no pay link is needed.' }
+      // Make sure the pay page shows the estimate as signed, so the customer is never asked to sign twice.
+      if (!signedJob(job, data)) {
+        job.estimateRemoteStatus = 'approved'
+        if (!job.paySignedAt) job.paySignedAt = job.remoteSignedAt || new Date().toISOString()
+        if (!job.paySignName) job.paySignName = 'Signed'
+      }
+      let link = data.links.find((entry) => entry.jobId === job.id)
+      if (!link) {
+        link = { token: uid('pay'), jobId: job.id, amount: balance, createdAt: new Date().toISOString(), sentVia: null, sentAt: null }
+        data.links.push(link)
+      } else {
+        link.amount = balance
+      }
+      const customer = data.customers.find((entry) => entry.id === job.customerId)
+      const contactId = data.crmLinks?.find((entry) => entry.kind === 'contact' && entry.localId === job.customerId)?.remoteId ?? ''
+      return { error: '', token: link.token, customerName: customer?.name ?? '', phone: customer?.phone?.trim() ?? '', email: customer?.email?.trim() ?? '', contactId }
+    })
+    if (prep.error || !prep.token) return skip(prep.error || 'Could not prepare the pay link.')
+    const url = `${autoPayOrigin()}/pay/${prep.token}`
+    try {
+      const result = await sendSignedPayLink({
+        jobId,
+        customerName: prep.customerName ?? '',
+        contactId: prep.contactId ?? '',
+        phone: prep.phone ?? '',
+        email: prep.email ?? '',
+        url,
+        fetchImpl: timedFetch(fetchImpl, 30_000),
+      })
+      if (result.status === 'sent') {
+        await this.update((data) => {
+          const link = data.links.find((entry) => entry.token === prep.token)
+          if (link) {
+            link.sentVia = result.texted ? 'sms' : 'email'
+            link.sentAt = new Date().toISOString()
+          }
+        })
+      }
+      return { status: result.status, detail: result.detail, texted: result.texted, emailed: result.emailed, dndRestored: result.dndRestored }
+    } catch (error) {
+      return { status: 'failed', detail: `The pay link could not be sent: ${error instanceof Error ? error.message : 'unknown error'}`, texted: false, emailed: false }
+    }
+  }
+
+  /**
+   * Finds estimates signed on the estimates site that belong to no worker-app job (for example future-work
+   * estimates like Gardners EAS-20261229-004), creates a hidden pay-only record, and queues the pay link.
+   */
+  async checkSignedEstimatesWithoutJob(fetchImpl: typeof fetch = globalThis.fetch) {
+    if (!estimatesConfigured()) return { checked: 0, created: 0 }
+    await this.armAutoPayLinks()
+    let list: Awaited<ReturnType<typeof listRemoteEstimates>>
+    try {
+      list = await listRemoteEstimates(process.env, timedFetch(fetchImpl, 15_000))
+    } catch {
+      return { checked: 0, created: 0 }
+    }
+    const since = await this.read((data) => data.autoPayLink?.since ?? '')
+    const sinceMs = Date.parse(since)
+    const candidates = await this.read((data) => {
+      const seen = data.autoPayLink?.seenRemote ?? {}
+      return list.filter((item) => item.status === 'approved' && item.token && !seen[item.token])
+        .filter((item) => {
+          const signedMs = item.signedAt ? Date.parse(item.signedAt) : Number.NaN
+          return !Number.isFinite(signedMs) || !Number.isFinite(sinceMs) || signedMs >= sinceMs - 60_000
+        })
+        .filter((item) => !remoteEstimateHasJob(data, item.token, item.number))
+        .slice(0, 10)
+    })
+    // Estimates signed before the cutoff are settled without doing anything.
+    await this.update((data) => {
+      if (!data.autoPayLink) data.autoPayLink = {}
+      if (!data.autoPayLink.seenRemote) data.autoPayLink.seenRemote = {}
+      for (const item of list) {
+        if (item.status !== 'approved' || !item.token || data.autoPayLink.seenRemote[item.token]) continue
+        const signedMs = item.signedAt ? Date.parse(item.signedAt) : Number.NaN
+        if (Number.isFinite(signedMs) && Number.isFinite(sinceMs) && signedMs < sinceMs - 60_000) data.autoPayLink.seenRemote[item.token] = 'before-start'
+        else if (remoteEstimateHasJob(data, item.token, item.number)) data.autoPayLink.seenRemote[item.token] = 'has-job'
+      }
+    })
+    let created = 0
+    for (const item of candidates) {
+      const result = await this.handleSignedEstimateWithoutJob({ token: item.token, estimateNumber: item.number }, fetchImpl).catch(() => ({ created: false }))
+      if (result.created) created++
+    }
+    return { checked: candidates.length, created }
+  }
+
+  async handleSignedEstimateWithoutJob(input: { token?: string; estimateNumber?: string; contactId?: string; signerName?: string; signedAt?: string }, fetchImpl: typeof fetch = globalThis.fetch) {
+    await this.armAutoPayLinks()
+    let token = input.token?.trim() ?? ''
+    const estimateNumber = input.estimateNumber?.trim() ?? ''
+    if (!token && estimateNumber) {
+      const list = await listRemoteEstimates(process.env, timedFetch(fetchImpl, 15_000)).catch(() => [])
+      token = list.find((item) => item.number === estimateNumber)?.token ?? ''
+    }
+    if (!token) return { created: false, reason: 'No signing token.' }
+    const bounded = timedFetch(fetchImpl, 15_000)
+    const details = await readRemoteEstimateDetails(token, process.env, bounded)
+    if (details.status !== 'approved') return { created: false, reason: 'Not signed.' }
+    const contactId = details.contactId || input.contactId?.trim() || ''
+    const contact = contactId ? await readCrmContact(contactId, process.env, bounded).catch(() => null) : null
+    const signatureDataUrl = await readRemoteSignature(token, details, process.env, bounded).catch(() => '')
+    const number = details.number || estimateNumber
+    return this.update((data) => {
+      if (!data.autoPayLink) data.autoPayLink = {}
+      if (!data.autoPayLink.seenRemote) data.autoPayLink.seenRemote = {}
+      const settle = (reason: string) => {
+        data.autoPayLink!.seenRemote![token] = reason
+        return { created: false, reason }
+      }
+      if (supersededEstimateLink(data, token, number)) return settle('superseded')
+      if (remoteEstimateHasJob(data, token, number)) return settle('has-job')
+      const sinceMs = Date.parse(data.autoPayLink.since ?? '')
+      const signedAt = details.signedAt || input.signedAt || ''
+      const signedMs = Date.parse(signedAt)
+      if (Number.isFinite(signedMs) && Number.isFinite(sinceMs) && signedMs < sinceMs) return settle('before-start')
+      if (data.autoPayLink.seenRemote[token] && data.jobs.some((job) => job.payOnly && job.estimateSignToken === token)) return settle('already-created')
+      const contactJobs = contactId
+        ? data.jobs.filter((job) => !job.payOnly && data.crmLinks?.some((link) => link.kind === 'contact' && link.remoteId === contactId && link.localId === job.customerId))
+        : []
+      // An older link that was replaced by a newer one on an open job must not create a second pay record.
+      if (contactJobs.some((job) => job.status !== 'completed' && job.status !== 'cancelled' && Boolean(job.estimateSignToken || job.estimateRemoteNumber))) return settle('contact-has-open-estimate')
+      const attach = contactJobs.filter((job) => job.status !== 'completed' && job.status !== 'cancelled' && !job.estimateSignToken && !job.estimateRemoteNumber)
+      if (attach.length === 1) {
+        const job = attach[0]
+        job.estimateSignToken = token
+        job.estimateRemoteNumber = number
+        job.estimateRemoteId = details.id
+        job.estimateRemoteStatus = 'approved'
+        return settle('matched-open-job')
+      }
+      const misterBrush = Boolean(contact && (contact.tags.some((tag) => tag.trim().toLowerCase() === 'mister brush') || contact.dnd || contactJobs.some((job) => job.source === 'mister_brush')))
+      const job = createPayOnlyJob(data, { token, number, remoteId: details.id, details, contactId, signedAt: signedAt || new Date().toISOString(), signerName: details.signerName || input.signerName || '', signatureDataUrl, misterBrush })
+      data.autoPayLink.seenRemote[token] = 'pay-only'
+      return { created: true, jobId: job.id, reason: 'pay-only' }
+    }).then(async (result) => {
+      if (result.reason === 'matched-open-job') {
+        // Store the signature on the matched job through the normal path, which also queues the pay link.
+        const jobId = await this.read((data) => data.jobs.find((job) => job.estimateSignToken === token)?.id ?? '')
+        if (jobId) await this.applySignedEstimate({ token, estimateNumber: number, signerName: details.signerName, signedAt: details.signedAt ?? undefined, signatureDataUrl }, fetchImpl)
+      }
+      return result
+    })
+  }
+
   /** Checks the estimates site for jobs whose signing link exists (even if sending was blocked or done outside the app) and is not signed yet. */
   async checkPendingSignatures(fetchImpl: typeof fetch = globalThis.fetch, nowMs: number = Date.now()) {
     if (!estimatesConfigured()) return { checked: 0, signed: 0 }
@@ -7550,11 +7969,18 @@ export class Store {
             return matches.find((entry) => Boolean(entry.estimateSignToken) && entry.estimateRemoteStatus !== 'approved' && !entry.remoteSignedAt) ?? matches[0]
           })()
         : undefined
-      const job = byToken ?? byNumber ?? byContact
-      if (!job) throw new HttpError(404, 'No job matches that signed estimate.')
+      // Contact fallback only when the signed estimate is not a different estimate from the one on that job.
+      const contactJobOk = byContact && byContact.status !== 'completed' && byContact.status !== 'cancelled' && !((token && byContact.estimateSignToken && byContact.estimateSignToken !== token)
+        || (estimateNumber && byContact.estimateRemoteNumber && byContact.estimateRemoteNumber !== estimateNumber))
+      const job = byToken ?? byNumber ?? (contactJobOk ? byContact : undefined)
+      if (!job) return { ignored: false as const, noJob: true as const }
       return { ignored: false as const, jobId: job.id, token: job.estimateSignToken || token, currentToken: job.estimateSignToken || '' }
     })
     if (match.ignored) return { signed: false, ignored: true }
+    if ('noJob' in match) {
+      const handled = await this.handleSignedEstimateWithoutJob({ token, estimateNumber, contactId, signerName: input.signerName, signedAt: input.signedAt }, fetchImpl)
+      return { signed: false, noJob: true, ...handled }
+    }
     let signatureDataUrl = input.signatureDataUrl ?? ''
     let signerIp = input.signerIp ?? ''
     if (match.token && (!signatureDataUrl || !signerIp)) {

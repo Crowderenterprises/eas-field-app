@@ -12,8 +12,8 @@ const API = 'https://services.leadconnectorhq.com'
 const FROM_NUMBER = '+14704704078'
 const STRIPE_METHODS = new Set(['card', 'apple_pay', 'google_pay', 'klarna', 'affirm', 'amazon_pay', 'tap_to_pay', 'link'])
 
-type DndSetting = { status?: string; message?: string; code?: string }
-type ContactSnapshot = {
+export type DndSetting = { status?: string; message?: string; code?: string }
+export type ContactSnapshot = {
   phone: string
   email: string
   tags: string[]
@@ -39,7 +39,7 @@ export function isStripePaidMethod(method: string) {
   return STRIPE_METHODS.has(method)
 }
 
-function headers(token: string) {
+export function headers(token: string) {
   return { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json', Version: '2021-07-28' }
 }
 
@@ -48,7 +48,7 @@ function sameTags(a: string[], b: string[]) {
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b))
 }
 
-function activeChannels(settings: Record<string, DndSetting> | undefined) {
+export function activeChannels(settings: Record<string, DndSetting> | undefined) {
   return Object.entries(settings ?? {}).filter(([, value]) => value?.status === 'active').map(([key]) => key).sort()
 }
 
@@ -56,7 +56,7 @@ function sameDnd(a: ContactSnapshot, b: ContactSnapshot) {
   return a.dnd === b.dnd && JSON.stringify(activeChannels(a.dndSettings)) === JSON.stringify(activeChannels(b.dndSettings))
 }
 
-async function readContact(fetchImpl: typeof fetch, token: string, contactId: string): Promise<ContactSnapshot | null> {
+export async function readContact(fetchImpl: typeof fetch, token: string, contactId: string): Promise<ContactSnapshot | null> {
   try {
     const res = await fetchImpl(`${API}/contacts/${encodeURIComponent(contactId)}`, { headers: headers(token), signal: AbortSignal.timeout(15000) })
     if (!res.ok) return null
@@ -74,7 +74,7 @@ async function readContact(fetchImpl: typeof fetch, token: string, contactId: st
   }
 }
 
-async function putContact(fetchImpl: typeof fetch, token: string, contactId: string, body: Record<string, unknown>) {
+export async function putContact(fetchImpl: typeof fetch, token: string, contactId: string, body: Record<string, unknown>) {
   try {
     const res = await fetchImpl(`${API}/contacts/${encodeURIComponent(contactId)}`, {
       method: 'PUT', headers: headers(token), body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
@@ -98,7 +98,7 @@ async function setTags(fetchImpl: typeof fetch, token: string, contactId: string
 }
 
 /** Puts DND, the per-channel DND settings and the tags back exactly as they were, and checks it. */
-async function restoreContact(fetchImpl: typeof fetch, token: string, contactId: string, before: ContactSnapshot) {
+export async function restoreContact(fetchImpl: typeof fetch, token: string, contactId: string, before: ContactSnapshot) {
   let last: ContactSnapshot | null = null
   for (let attempt = 0; attempt < 3; attempt++) {
     const body: Record<string, unknown> = { dnd: before.dnd }
@@ -123,7 +123,7 @@ async function restoreContact(fetchImpl: typeof fetch, token: string, contactId:
   return { ok: false, after: last }
 }
 
-async function postMessage(fetchImpl: typeof fetch, token: string, body: Record<string, unknown>) {
+export async function postMessage(fetchImpl: typeof fetch, token: string, body: Record<string, unknown>) {
   try {
     const res = await fetchImpl(`${API}/conversations/messages`, {
       method: 'POST', headers: headers(token), body: JSON.stringify(body), signal: AbortSignal.timeout(20000),
@@ -136,7 +136,7 @@ async function postMessage(fetchImpl: typeof fetch, token: string, body: Record<
   }
 }
 
-async function addNote(fetchImpl: typeof fetch, token: string, contactId: string, body: string) {
+export async function addNote(fetchImpl: typeof fetch, token: string, contactId: string, body: string) {
   try {
     await fetchImpl(`${API}/contacts/${encodeURIComponent(contactId)}/notes`, {
       method: 'POST', headers: headers(token), body: JSON.stringify({ body }), signal: AbortSignal.timeout(15000),
@@ -149,7 +149,7 @@ async function addNote(fetchImpl: typeof fetch, token: string, contactId: string
  * HighLevel accepts the message, then checks DND when it actually sends it a moment later.
  * Wait until each message leaves "pending" so DND is not turned back on before it goes out.
  */
-async function waitForDelivery(fetchImpl: typeof fetch, token: string, messageId: string, tries = 15, gapMs = 1000) {
+export async function waitForDelivery(fetchImpl: typeof fetch, token: string, messageId: string, tries = 15, gapMs = 1000) {
   if (!messageId) return 'unknown'
   let status = 'pending'
   for (let i = 0; i < tries; i++) {
@@ -167,7 +167,7 @@ async function waitForDelivery(fetchImpl: typeof fetch, token: string, messageId
   return status
 }
 
-async function messageError(fetchImpl: typeof fetch, token: string, messageId: string) {
+export async function messageError(fetchImpl: typeof fetch, token: string, messageId: string) {
   try {
     const res = await fetchImpl(`${API}/conversations/messages/${encodeURIComponent(messageId)}`, { headers: headers(token), signal: AbortSignal.timeout(10000) })
     const body = await res.json().catch(() => ({})) as { message?: { meta?: { error?: string }; error?: string }; meta?: { error?: string }; error?: string }
@@ -197,7 +197,7 @@ export async function sendMisterBrushPaidInvoice(input: {
   const env = input.env ?? process.env
   const fetchImpl = input.fetchImpl ?? globalThis.fetch
   const { data, job, payment } = input
-  if (job.source !== 'mister_brush') return { status: 'skipped', detail: 'Not a Mister Brush job.' }
+  if (job.source !== 'mister_brush' && !job.payOnlyMisterBrush) return { status: 'skipped', detail: 'Not a Mister Brush job.' }
   if (payment.status !== 'succeeded') return { status: 'skipped', detail: 'Payment did not succeed.' }
   if (!isStripePaidMethod(payment.method)) return { status: 'skipped', detail: 'Not a Stripe payment, so no invoice is sent.' }
   if ((env.SAMPLE_DATA ?? 'on').trim().toLowerCase() !== 'off' || !(env.HIGHLEVEL_TOKEN?.trim() && env.HIGHLEVEL_SEND === '1')) {

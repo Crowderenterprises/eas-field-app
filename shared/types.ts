@@ -167,6 +167,11 @@ export type Job = {
   paymentUnknown?: boolean
   /** Latest customer status from the "Update status" menu, or null when cleared. */
   customerUpdate?: CustomerUpdate | null
+  /** Pay-only record for an estimate signed on the estimates site that has no worker-app job. Hidden from jobs/routes; never synced to Mister Brush. */
+  payOnly?: boolean
+  keepOffMisterBrush?: boolean
+  /** The pay-only customer's CRM contact is a Mister Brush contact (paid invoice uses the DND-safe sender). */
+  payOnlyMisterBrush?: boolean
 }
 
 export type ChangeOrderLine = {
@@ -659,6 +664,12 @@ export type StoreData = {
   changeOrders: ChangeOrder[]
   /** Hashed identifiers of signing links cleared after an unsigned estimate was edited. */
   supersededEstimateLinks?: string[]
+  /** Automatic pay link after signing: start time (only later signatures send) and one record per estimate. */
+  autoPayLink?: {
+    since?: string
+    records?: Record<string, { key: string; jobId: string; estimateNumber: string; status: 'claimed' | 'sent' | 'skipped' | 'failed' | 'baseline'; detail: string; claimedAt: string; finishedAt?: string; texted?: boolean; emailed?: boolean; dndRestored?: boolean; attempts?: number }>
+    seenRemote?: Record<string, string>
+  }
   tapTestLog?: TapTestRecord[]
   problemReports?: ProblemReport[]
   errorLog?: ErrorLogEntry[]

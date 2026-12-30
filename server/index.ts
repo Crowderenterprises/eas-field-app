@@ -33,6 +33,10 @@ void store.resumePendingOnMyWay().catch((error: unknown) => {
   bootLog('resume-background', { status: 'error', message: bootErrorMessage(error) })
 })
 
+void store.armAutoPayLinks()
+  .then((armed) => { if (armed.armed) bootLog('auto-pay-link', { status: 'armed', since: armed.since }) })
+  .catch((error: unknown) => { bootLog('auto-pay-link', { status: 'error', message: bootErrorMessage(error) }) })
+
 app.listen(port, '0.0.0.0', () => {
   console.log(`Express Air listening on http://0.0.0.0:${port}`)
   bootLog('listen', { status: 'ok', port })
@@ -64,8 +68,11 @@ if (estimatesConfigured() && signaturePollSeconds > 0) {
   const runSignaturePoll = () => {
     if (checkingSignatures) return
     checkingSignatures = true
-    void store.checkPendingSignatures()
-      .then((result) => {
+    void store.armAutoPayLinks()
+      .then(() => store.checkPendingSignatures())
+      .then(async (result) => {
+        await store.checkSignedEstimatesWithoutJob().catch(() => undefined)
+        await store.processAutoPayLinks()
         if (result.signed > 0) bootLog('pending-signatures', { status: 'ok', checked: result.checked, signed: result.signed })
       })
       .catch((error: unknown) => {
@@ -74,6 +81,7 @@ if (estimatesConfigured() && signaturePollSeconds > 0) {
       .finally(() => { checkingSignatures = false })
   }
   setInterval(runSignaturePoll, signaturePollSeconds * 1000).unref()
+  setTimeout(runSignaturePoll, 15_000).unref()
 }
 
 const locations = liveLocationsFor(store)

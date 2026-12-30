@@ -162,3 +162,80 @@ export function estimateSignMessage(customerName: string, url: string) {
   const greeting = first === 'there' ? 'Hi there,' : `Hi ${first},`
   return `${greeting} here is your estimate from Express Air Solutions. Review the work, photos, and price, then sign here: ${url} Questions? Call (470) 470-4078.`
 }
+
+export type RemoteEstimateDetails = RemoteEstimateStatus & {
+  id: string
+  number: string
+  totalCents: number
+  customerName: string
+  customerPhone: string
+  customerEmail: string
+  serviceAddress: string
+  contactId: string
+  discountCents: number
+  taxCents: number
+  lineItems: { description: string; explanation: string; qty: number; unitPriceCents: number }[]
+}
+
+/** Full estimate (lines, total, customer) from the estimates site, used for pay-only records. */
+export async function readRemoteEstimateDetails(token: string, env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<RemoteEstimateDetails> {
+  const key = estimatesApiKey(env)
+  if (!key) throw new Error('EAS_ESTIMATES_API_KEY is not set.')
+  const response = await fetchImpl(`${estimatesBaseUrl(env)}/api/v1/estimates/${encodeURIComponent(token)}`, {
+    headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+  })
+  const body = await response.json().catch(() => ({})) as Record<string, unknown>
+  if (!response.ok) throw new Error(String(body.error || 'The estimate could not be read.'))
+  const str = (value: unknown) => (typeof value === 'string' ? value : '')
+  const num = (value: unknown) => (Number.isFinite(Number(value)) ? Number(value) : 0)
+  const items = Array.isArray(body.line_items) ? body.line_items as Record<string, unknown>[] : []
+  return {
+    status: str(body.status),
+    signedAt: typeof body.signed_at === 'string' ? body.signed_at : null,
+    signerName: str(body.signer_name),
+    signerIp: str(body.signer_ip),
+    signatureFileId: str(body.signature_file_id) || str(body.signatureFileId),
+    signaturePng: signatureDataUrl(str(body.signature_png) || str(body.signaturePng)),
+    id: str(body.id),
+    number: str(body.number),
+    totalCents: num(body.total_cents),
+    customerName: str(body.customer_name),
+    customerPhone: str(body.customer_phone),
+    customerEmail: str(body.customer_email),
+    serviceAddress: str(body.service_address),
+    contactId: str(body.contact_id),
+    discountCents: num(body.discount_cents),
+    taxCents: num(body.tax_cents),
+    lineItems: items.map((item) => ({
+      description: str(item.description),
+      explanation: str(item.explanation),
+      qty: num(item.qty) || 1,
+      unitPriceCents: num(item.unit_price_cents),
+    })),
+  }
+}
+
+export type RemoteEstimateListItem = { id: string; number: string; status: string; signedAt: string | null; token: string; customerName: string; totalCents: number }
+
+export async function listRemoteEstimates(env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<RemoteEstimateListItem[]> {
+  const key = estimatesApiKey(env)
+  if (!key) throw new Error('EAS_ESTIMATES_API_KEY is not set.')
+  const response = await fetchImpl(`${estimatesBaseUrl(env)}/api/v1/estimates`, {
+    headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+  })
+  const body = await response.json().catch(() => ({})) as { estimates?: Record<string, unknown>[]; error?: string }
+  if (!response.ok) throw new Error(body.error || 'The estimates list could not be read.')
+  return (body.estimates ?? []).map((item) => {
+    const url = typeof item.url === 'string' ? item.url : ''
+    const token = typeof item.token === 'string' && item.token ? item.token : (url.split('/e/')[1] ?? '').split(/[/?#]/)[0] ?? ''
+    return {
+      id: String(item.id ?? ''),
+      number: String(item.number ?? ''),
+      status: String(item.status ?? ''),
+      signedAt: typeof item.signed_at === 'string' ? item.signed_at : null,
+      token,
+      customerName: String(item.customer_name ?? ''),
+      totalCents: Number(item.total_cents) || 0,
+    }
+  })
+}

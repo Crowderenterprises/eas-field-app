@@ -86,7 +86,8 @@ export function mbSyncOn(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.MB_SYNC_WEBHOOK_URL?.trim())
 }
 
-export function isMisterBrushJob(job: Pick<Job, 'source'> | undefined | null): boolean {
+export function isMisterBrushJob(job: (Pick<Job, 'source'> & { payOnly?: boolean; keepOffMisterBrush?: boolean }) | undefined | null): boolean {
+  if (job && (job.payOnly || job.keepOffMisterBrush)) return false
   return Boolean(job && job.source === 'mister_brush')
 }
 
