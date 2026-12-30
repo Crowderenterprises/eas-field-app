@@ -94,7 +94,8 @@ async function setup(name: string, opts: { misterBrush: boolean; email?: string;
     if (url.includes('/contacts/contact_mb')) {
       if (method === 'PUT') {
         if (typeof body.dnd === 'boolean') contact.dnd = body.dnd
-        if (body.dnd === false) contact.dndSettings = { SMS: { status: 'inactive' }, Email: { status: 'inactive' } }
+        // Like HighLevel: clearing only the main flag leaves each channel's DND active.
+        if (body.dndSettings && contact.dndSettings) contact.dndSettings = body.dndSettings as Contact['dndSettings']
         if (body.dndSettings) contact.dndSettings = body.dndSettings as Contact['dndSettings']
         if (Array.isArray(body.tags)) contact.tags = body.tags as string[]
         return new Response(JSON.stringify({ contact }), { status: 200 })

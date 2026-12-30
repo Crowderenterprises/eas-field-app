@@ -183,9 +183,17 @@ export async function sendMisterBrushPaidInvoice(input: {
 
   const needsLift = before.dnd || activeChannels(before.dndSettings).length > 0
   if (needsLift) {
-    const lifted = await putContact(fetchImpl, token, contactId, { dnd: false })
+    // HighLevel keeps each channel's DND on when only the main dnd flag is cleared
+    // ("Cannot send message as DND is active for SMS"), so clear the channel settings too.
+    const channels = Object.keys(before.dndSettings ?? {})
+    for (const channel of ['SMS', 'Email']) if (!channels.includes(channel)) channels.push(channel)
+    const lifted = await putContact(fetchImpl, token, contactId, {
+      dnd: false,
+      dndSettings: Object.fromEntries(channels.map((channel) => [channel, { status: 'inactive' }])),
+    })
     const check = await readContact(fetchImpl, token, contactId)
-    if (!lifted || !check || check.dnd) {
+    const stillBlocked = Boolean(check && ((canText && check.dndSettings?.SMS?.status === 'active') || (canEmail && check.dndSettings?.Email?.status === 'active')))
+    if (!lifted || !check || check.dnd || stillBlocked) {
       const restored = await restoreContact(fetchImpl, token, contactId, before)
       return { status: 'failed', detail: `Could not turn DND off for the invoice send. Nothing was sent. DND restore ${restored.ok ? 'verified' : 'FAILED'}.`, dndRestored: restored.ok }
     }
