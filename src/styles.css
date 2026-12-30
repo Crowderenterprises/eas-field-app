@@ -1023,3 +1023,35 @@ input::placeholder, textarea::placeholder { color: var(--placeholder); }
 .cs-cancelled { background: #fde2e1; color: #8f1d1d; }
 .customer-status .choice { width: 100%; text-align: left; }
 .customer-status .btn-row .field { flex: 1 1 140px; min-width: 0; }
+
+.btn.add-custom-item {
+  width: 100%;
+  min-height: 52px;
+  flex: none;
+}
+.custom-item-panel {
+  border: 1.5px solid var(--line);
+}
+.custom-item-numbers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 700px) {
+  [data-testid="office-planned-items"] > .stack > .between {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+  }
+  [data-testid="office-planned-items"] > .stack > .between > span:first-child {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+  [data-testid="office-planned-items"] > .stack > .between > .stepper {
+    grid-column: 1 / -1;
+  }
+  [data-testid="office-planned-items"] > .stack > .between > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+}

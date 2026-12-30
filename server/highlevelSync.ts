@@ -78,7 +78,7 @@ export function outboundPlan(data: StoreData, env: NodeJS.ProcessEnv = process.e
       name: customer.name,
       contactId: remoteOrLocal(data, 'contact', customer.id),
       stageKey: 'estimateQuoted',
-      monetaryValue: estimate.jobId && data.jobs.some((job) => job.id === estimate.jobId) ? jobPrice(data.jobs.find((job) => job.id === estimate.jobId)!) : estimate.lines.reduce((sum, line) => sum + line.price, 0),
+      monetaryValue: estimate.jobId && data.jobs.some((job) => job.id === estimate.jobId) ? jobPrice(data.jobs.find((job) => job.id === estimate.jobId)!) : estimate.lines.reduce((sum, line) => sum + line.price * (line.quantity || 1), 0),
       won: false,
     }))
   }

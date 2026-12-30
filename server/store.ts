@@ -880,13 +880,30 @@ function text(value: unknown, max: number): string {
   return String(value ?? '').trim().slice(0, max)
 }
 
-/** Dispatcher creates jobs from catalog services only, at the catalog price, and never marks Mister Brush. */
+/** Dispatcher creates catalog jobs at catalog prices and custom items that the owner or technician prices later. Never marks Mister Brush. */
 function dispatcherNewJobInput(input: Record<string, unknown>): Record<string, unknown> {
   const lines = Array.isArray(input.lines) ? input.lines as { catalogId?: unknown; quantity?: unknown }[] : []
+  const custom = input.customItems === undefined ? [] : input.customItems
+  if (!Array.isArray(custom) || custom.length > 20) throw new HttpError(400, 'Add up to 20 custom items.')
+  const customItems = custom.map((raw) => {
+    const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    const name = text(item.name, 80)
+    if (!name) throw new HttpError(400, 'Enter a name for each custom item.')
+    const quantity = Number(item.quantity ?? 1)
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 999) throw new HttpError(400, 'Quantity needs to be a whole number from 1 to 999.')
+    return {
+      catalogId: null,
+      name,
+      description: text(item.description, 1000),
+      quantity,
+      price: 0,
+      partsMaterials: false,
+    }
+  })
   const catalogIds = Array.isArray(input.catalogIds)
     ? input.catalogIds.map((id) => String(id))
     : lines.map((line) => (line.catalogId ? String(line.catalogId) : ''))
-  if (catalogIds.length === 0 || catalogIds.some((id) => !id)) throw new HttpError(400, 'Pick at least one service from the list.')
+  if ((catalogIds.length === 0 && customItems.length === 0) || catalogIds.some((id) => !id)) throw new HttpError(400, 'Pick at least one service from the list.')
   return {
     customerId: input.customerId,
     date: input.date,
@@ -898,7 +915,12 @@ function dispatcherNewJobInput(input: Record<string, unknown>): Record<string, u
     status: 'scheduled',
     source: 'direct',
     catalogIds,
+    ...(customItems.length ? { customItems } : {}),
   }
+}
+
+function unpricedCustomItem(job: Job): JobLine | undefined {
+  return job.lines.find((line) => job.unpricedCustomLineIds?.includes(line.id) && line.price === 0)
 }
 
 /** Dispatcher edits the schedule, the technician, the customer, and notes. Prices and services stay with the office. */
@@ -2469,6 +2491,7 @@ export class Store {
       estimateRemoteNumber: existing?.estimateRemoteNumber ?? '',
       estimateRemoteStatus: existing?.estimateRemoteStatus ?? '',
       routeOrder: existing?.routeOrder,
+      ...(existing?.unpricedCustomLineIds ? { unpricedCustomLineIds: existing.unpricedCustomLineIds } : {}),
     }
   }
 
@@ -2476,7 +2499,23 @@ export class Store {
     dispatchOnly()
     if (currentViewer()?.role === 'dispatcher') input = dispatcherNewJobInput(input)
     return this.update(async (data) => {
-      const job = this.jobFrom(data, input)
+      let createInput = input
+      const customItems = currentViewer()?.role === 'dispatcher' && Array.isArray(input.customItems)
+        ? input.customItems as Record<string, unknown>[]
+        : []
+      if (customItems.length) {
+        const catalogLines = (input.catalogIds as string[]).map((catalogId) => {
+          const item = must(data.catalog.find((entry) => entry.id === catalogId), 'That service is not in the catalog.')
+          return { catalogId: item.id, name: item.name, description: item.description, price: item.price, quantity: 1 }
+        })
+        createInput = { ...input, lines: [...catalogLines, ...customItems] }
+        delete createInput.catalogIds
+        delete createInput.customItems
+      }
+      const job = this.jobFrom(data, createInput)
+      if (customItems.length) {
+        job.unpricedCustomLineIds = job.lines.slice(job.lines.length - customItems.length).map((line) => line.id)
+      }
       job.jobNumber = nextJobNumber(data.jobs)
       data.jobs.push(job)
       const customer = data.customers.find((c) => c.id === job.customerId)
@@ -3719,6 +3758,8 @@ export class Store {
     return this.update((data) => {
       const job = must(data.jobs.find((entry) => entry.id === id), 'Job not found.')
       ownJob(data, id)
+      const unpriced = unpricedCustomItem(job)
+      if (unpriced) throw new HttpError(400, 'Set a price for ' + unpriced.name + ' before signing.')
       job.paySignName = signatureName
       job.paySignDataUrl = signatureDataUrl
       job.paySignedAt = new Date().toISOString()
@@ -5390,8 +5431,17 @@ export class Store {
   private estimateLines(value: unknown): Estimate['lines'] {
     if (!Array.isArray(value) || value.length === 0) throw new HttpError(400, 'Add at least one line.')
     return value.slice(0, 12).map((line) => {
-      const row = line as { name?: string; price?: number }
-      return { id: uid('eline'), name: text(row.name, 80) || 'Service', price: linePriceOf(row.price) }
+      const row = line as { name?: string; price?: number; quantity?: number; description?: string; catalogId?: string | null }
+      const saved: Estimate['lines'][number] = { id: uid('eline'), name: text(row.name, 80) || 'Service', price: linePriceOf(row.price) }
+      if (row.quantity !== undefined) {
+        const quantity = Number(row.quantity)
+        if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 999) throw new HttpError(400, 'Quantity needs to be between 1 and 999.')
+        saved.quantity = quantity
+      }
+      if (row.description !== undefined) saved.description = text(row.description, 1000)
+      if (row.catalogId === null) saved.catalogId = null
+      else if (row.catalogId) saved.catalogId = String(row.catalogId)
+      return saved
     })
   }
 
@@ -5411,6 +5461,8 @@ export class Store {
       const job = estimate.jobId ? data.jobs.find((entry) => entry.id === estimate.jobId) : data.jobs.find((entry) => entry.customerId === estimate.customerId && entry.techId === estimate.techId)
       if (job) {
         ownJob(data, job.id)
+        const unpriced = unpricedCustomItem(job)
+        if (unpriced) throw new HttpError(400, 'Set a price for ' + unpriced.name + ' before signing.')
         job.paySignName = signatureName
         job.paySignDataUrl = signatureDataUrl
         job.paySignedAt = estimate.signedAt
@@ -5444,17 +5496,17 @@ export class Store {
         status: 'scheduled',
         source: 'direct',
         lines: estimate.lines.map((line) => {
-          const item = data.catalog.find((entry) => entry.name === line.name)
+          const item = line.catalogId === null ? undefined : data.catalog.find((entry) => entry.name === line.name)
           return {
             id: uid('line'),
             catalogId: item?.id ?? null,
             name: line.name,
-            description: item?.description ?? '',
+            description: line.description ?? item?.description ?? '',
             price: line.price,
-            quantity: 1,
+            quantity: line.quantity || 1,
             unit: item?.unit || 'job',
             standardPrice: item?.price ?? null,
-            changedFromStandard: !item || line.price !== item.price,
+            changedFromStandard: !item || line.price !== item.price || (line.quantity || 1) !== 1,
             partsMaterials: isMaterialsCategory(item?.category),
             checklist: checklistFrom(item?.checklist ?? ['Walk the job', 'Before and after photos', 'Customer walkthrough']),
           }
@@ -7315,6 +7367,8 @@ export class Store {
     const scratch = await this.read((data) => structuredClone(data))
     const job = must(scratch.jobs.find((entry) => entry.id === jobId), 'Job not found.')
     ownJob(scratch, job.id)
+    const unpriced = unpricedCustomItem(job)
+    if (unpriced) throw new HttpError(400, 'Set a price for ' + unpriced.name + ' before sending.')
     if (kind === 'estimate') syncDraftEstimate(scratch, job)
     const estimate = input.estimateId ? scratch.estimates.find((entry) => entry.id === input.estimateId) : scratch.estimates.find((entry) => entry.jobId === job.id)
     if (kind === 'estimate' && !estimate) throw new HttpError(400, 'Save the estimate before sending it.')

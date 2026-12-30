@@ -118,6 +118,7 @@ export type JobLine = {
 
 export type Job = {
   id: string
+  unpricedCustomLineIds?: string[]
   customerId: string
   techId: string | null
   date: string
@@ -282,7 +283,7 @@ export type Message = {
   createdAt: string
 }
 
-export type EstimateLine = { id: string; name: string; price: number; quantity?: number }
+export type EstimateLine = { id: string; name: string; price: number; quantity?: number; description?: string; catalogId?: string | null }
 
 export type Estimate = {
   id: string

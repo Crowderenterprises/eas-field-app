@@ -12,7 +12,7 @@ import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory
 import { payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
-import type { CatalogItem } from '../shared/types.ts'
+import type { CatalogItem, EstimateLine } from '../shared/types.ts'
 import { api, post } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
@@ -24,6 +24,7 @@ import { ActionError, ContactLine, Logo, PayChip, Sheet, SignOutCard, usePage } 
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { GrowTextarea } from './growText.tsx'
+import { CUSTOM_PENDING_MESSAGE, CustomItemPicker } from './customItem.tsx'
 
 function recordId(value: unknown): string {
   if (typeof value === 'object' && value !== null && 'id' in value) {
@@ -534,7 +535,9 @@ export function EstimatePage() {
   const job = data.jobs.find((item) => item.id === params.get('job'))
   const customerId = existing?.customerId || params.get('customer') || job?.customerId || ''
   const customer = data.customers.find((item) => item.id === customerId)
-  const [lines, setLines] = useState(existing?.lines ?? job?.lines.map((line) => ({ name: line.name, price: line.price })) ?? [])
+  const [lines, setLines] = useState<(Omit<EstimateLine, 'id'> & { id?: string })[]>(existing?.lines ?? job?.lines.map((line) => ({ name: line.name, price: line.price, quantity: line.quantity || 1, description: line.description ?? '' })) ?? [])
+  const [customPending, setCustomPending] = useState(false)
+  const [customError, setCustomError] = useState('')
   const [note, setNote] = useState(existing?.note ?? '')
   const [name, setName] = useState(existing?.signatureName || customer?.name || '')
   const [agreed, setAgreed] = useState(false)
@@ -542,6 +545,11 @@ export function EstimatePage() {
   const total = lines.reduce((sum, line) => sum + lineAmount({ price: Number(line.price || 0), quantity: (line as { quantity?: number }).quantity ?? (job?.lines.find((jobLine) => jobLine.name === line.name)?.quantity), }), 0)
 
   async function saveDraft() {
+    setCustomError('')
+    if (customPending) {
+      setCustomError(CUSTOM_PENDING_MESSAGE)
+      return null
+    }
     const payload = { customerId, techId: session?.techId || existing?.techId || null, lines, note }
     const result = await save.run(() =>
       existing
@@ -562,7 +570,10 @@ export function EstimatePage() {
         <h2>{customer?.name ?? 'Pick a customer from their history'}</h2>
         {lines.map((line, index) => (
           <div key={`${line.name}-${index}`} className="between">
-            <span>{line.name}</span>
+            <span>
+              {line.name}{(line.quantity ?? 1) !== 1 ? ' × ' + line.quantity : ''}
+              {line.description && <span className="small muted keep-lines" style={{ display: 'block' }}>{line.description}</span>}
+            </span>
             <DecimalInput value={line.price} disabled={existing?.status === 'signed'} onCommit={(price) => setLines(lines.map((item, i) => i === index ? { ...item, price } : item))} />
           </div>
         ))}
@@ -578,9 +589,20 @@ export function EstimatePage() {
             {data.catalog.filter((item) => item.active).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
           </select>
         )}
+        {existing?.status !== 'signed' ? (
+          <CustomItemPicker
+            onPendingChange={setCustomPending}
+            limit={12}
+            count={lines.length}
+            onAdd={(item) => { setLines((current) => [...current, item]); setCustomError('') }}
+          />
+        ) : existing.jobId ? (
+          <Link className="btn add-custom-item" to={'/jobs/' + existing.jobId + '/items?custom=1'} data-testid="add-custom-item">+ Custom item</Link>
+        ) : null}
         <label className="field">Note
           <GrowTextarea value={note} disabled={existing?.status === 'signed'} onChange={(event) => setNote(event.target.value)} />
         </label>
+        {customError && <p className="error" role="alert">{customError}</p>}
         <p className="money" style={{ fontSize: '1.8rem', fontWeight: 750 }}>{money(total)}</p>
         {payOverTimeAvailable(total, data.settings.payOverTimeMinimum) && <p className="badge" data-testid="pay-over-time">Pay over time available</p>}
         <p className="small muted">Sample quote. Not a contract.</p>

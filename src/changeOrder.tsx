@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { diffLines, snapshotLines, UPSELL_IDS } from '../shared/changeOrders.ts'
 import { lineAmount } from '../shared/selectors.ts'
 import { money } from '../shared/format.ts'
@@ -11,6 +12,7 @@ import { PriceField, QuantityField } from './numberField.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { jobIsSigned } from './showUp.tsx'
 import { GrowTextarea } from './growText.tsx'
+import { CUSTOM_PENDING_MESSAGE, focusCustomItem } from './customItem.tsx'
 import { ActionError, Logo, usePage } from './ui.tsx'
 
 type DraftLine = {
@@ -56,7 +58,29 @@ export function JobItemsPage() {
   const [customQty, setCustomQty] = useState('1')
   const [customDescription, setCustomDescription] = useState('')
   const [bookChoice, setBookChoice] = useState('')
-  const [customOpen, setCustomOpen] = useState(false)
+  const [params] = useSearchParams()
+  const startCustom = params.get('custom') === '1'
+  const [customOpen, setCustomOpen] = useState(startCustom)
+  const customNameRef = useRef<HTMLInputElement>(null)
+  const jobLoaded = Boolean(job)
+
+  useEffect(() => {
+    if (jobLoaded && startCustom) focusCustomItem(customNameRef.current)
+  }, [jobLoaded, startCustom, id])
+
+  function openCustom() {
+    flushSync(() => setCustomOpen(true))
+    focusCustomItem(customNameRef.current)
+  }
+
+  function closeCustom() {
+    setCustomOpen(false)
+    setCustomName('')
+    setCustomPrice('')
+    setCustomQty('1')
+    setCustomDescription('')
+    setNoChangeNote('')
+  }
   const [noChangeNote, setNoChangeNote] = useState('')
 
   useEffect(() => {
@@ -111,6 +135,11 @@ export function JobItemsPage() {
   }
 
   async function persist(next: DraftLine[]) {
+    if (customOpen && (customName.trim() || customDescription.trim() || customPrice.trim())) {
+      setNoChangeNote(CUSTOM_PENDING_MESSAGE)
+      focusCustomItem(customNameRef.current)
+      return
+    }
     const saved = committed(next)
     setLines(saved)
     if (signed) {
@@ -154,8 +183,8 @@ export function JobItemsPage() {
           onChange={(event) => {
             const value = event.target.value
             if (value === 'custom') {
-              setCustomOpen(true)
               setBookChoice('')
+              openCustom()
               return
             }
             const item = data.catalog.find((entry) => entry.id === value && entry.active)
@@ -174,9 +203,43 @@ export function JobItemsPage() {
           <option value="custom">Custom item (manual)</option>
         </select>
       </label>
+      <button className="btn add-custom-item" type="button" data-testid="add-custom-item" aria-expanded={customOpen} onClick={openCustom}>+ Custom item</button>
+      {customOpen && <form className="card stack" data-testid="custom-item" onSubmit={(event) => {
+        event.preventDefault()
+        if (!customName.trim() || !customPrice) return
+        editLines((current) => [...current, {
+          id: newId(),
+          catalogId: null,
+          name: customName.trim(),
+          description: customDescription,
+          quantity: commitQuantity(customQty),
+          price: commitLinePrice(customPrice, 1),
+        }])
+        setCustomName('')
+        setCustomPrice('')
+        setCustomQty('1')
+        setCustomDescription('')
+      }}>
+        <strong>Custom item</strong>
+        <input ref={customNameRef} aria-label="Item name" placeholder="Item name" maxLength={80} data-testid="custom-item-name" value={customName} onChange={(event) => { setNoChangeNote(''); setCustomName(event.target.value) }} />
+        <GrowTextarea placeholder="Details" data-testid="custom-line-description" value={customDescription} onChange={(event) => { setNoChangeNote(''); setCustomDescription(event.target.value) }} />
+        <div className="row">
+          <QuantityField
+            value={commitQuantity(customQty || '1')}
+            draft={customQty}
+            testId="custom-qty"
+            onDraft={setCustomQty}
+            onCommit={(next) => setCustomQty(String(next))}
+          />
+          <input placeholder="Price" aria-label="Price" data-testid="custom-item-price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitLinePrice(current, 1)))} />
+        </div>
+        <button className="btn secondary" type="submit">Add custom line</button>
+        <button className="btn ghost" type="button" data-testid="cancel-custom-item" onClick={closeCustom}>Cancel</button>
+      </form>}
       {lines.map((line, index) => (
         <section className="card stack" key={line.id}>
           <strong>{line.name}</strong>
+          {job.unpricedCustomLineIds?.includes(line.id) && line.price === 0 && <p className="small" role="status">This custom item needs a price before the customer signs.</p>}
           <label className="field">Description
             <GrowTextarea data-testid={`line-description-${line.id}`} value={line.description} onChange={(event) => editLines((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, description: event.target.value } : row))} />
           </label>
@@ -204,37 +267,6 @@ export function JobItemsPage() {
           <button className="btn ghost" type="button" onClick={() => editLines((current) => current.filter((row) => row.id !== line.id))}>Remove</button>
         </section>
       ))}
-      {customOpen && <form className="card stack" data-testid="custom-item" onSubmit={(event) => {
-        event.preventDefault()
-        if (!customName || !customPrice) return
-        editLines((current) => [...current, {
-          id: newId(),
-          catalogId: null,
-          name: customName,
-          description: customDescription,
-          quantity: commitQuantity(customQty),
-          price: commitLinePrice(customPrice, 1),
-        }])
-        setCustomName('')
-        setCustomPrice('')
-        setCustomQty('1')
-        setCustomDescription('')
-      }}>
-        <strong>Custom line</strong>
-        <input placeholder="Description" value={customName} onChange={(event) => { setNoChangeNote(''); setCustomName(event.target.value) }} />
-        <GrowTextarea placeholder="Details" data-testid="custom-line-description" value={customDescription} onChange={(event) => { setNoChangeNote(''); setCustomDescription(event.target.value) }} />
-        <div className="row">
-          <QuantityField
-            value={commitQuantity(customQty || '1')}
-            draft={customQty}
-            testId="custom-qty"
-            onDraft={setCustomQty}
-            onCommit={(next) => setCustomQty(String(next))}
-          />
-          <input placeholder="Price" inputMode="decimal" value={customPrice} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setCustomPrice(event.target.value.replace(/[^\d.]/g, ''))} onBlur={() => setCustomPrice((current) => current.trim() === '' ? '' : String(commitLinePrice(current, 1)))} />
-        </div>
-        <button className="btn secondary" type="submit">Add custom line</button>
-      </form>}
       <p className="money">New total {money(total)}</p>
       {noChangeNote && <p className="error" role="alert" data-testid="change-order-no-change">{noChangeNote}</p>}
       <ActionError message={save.error} />

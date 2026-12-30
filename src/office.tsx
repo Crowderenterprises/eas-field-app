@@ -24,6 +24,7 @@ import { api, patch } from './api.ts'
 import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
 import { GoogleAllow } from './admin.tsx'
 import { GrowTextarea } from './growText.tsx'
+import { CUSTOM_PENDING_MESSAGE, CustomItemPicker, type CustomItem } from './customItem.tsx'
 import { CustomerStatusChip, CustomerStatusControl, CustomerStatusFilter } from './customerStatus.tsx'
 import { jobIsSigned } from './showUp.tsx'
 import { techAssignable, techShowsOnDispatch } from '../shared/dispatchBoard.ts'
@@ -508,6 +509,8 @@ function DispatcherNewJob() {
   const [end, setEnd] = useState('11:00')
   const [techId, setTechId] = useState('')
   const [catalogIds, setCatalogIds] = useState<string[]>([])
+  const [customItems, setCustomItems] = useState<CustomItem[]>([])
+  const [customPending, setCustomPending] = useState(false)
   const [customerNotes, setCustomerNotes] = useState('')
   const [officeNotes, setOfficeNotes] = useState('')
   const [fresh, setFresh] = useState({ name: '', phone: '', line1: '', city: 'Atlanta', zip: '' })
@@ -516,7 +519,11 @@ function DispatcherNewJob() {
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
     setError('')
-    if (catalogIds.length === 0) {
+    if (customPending) {
+      setError(CUSTOM_PENDING_MESSAGE)
+      return
+    }
+    if (catalogIds.length === 0 && customItems.length === 0) {
       setError('Pick at least one service.')
       return
     }
@@ -533,6 +540,7 @@ function DispatcherNewJob() {
       end,
       techId: techId || null,
       catalogIds,
+      ...(customItems.length ? { customItems: customItems.map(({ name, description, quantity }) => ({ name, description, quantity })) } : {}),
       customerNotes,
       officeNotes,
     }))
@@ -579,6 +587,12 @@ function DispatcherNewJob() {
             <button className="btn ghost" type="button" onClick={() => setCatalogIds(catalogIds.filter((item) => item !== id))}>Remove</button>
           </div>
         ))}
+        {customItems.map((item, index) => (
+          <div className="between" key={index}>
+            <span>{item.name}{item.quantity !== 1 ? ' × ' + item.quantity : ''}{item.description ? <span className="small muted keep-lines" style={{ display: 'block' }}>{item.description}</span> : null}</span>
+            <button className="btn ghost" type="button" onClick={() => setCustomItems(customItems.filter((_, i) => i !== index))}>Remove</button>
+          </div>
+        ))}
         <select
           value=""
           data-testid="dispatcher-add-service"
@@ -589,6 +603,7 @@ function DispatcherNewJob() {
           <option value="">Add a service</option>
           {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
+        <CustomItemPicker hidePrice onPendingChange={setCustomPending} onAdd={(item) => { setCustomItems((current) => [...current, item]); setError('') }} />
       </div>
       <label className="field">Visit note<GrowTextarea value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
       <label className="field">Office note<GrowTextarea value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
@@ -607,6 +622,8 @@ function OfficeJobForm() {
   const save = useSave()
   const navigate = useNavigate()
   const job = data.jobs.find((item) => item.id === id)
+  const [customPending, setCustomPending] = useState(false)
+  const [customError, setCustomError] = useState('')
   const [customerId, setCustomerId] = useState(job?.customerId ?? '')
   const [date, setDate] = useState(job?.date ?? params.get('date') ?? data.today)
   const [start, setStart] = useState(job?.start ?? '09:00')
@@ -646,6 +663,11 @@ function OfficeJobForm() {
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault()
+    setCustomError('')
+    if (customPending && !(job && jobIsSigned(data, job))) {
+      setCustomError(CUSTOM_PENDING_MESSAGE)
+      return
+    }
     let nextCustomer = customerId
     if (customerId === 'new') {
       const area = AREAS.find((item) => item.name === fresh.area) ?? AREAS[0]
@@ -753,9 +775,13 @@ function OfficeJobForm() {
           <option value="">Add from catalog</option>
           {data.catalog.filter((item) => item.active !== false).map((item) => <option key={item.id} value={item.id}>{item.name} · {money(item.price)}</option>)}
         </select>
+        {job && jobIsSigned(data, job)
+          ? <Link className="btn add-custom-item" to={'/jobs/' + job.id + '/items?custom=1'} data-testid="add-custom-item">+ Custom item</Link>
+          : <CustomItemPicker onPendingChange={setCustomPending} onAdd={(item) => { setLines((current) => [...current, { ...item, partsMaterials: false }]); setCustomError('') }} />}
       </div>
       <label className="field">Visit note<GrowTextarea data-testid="office-visit-note" value={customerNotes} onChange={(event) => setCustomerNotes(event.target.value)} /></label>
       <label className="field">Office note<GrowTextarea data-testid="office-office-note" value={officeNotes} onChange={(event) => setOfficeNotes(event.target.value)} /></label>
+      {customError && <p className="error" role="alert">{customError}</p>}
       <ActionError message={save.error} />
       <button className="btn" type="submit" disabled={save.pending || lines.length === 0}>Save job</button>
       {job && data.sampleData === true && (
