@@ -267,3 +267,12 @@ describe('Automatic pay link after signing', { concurrency: false }, () => {
     }
   })
 })
+
+describe('Pay-only records stay out of Mister Brush sync', () => {
+  test('a pay-only record is never treated as a Mister Brush job, even if its source were flipped', async () => {
+    const { isMisterBrushJob } = await import('./mbSync.ts')
+    assert.equal(isMisterBrushJob({ source: 'mister_brush' }), true)
+    assert.equal(isMisterBrushJob({ source: 'mister_brush', payOnly: true, keepOffMisterBrush: true }), false)
+    assert.equal(isMisterBrushJob({ source: 'direct', payOnly: true, keepOffMisterBrush: true }), false)
+  })
+})
