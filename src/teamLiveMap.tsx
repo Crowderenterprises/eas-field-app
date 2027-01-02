@@ -1,3 +1,4 @@
+import { JobDetailsCue } from './jobCardOpen.tsx'
 import { useEffect, useRef, useState } from 'react'
 import * as L from 'leaflet'
 import { maplibreGL } from '@maplibre/maplibre-gl-leaflet'
@@ -232,7 +233,7 @@ function MapPanel() {
                     <span className="small team-live-seen">{lastSeen(tech.position?.timestamp ?? null, now)}</span>
                   </div>
                   <div className="small">
-                    {tech.job ? <Link to={`/office/jobs/${encodeURIComponent(tech.job.id)}`}>{jobText(tech)}</Link> : jobText(tech)}
+                    {tech.job ? <Link className="job-card-title job-team-link" to={`/office/jobs/${encodeURIComponent(tech.job.id)}`}><span>{jobText(tech)}</span><JobDetailsCue /></Link> : jobText(tech)}
                   </div>
                 </li>
               ))}

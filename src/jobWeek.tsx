@@ -200,7 +200,7 @@ function WeekBlock({ job, office }: { job: Job; office: boolean }) {
   return (
     <Link
       to={`/jobs/${job.id}`}
-      className={`week-block st-${job.status}`}
+      className={`week-block job-open-card st-${job.status}`}
       data-testid={`week-block-${job.id}`}
       style={office && tech ? { borderLeftColor: tech.color } : undefined}
     >

@@ -42,8 +42,16 @@ describe('centered sheet modals', () => {
     assert.match(ui, /createPortal/)
     assert.equal((ui.match(/className="sheet-back"/g) ?? []).length, 2)
 
-    for (const source of [office, customers, job, showUp, extras]) {
+    for (const source of [office, customers]) {
       assert.match(source, /<Sheet /)
+    }
+    // These views show map buttons directly, without a Directions popup.
+    for (const source of [job, showUp, extras]) {
+      assert.doesNotMatch(source, /<Sheet title="Directions"/)
+      assert.doesNotMatch(source, />Directions</)
+      assert.match(source, /className="dir-grid"/)
+    }
+    for (const source of [office, customers, job, showUp, extras]) {
       assert.doesNotMatch(source, /sheet-back/)
     }
   })

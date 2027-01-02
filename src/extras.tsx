@@ -1,3 +1,4 @@
+import { JobDetailsCue, OpenJobArticle } from './jobCardOpen.tsx'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
@@ -20,7 +21,7 @@ import { takeTapTestReturn } from './tapTestReturn.ts'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { DecimalInput } from './numberField.tsx'
-import { ActionError, ContactLine, Logo, PayChip, Sheet, SignOutCard, usePage } from './ui.tsx'
+import { ActionError, ContactLine, Logo, PayChip, SignOutCard, usePage } from './ui.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { GrowTextarea } from './growText.tsx'
@@ -74,7 +75,6 @@ export function RoutePage() {
   const [legs, setLegs] = useState<Record<string, string>>({})
   const [homeDrive, setHomeDrive] = useState('')
   const [suggestion, setSuggestion] = useState<RouteSuggestion | null>(null)
-  const [directionsFor, setDirectionsFor] = useState('')
   const [unknownIds, setUnknownIds] = useState<string[]>([])
   const routeTech = technician ? session.techId : techId
   const selectedTech = data.techs.find((tech) => tech.id === routeTech)
@@ -141,9 +141,6 @@ export function RoutePage() {
   }
 
   const suggestedStops = suggestion?.jobIds.map((id) => stops.find((job) => job.id === id)).filter((job): job is typeof stops[number] => Boolean(job)) ?? []
-  const directionJob = stops.find((job) => job.id === directionsFor)
-  const directionCustomer = data.customers.find((item) => item.id === directionJob?.customerId)
-  const directionLinksFor = directionCustomer ? directionLinks(formatAddress(directionCustomer), directionCustomer.geocodeApproximate ? undefined : directionCustomer) : null
 
   return (
     <div className="pad stack">
@@ -250,10 +247,10 @@ export function RoutePage() {
             if (!customer) return null
             const links = directionLinks(formatAddress(customer), customer.geocodeApproximate ? undefined : customer)
             return (
-              <article key={job.id} className={selectedId === job.id ? 'card stack route-hit' : 'card stack'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
+              <OpenJobArticle key={job.id} to={(dispatcher ? "/office/jobs/" : "/jobs/") + job.id} className={selectedId === job.id ? 'card stack route-hit' : 'card stack'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
                 <div className="between">
-                  <strong>{index + 1}. {customer.name}</strong>
-                  <span>{formatTime(job.start)}</span>
+                  <Link className="job-route-name" to={(dispatcher ? "/office/jobs/" : "/jobs/") + job.id}>{index + 1}. {customer.name}</Link>
+                  <span className="job-card-title"><span>{formatTime(job.start)}</span><JobDetailsCue /></span>
                 </div>
                 {dispatcher && (
                   <label className="field" data-testid={`route-assign-${job.id}`}>
@@ -281,7 +278,6 @@ export function RoutePage() {
                   <p className="small" data-testid={`approx-${job.id}`}>Approximate location</p>
                 )}
                 {legs[job.id] && <p className="small" data-testid={`leg-${job.id}`}>{legs[job.id]}</p>}
-                <button className="btn secondary" type="button" data-testid={`directions-open-${job.id}`} onClick={() => setDirectionsFor(job.id)}>Directions</button>
                 <div className="dir-grid">
                   <a href={links.google} target="_blank" rel="noreferrer">Google</a>
                   <a href={links.apple} target="_blank" rel="noreferrer">Apple</a>
@@ -294,20 +290,11 @@ export function RoutePage() {
                   </div>
                 )}
                 <ActionError message={save.errorFor(job.id)} />
-              </article>
+              </OpenJobArticle>
             )
           })}
           {homeDrive && <p className="card" data-testid="drive-home">{homeDrive}</p>}
         </>
-      )}
-      {directionLinksFor && directionCustomer && (
-        <Sheet title={`Directions · ${directionCustomer.name}`} onClose={() => setDirectionsFor('')}>
-          <div className="dir-grid" data-testid="directions-sheet">
-            <a href={directionLinksFor.google} target="_blank" rel="noreferrer">Google</a>
-            <a href={directionLinksFor.apple} target="_blank" rel="noreferrer">Apple</a>
-            <a href={directionLinksFor.waze} target="_blank" rel="noreferrer">Waze</a>
-          </div>
-        </Sheet>
       )}
     </div>
   )
@@ -505,8 +492,8 @@ export function CustomerPage() {
       {jobs.map((job) => {
         const summary = jobMoney(data, job)
         return (
-          <Link key={job.id} to={`/jobs/${job.id}`} className="card">
-            <div className="between"><span>{formatDay(job.date, false)}</span><PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} /></div>
+          <Link key={job.id} to={`/jobs/${job.id}`} className="card job-open-card">
+            <div className="between"><span>{formatDay(job.date, false)}</span><span className="job-card-title"><PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} /><JobDetailsCue /></span></div>
             <p>{job.lines.map((line) => line.name).join(', ')}</p>
             {isDnd(job) && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
           </Link>

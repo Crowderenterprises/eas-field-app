@@ -1,3 +1,4 @@
+import { JobDetailsCue, OpenJobArticle } from './jobCardOpen.tsx'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
@@ -91,8 +92,8 @@ function JobLine({ job, note }: { job: Job; note: string }) {
   const { data } = useData()
   const customer = data.customers.find((item) => item.id === job.customerId)
   return (
-    <Link className="card" to={`/office/jobs/${job.id}`}>
-      <div className="between"><strong>{customer?.name}</strong><span>{note}</span></div>
+    <Link className="card job-open-card" to={`/office/jobs/${job.id}`}>
+      <div className="between"><strong>{customer?.name}</strong><span className="job-card-title"><span>{note}</span><JobDetailsCue /></span></div>
       <p className="muted">{formatDay(job.date, false)} · {formatTime(job.start)} · {money(jobPrice(job))}</p>
     </Link>
   )
@@ -217,9 +218,9 @@ function DispatchCard({ job, onAssign, saving, error }: { job: Job; onAssign: (j
   const [drives, setDrives] = useState<{ techId: string; hint: string }[]>([])
   const assigned = data.techs.find((tech) => tech.id === job.techId)
   return (
-    <article className="card" style={{ marginBottom: 8 }} draggable onDragStart={(event) => event.dataTransfer.setData('text/plain', job.id)}>
+    <OpenJobArticle to={"/office/jobs/" + job.id} className="card" style={{ marginBottom: 8 }} draggable onDragStart={(event) => event.dataTransfer.setData('text/plain', job.id)}>
       <Link to={`/office/jobs/${job.id}`}>
-        <strong>{formatTime(job.start)} · {customer?.name}</strong>
+        <span className="job-card-title"><strong>{formatTime(job.start)} · {customer?.name}</strong><JobDetailsCue /></span>
         <p className="muted">{job.lines.map((line) => line.name).join(', ')}</p>
       </Link>
       <div className="chips" style={{ margin: '6px 0' }}>
@@ -268,7 +269,7 @@ function DispatchCard({ job, onAssign, saving, error }: { job: Job; onAssign: (j
         </Sheet>
       )}
       <ActionError message={error} />
-    </article>
+    </OpenJobArticle>
   )
 }
 
@@ -413,8 +414,8 @@ export function DispatcherJobs() {
             const customer = data.customers.find((item) => item.id === job.customerId)
             const tech = data.techs.find((item) => item.id === job.techId)
             return (
-              <Link key={job.id} to={`/office/jobs/${job.id}`} className="card" data-testid={`dispatcher-job-card-${job.id}`}>
-                <div className="between"><strong>{formatTime(job.start)} · {customer?.name ?? 'Customer'}</strong><span>{tech ? techShortName(tech.name) : 'Unassigned'}</span></div>
+              <Link key={job.id} to={`/office/jobs/${job.id}`} className="card job-open-card" data-testid={`dispatcher-job-card-${job.id}`}>
+                <div className="between"><strong>{formatTime(job.start)} · {customer?.name ?? 'Customer'}</strong><span className="job-card-title"><span>{tech ? techShortName(tech.name) : 'Unassigned'}</span><JobDetailsCue /></span></div>
                 <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
                 <SignedNotice job={job} compact />
                 <div className="chips">

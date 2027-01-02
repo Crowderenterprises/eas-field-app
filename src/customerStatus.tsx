@@ -1,3 +1,4 @@
+import { JobDetailsCue } from './jobCardOpen.tsx'
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { formatDay, money } from '../shared/format.ts'
@@ -216,10 +217,10 @@ export function FollowUpsPage() {
         const update = job.customerUpdate!
         const overdue = update.date < data.today
         return (
-          <Link key={job.id} to={(office ? '/office/jobs/' : '/jobs/') + job.id} className="card stack" data-testid={'follow-up-' + job.id}>
+          <Link key={job.id} to={(office ? '/office/jobs/' : '/jobs/') + job.id} className="card stack job-open-card" data-testid={'follow-up-' + job.id}>
             <div className="between">
               <strong>{customer?.name ?? 'Customer'}</strong>
-              <CustomerStatusChip job={job} />
+              <span className="job-card-title"><CustomerStatusChip job={job} /><JobDetailsCue /></span>
             </div>
             <p className="small">
               {formatDay(update.date)}{update.time ? ' · ' + clock(update.time) : ''}

@@ -5,7 +5,8 @@ import { isDnd, jobMoney } from '../shared/selectors.ts'
 import { navigateLinks, notSentLine, onMyWayNotSentLabel, phoneLink, showUpChip, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import type { Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
-import { ActionError, Sheet } from './ui.tsx'
+import { ActionError } from './ui.tsx'
+import { JobDetailsCue, OpenJobArticle } from './jobCardOpen.tsx'
 import { useSession } from './session.tsx'
 import { SignedNotice } from './signedNotice.tsx'
 import { CustomerStatusChip } from './customerStatus.tsx'
@@ -21,7 +22,6 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   const { session } = useSession()
   const save = useSave()
   const [note, setNote] = useState('')
-  const [directionsOpen, setDirectionsOpen] = useState(false)
   const customer = data.customers.find((item) => item.id === job.customerId)
   const address = customer ? formatAddress(customer) : ''
   const maps = navigateLinks(address, typeof navigator === 'undefined' ? '' : navigator.userAgent, customer)
@@ -58,14 +58,17 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
   }
 
   return (
-    <article className={highlighted ? 'card stack show-card route-hit' : 'card stack show-card'} id={`show-${job.id}`} data-testid={`show-${job.id}`}>
+    <OpenJobArticle to={"/jobs/" + job.id} className={highlighted ? 'card stack show-card route-hit' : 'card stack show-card'} id={`show-${job.id}`} data-testid={`show-${job.id}`}>
       <div className="between">
         <strong className="show-time">{formatWindow(job.start, job.end)}</strong>
         <span className={`chip show-${chip.replaceAll(' ', '-').toLowerCase()}`} data-testid={`show-chip-${job.id}`}>{chip}</span>
       </div>
       {job.customerUpdate && <div className="chips"><CustomerStatusChip job={job} /></div>}
       {session?.role !== 'technician' && !job.techId && <span className="chip" data-testid={`unassigned-${job.id}`}>Unassigned</span>}
-      <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
+      <div className="job-card-title">
+        <Link to={`/jobs/${job.id}`} className="show-name">{customer?.name ?? 'Customer'}</Link>
+        <JobDetailsCue />
+      </div>
       <SignedNotice job={job} compact />
       <p>{address}</p>
       {legLabel && <p className="small" data-testid={`leg-${job.id}`}>{legLabel}</p>}
@@ -106,21 +109,11 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
 
       {(job.status === 'scheduled' || job.status === 'on_my_way') && (
         <>
-          <button className="btn tap-launch secondary" type="button" data-testid={`directions-${job.id}`} onClick={() => setDirectionsOpen(true)}>Directions</button>
           <div className="dir-grid" data-testid={`directions-apps-${job.id}`}>
             <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
             <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
             <a href={maps.waze} target="_blank" rel="noreferrer" data-testid={`waze-${job.id}`}>Waze</a>
           </div>
-          {directionsOpen && (
-            <Sheet title="Directions" onClose={() => setDirectionsOpen(false)}>
-              <div className="dir-grid" data-testid={`directions-sheet-${job.id}`}>
-                <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
-                <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
-                <a href={maps.waze} target="_blank" rel="noreferrer">Waze</a>
-              </div>
-            </Sheet>
-          )}
         </>
       )}
 
@@ -146,6 +139,6 @@ export function ShowUpCard({ job, highlighted = false, legLabel = '' }: { job: J
         {text ? <a href={text} data-testid={`text-${job.id}`}>Text</a> : <span className="disabled" aria-disabled="true">Text</span>}
       </div>
       <ActionError message={save.error} />
-    </article>
+    </OpenJobArticle>
   )
 }

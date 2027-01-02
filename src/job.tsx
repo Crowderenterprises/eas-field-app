@@ -1,3 +1,4 @@
+import { JobDetailsCue } from './jobCardOpen.tsx'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, pilotWeekBounds } from '../shared/format.ts'
@@ -12,7 +13,7 @@ import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { SignaturePad } from './signPad.tsx'
-import { ActionError, PayChip, Sheet, StatusChip, usePage } from './ui.tsx'
+import { ActionError, PayChip, StatusChip, usePage } from './ui.tsx'
 import { jobIsSigned, ShowUpCard } from './showUp.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
@@ -139,12 +140,12 @@ export function JobCard({ job }: { job: Job }) {
   const summary = jobMoney(data, job)
   const tech = data.techs.find((item) => item.id === job.techId)
   return (
-    <Link to={`/jobs/${job.id}`} className="job-card" data-testid={`job-${job.id}`}>
+    <Link to={`/jobs/${job.id}`} className="job-card job-open-card" data-testid={`job-${job.id}`}>
       <div className="between">
         <span className="job-time">{formatTime(job.start)}</span>
         <strong className="money">{money(summary.price)}</strong>
       </div>
-      <strong>{customer?.name ?? 'Customer'}</strong>
+      <div className="job-card-title"><strong>{customer?.name ?? 'Customer'}</strong><JobDetailsCue /></div>
       <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
       <div className="chips">
         <StatusChip status={job.status} />
@@ -169,7 +170,6 @@ export function JobDetail() {
   const [textNote, setTextNote] = useState('')
   const [stepSaving, setStepSaving] = useState(false)
   const [stepError, setStepError] = useState<string | null>(null)
-  const [directionsOpen, setDirectionsOpen] = useState(false)
   const job = data.jobs.find((item) => item.id === id)
   const summary = job ? jobMoney(data, job) : null
   const openBalance = summary?.balance ?? 0
@@ -290,21 +290,11 @@ export function JobDetail() {
       )}
       {showDirections && (
         <>
-          <button className="btn tap-launch secondary" type="button" data-testid="directions" onClick={() => setDirectionsOpen(true)}>Directions</button>
           <div className="dir-grid" data-testid="directions-apps">
             <a href={maps.google} target="_blank" rel="noreferrer" data-testid="directions-google">Google</a>
             <a href={maps.apple} target="_blank" rel="noreferrer" data-testid="directions-apple">Apple</a>
             <a href={maps.waze} target="_blank" rel="noreferrer" data-testid="directions-waze">Waze</a>
           </div>
-          {directionsOpen && (
-            <Sheet title="Directions" onClose={() => setDirectionsOpen(false)}>
-              <div className="dir-grid" data-testid="directions-sheet">
-                <a href={maps.google} target="_blank" rel="noreferrer">Google</a>
-                <a href={maps.apple} target="_blank" rel="noreferrer">Apple</a>
-                <a href={maps.waze} target="_blank" rel="noreferrer">Waze</a>
-              </div>
-            </Sheet>
-          )}
         </>
       )}
       {job.onMyWayPending && <p className="small muted" data-testid="on-my-way-sending">Sending the On my way text and email…</p>}
