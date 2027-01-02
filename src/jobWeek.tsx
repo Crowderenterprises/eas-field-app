@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { addDays, formatDay, formatTime, techCalendarBounds, weekdayShort } from '../shared/format.ts'
+import { addDays, formatDay, formatTime, STATUS_LABEL, techCalendarBounds, weekdayShort } from '../shared/format.ts'
 import { canOpenWeek, clampWeekStart, dayInWeek, shiftWeek, swipeWeekDirection, weekDays, weekStartOf } from '../shared/jobWeek.ts'
 import { techHome } from '../shared/homePrivacy.ts'
 import { techShortName } from '../shared/names.ts'
@@ -193,10 +193,8 @@ export function JobWeek() {
 
 function WeekBlock({ job, office }: { job: Job; office: boolean }) {
   const { data } = useData()
-  const { session } = useSession()
   const customer = data.customers.find((item) => item.id === job.customerId)
   const tech = data.techs.find((item) => item.id === job.techId)
-  const hideBrush = session?.role === 'technician'
   return (
     <Link
       to={`/jobs/${job.id}`}
@@ -204,11 +202,10 @@ function WeekBlock({ job, office }: { job: Job; office: boolean }) {
       data-testid={`week-block-${job.id}`}
       style={office && tech ? { borderLeftColor: tech.color } : undefined}
     >
-      <strong>{techShortName(customer?.name, 'Customer')}</strong>
-      <span>{customer?.neighborhood}</span>
+      <span className="job-card-title"><strong>{techShortName(customer?.name, 'Customer')}</strong><span aria-hidden="true">›</span></span>
+      <span>{customer ? customer.line1 : ''}</span>
       <span>{formatTime(job.start)}</span>
-      {office && !job.techId && <span>Unassigned</span>}
-      {!hideBrush && job.source === 'mister_brush' && <span>Mister Brush</span>}
+      <span>{STATUS_LABEL[job.status]}</span>
     </Link>
   )
 }

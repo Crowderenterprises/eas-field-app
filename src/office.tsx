@@ -1,3 +1,4 @@
+import { CompactJobMaps, CompactJobSummary, JobNotesBox } from './compactJob.tsx'
 import { JobDetailsCue, OpenJobArticle } from './jobCardOpen.tsx'
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
@@ -9,7 +10,6 @@ import { dashboard, jobMoney, jobPrice, payoutBreakdown, settlementReport, techS
 import { jobPayCode } from '../shared/jobNumber.ts'
 import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { payoutDateForWeek, payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
-import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
 import type { Job, JobSource, JobStatus, Tech } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
@@ -22,11 +22,11 @@ import { DecimalInput, QuantityField } from './numberField.tsx'
 import { commitLinePrice } from '../shared/numberField.ts'
 import { ThemeSwitch } from './theme.tsx'
 import { api, patch } from './api.ts'
-import { ActionError, PayChip, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
+import { ActionError, Sheet, SignOutCard, StatusChip, usePage } from './ui.tsx'
 import { GoogleAllow } from './admin.tsx'
 import { GrowTextarea } from './growText.tsx'
 import { CUSTOM_PENDING_MESSAGE, CustomItemPicker, type CustomItem } from './customItem.tsx'
-import { CustomerStatusChip, CustomerStatusControl, CustomerStatusFilter } from './customerStatus.tsx'
+import { CustomerStatusControl, CustomerStatusFilter } from './customerStatus.tsx'
 import { jobIsSigned } from './showUp.tsx'
 import { techAssignable, techShowsOnDispatch } from '../shared/dispatchBoard.ts'
 
@@ -211,25 +211,12 @@ export function Dispatch() {
 
 function DispatchCard({ job, onAssign, saving, error }: { job: Job; onAssign: (jobId: string, techId: string) => void; saving?: boolean; error?: string | null }) {
   const { data } = useData()
-  const { session } = useSession()
-  const customer = data.customers.find((item) => item.id === job.customerId)
-  const summary = session?.role === 'dispatcher' ? null : jobMoney(data, job)
   const [picking, setPicking] = useState(false)
   const [drives, setDrives] = useState<{ techId: string; hint: string }[]>([])
   const assigned = data.techs.find((tech) => tech.id === job.techId)
   return (
-    <OpenJobArticle to={"/office/jobs/" + job.id} className="card" style={{ marginBottom: 8 }} draggable onDragStart={(event) => event.dataTransfer.setData('text/plain', job.id)}>
-      <Link to={`/office/jobs/${job.id}`}>
-        <span className="job-card-title"><strong>{formatTime(job.start)} · {customer?.name}</strong><JobDetailsCue /></span>
-        <p className="muted">{job.lines.map((line) => line.name).join(', ')}</p>
-      </Link>
-      <div className="chips" style={{ margin: '6px 0' }}>
-        <StatusChip status={job.status} />
-        <CustomerStatusChip job={job} />
-        {job.payLabel ? <span className="chip">{job.payLabel}</span> : summary ? <PayChip state={summary.state} label={cashHeldBy(data, job)} /> : null}
-        {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
-        {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
-      </div>
+    <OpenJobArticle to={"/office/jobs/" + job.id} className="card stack compact-job-card" style={{ marginBottom: 8 }} draggable onDragStart={(event) => event.dataTransfer.setData('text/plain', job.id)}>
+      <CompactJobSummary job={job} to={"/office/jobs/" + job.id} />
       <button
         className="btn secondary"
         type="button"
@@ -268,6 +255,7 @@ function DispatchCard({ job, onAssign, saving, error }: { job: Job; onAssign: (j
           </div>
         </Sheet>
       )}
+      <CompactJobMaps job={job} />
       <ActionError message={error} />
     </OpenJobArticle>
   )
@@ -317,6 +305,8 @@ function DispatchJob() {
       <SignedNotice job={job} />
       <p>{customer.phone}</p>
       <p>{customer.line1}, {customer.city} {customer.zip}</p>
+      <JobNotesBox jobId={job.id} />
+      {job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
       <div className="chips">
         <StatusChip status={job.status} />
         {job.payLabel && <span className="chip">{job.payLabel}</span>}
@@ -411,19 +401,11 @@ export function DispatcherJobs() {
         <section className="stack" key={date}>
           <h2>{formatDay(date)}</h2>
           {list.map((job) => {
-            const customer = data.customers.find((item) => item.id === job.customerId)
-            const tech = data.techs.find((item) => item.id === job.techId)
             return (
-              <Link key={job.id} to={`/office/jobs/${job.id}`} className="card job-open-card" data-testid={`dispatcher-job-card-${job.id}`}>
-                <div className="between"><strong>{formatTime(job.start)} · {customer?.name ?? 'Customer'}</strong><span className="job-card-title"><span>{tech ? techShortName(tech.name) : 'Unassigned'}</span><JobDetailsCue /></span></div>
-                <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
-                <SignedNotice job={job} compact />
-                <div className="chips">
-                  <StatusChip status={job.status} />
-                  <CustomerStatusChip job={job} />
-                  {job.payLabel && <span className="chip">{job.payLabel}</span>}
-                </div>
-              </Link>
+              <OpenJobArticle key={job.id} to={"/office/jobs/" + job.id} className="card stack compact-job-card" data-testid={"dispatcher-job-card-" + job.id}>
+                <CompactJobSummary job={job} to={"/office/jobs/" + job.id} />
+                <CompactJobMaps job={job} />
+              </OpenJobArticle>
             )
           })}
         </section>
@@ -692,6 +674,8 @@ function OfficeJobForm() {
       </div>
       {job && settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
       {job && <SignedNotice job={job} />}
+      {job && <JobNotesBox jobId={job.id} />}
+      {job && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
       <label className="field">Customer
         <select value={customerId} onChange={(event) => setCustomerId(event.target.value)} required>
           <option value="">Choose</option>

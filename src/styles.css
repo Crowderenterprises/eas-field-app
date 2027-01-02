@@ -1081,3 +1081,23 @@ a.job-open-card { text-decoration: none; color: inherit; }
 @media (max-width: 360px) {
   .job-open-card .between { flex-wrap: wrap; }
 }
+
+/* Compact job cards with directions inside the same card */
+.show-card.compact-job-card { border-width: 1px; border-color: var(--line); }
+.compact-job-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; color: var(--ink); min-width: 0; }
+.compact-job-summary, .compact-job-content { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.compact-job-time { font-size: 0.9rem; font-weight: 700; color: var(--navy); }
+.compact-job-name { color: var(--ink); font-size: 1.15rem; font-weight: 800; line-height: 1.25; text-decoration: none; overflow-wrap: anywhere; }
+.compact-job-summary p { margin: 0; }
+.compact-job-address { font-size: 0.95rem; overflow-wrap: anywhere; }
+.compact-job-service-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; color: var(--muted); font-size: 0.88rem; }
+.compact-job-service { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.compact-job-notes { flex: none; margin-left: auto; font-size: 0.8rem; white-space: nowrap; }
+.card-directions { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; padding-top: 8px; border-top: 1px solid var(--line); background: transparent; }
+.card-directions-label { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 0.8rem; font-weight: 650; }
+.card-directions .dir-grid a { min-height: 44px; border-radius: 10px; background: var(--band); border-color: var(--line); }
+.card-directions .dir-grid a:active { border-color: var(--navy); }
+.job-customer-card { gap: 8px; }
+.job-customer-card > h2, .job-customer-card > p { margin: 0; }
+.job-notes-box { font-weight: 500; overflow-wrap: anywhere; }
+.job-notes-heading { display: block; font-weight: 800; margin-bottom: 2px; }

@@ -46,10 +46,16 @@ describe('centered sheet modals', () => {
       assert.match(source, /<Sheet /)
     }
     // These views show map buttons directly, without a Directions popup.
+    const compact = readFileSync(path.join(root, 'src/compactJob.tsx'), 'utf8')
+    assert.match(compact, /className="card-directions"/)
+    assert.match(compact, /className="dir-grid"/)
     for (const source of [job, showUp, extras]) {
       assert.doesNotMatch(source, /<Sheet title="Directions"/)
-      assert.doesNotMatch(source, />Directions</)
-      assert.match(source, /className="dir-grid"/)
+      assert.doesNotMatch(source, />Directions<\/button>/)
+    }
+    assert.match(job, /className="card-directions"/)
+    for (const source of [showUp, extras]) {
+      assert.match(source, /<CompactJobMaps /)
     }
     for (const source of [office, customers, job, showUp, extras]) {
       assert.doesNotMatch(source, /sheet-back/)

@@ -1,17 +1,17 @@
-import { JobDetailsCue, OpenJobArticle } from './jobCardOpen.tsx'
+import { CompactJobMaps, CompactJobSummary } from './compactJob.tsx'
+import { OpenJobArticle } from './jobCardOpen.tsx'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { BRAND, PAYMENT_POLICY } from '../shared/brand.ts'
-import { addDays, directionLinks, formatAddress, formatDay, formatTime, formatWhen, money, weekdayShort } from '../shared/format.ts'
+import { addDays, formatAddress, formatDay, formatTime, formatWhen, money, weekdayShort } from '../shared/format.ts'
 import { defaultRouteDate, routeStripDays } from '../shared/routeDays.ts'
 import { needsGeocode } from '../shared/routeMap.ts'
 import { payOverTimeAvailable } from '../shared/billing.ts'
 import { payModeLabel } from '../shared/payRules.ts'
-import { isDnd, jobMoney, lineAmount, techStatement } from '../shared/selectors.ts'
+import { lineAmount, techStatement } from '../shared/selectors.ts'
 import { jobPayCode } from '../shared/jobNumber.ts'
 import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { payoutWeekdayLabel, settlementWeek } from '../shared/payout.ts'
-import { cashHeldBy } from '../shared/cashPay.ts'
 import { techShortName } from '../shared/names.ts'
 import type { CatalogItem, EstimateLine } from '../shared/types.ts'
 import { api, post } from './api.ts'
@@ -21,7 +21,7 @@ import { takeTapTestReturn } from './tapTestReturn.ts'
 import { ThemeSwitch } from './theme.tsx'
 import { SignaturePad } from './signPad.tsx'
 import { DecimalInput } from './numberField.tsx'
-import { ActionError, ContactLine, Logo, PayChip, SignOutCard, usePage } from './ui.tsx'
+import { ActionError, ContactLine, Logo, SignOutCard, usePage } from './ui.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
 import { GrowTextarea } from './growText.tsx'
@@ -72,7 +72,6 @@ export function RoutePage() {
   const [params, setParams] = useSearchParams()
   const [techId, setTechId] = useState(technician ? session.techId : 'all')
   const [selectedId, setSelectedId] = useState('')
-  const [legs, setLegs] = useState<Record<string, string>>({})
   const [homeDrive, setHomeDrive] = useState('')
   const [suggestion, setSuggestion] = useState<RouteSuggestion | null>(null)
   const [unknownIds, setUnknownIds] = useState<string[]>([])
@@ -238,20 +237,15 @@ export function RoutePage() {
               setSelectedId(jobId)
               scrollToStop(jobId, 'stop')
             }}
-            onLegs={setLegs}
             onHomeDrive={setHomeDrive}
             onUnknown={setUnknownIds}
           />
           {stops.map((job, index) => {
             const customer = data.customers.find((item) => item.id === job.customerId)
             if (!customer) return null
-            const links = directionLinks(formatAddress(customer), customer.geocodeApproximate ? undefined : customer)
             return (
-              <OpenJobArticle key={job.id} to={(dispatcher ? "/office/jobs/" : "/jobs/") + job.id} className={selectedId === job.id ? 'card stack route-hit' : 'card stack'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
-                <div className="between">
-                  <Link className="job-route-name" to={(dispatcher ? "/office/jobs/" : "/jobs/") + job.id}>{index + 1}. {customer.name}</Link>
-                  <span className="job-card-title"><span>{formatTime(job.start)}</span><JobDetailsCue /></span>
-                </div>
+              <OpenJobArticle key={job.id} to={(dispatcher ? "/office/jobs/" : "/jobs/") + job.id} className={selectedId === job.id ? 'card stack compact-job-card route-hit' : 'card stack compact-job-card'} id={`stop-${job.id}`} data-testid={`stop-${job.id}`}>
+                <CompactJobSummary job={job} to={(dispatcher ? "/office/jobs/" : "/jobs/") + job.id} prefix={(index + 1) + ". "} />
                 {dispatcher && (
                   <label className="field" data-testid={`route-assign-${job.id}`}>
                     Technician
@@ -270,19 +264,7 @@ export function RoutePage() {
                 )}
                 {dispatcher && assigningStop[job.id] && <p className="small muted">Saving…</p>}
                 {dispatcher && assignNotes[job.id] && !assigningStop[job.id] && <p className="small" data-testid={`route-assign-note-${job.id}`}>{assignNotes[job.id]}</p>}
-                <p className="muted">{customer.neighborhood}</p>
-                {(unknownIds.includes(job.id) || needsGeocode(customer.lat, customer.lng)) && (
-                  <p className="small" data-testid={`unknown-${job.id}`}>Unknown location</p>
-                )}
-                {customer.geocodeApproximate && !needsGeocode(customer.lat, customer.lng) && (
-                  <p className="small" data-testid={`approx-${job.id}`}>Approximate location</p>
-                )}
-                {legs[job.id] && <p className="small" data-testid={`leg-${job.id}`}>{legs[job.id]}</p>}
-                <div className="dir-grid">
-                  <a href={links.google} target="_blank" rel="noreferrer">Google</a>
-                  <a href={links.apple} target="_blank" rel="noreferrer">Apple</a>
-                  <a href={links.waze} target="_blank" rel="noreferrer">Waze</a>
-                </div>
+                <CompactJobMaps job={job} onlyBeforeStart={false} />
                 {canReorder && routeTech !== 'all' && (
                   <div className="btn-row">
                     <button className="btn secondary" type="button" data-testid={`route-up-${job.id}`} disabled={save.pending || index === 0} onClick={() => void reorder(job.id, -1)}>Move up</button>
@@ -475,7 +457,6 @@ export function CustomerPage() {
   usePage('Customer', true)
   const { id = '' } = useParams()
   const { data } = useData()
-  const { session } = useSession()
   const customer = data.customers.find((item) => item.id === id)
   if (!customer) return <div className="pad">Customer not found.</div>
   const jobs = data.jobs.filter((job) => job.customerId === id).sort((a, b) => b.date.localeCompare(a.date))
@@ -490,13 +471,12 @@ export function CustomerPage() {
       <h2>Jobs</h2>
       {jobs.length === 0 && <p className="muted">No jobs yet.</p>}
       {jobs.map((job) => {
-        const summary = jobMoney(data, job)
+        const to = "/jobs/" + job.id
         return (
-          <Link key={job.id} to={`/jobs/${job.id}`} className="card job-open-card">
-            <div className="between"><span>{formatDay(job.date, false)}</span><span className="job-card-title"><PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} /><JobDetailsCue /></span></div>
-            <p>{job.lines.map((line) => line.name).join(', ')}</p>
-            {isDnd(job) && session?.role !== 'technician' && <p className="small">Mister Brush - do not text</p>}
-          </Link>
+          <OpenJobArticle key={job.id} to={to} className="card stack compact-job-card">
+            <CompactJobSummary job={job} to={to} showDate />
+            <CompactJobMaps job={job} />
+          </OpenJobArticle>
         )
       })}
       <h2>Estimates</h2>

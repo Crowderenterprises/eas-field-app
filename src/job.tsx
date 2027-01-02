@@ -1,19 +1,19 @@
-import { JobDetailsCue } from './jobCardOpen.tsx'
+import { CardDirectionsLabel, CompactJobMaps, CompactJobSummary } from './compactJob.tsx'
+import { OpenJobArticle } from './jobCardOpen.tsx'
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { formatAddress, formatDay, formatTime, formatWhen, formatWindow, money, pilotWeekBounds } from '../shared/format.ts'
+import { formatAddress, formatDay, formatWhen, formatWindow, money, pilotWeekBounds } from '../shared/format.ts'
 import { pendingChangeOrder } from '../shared/changeOrders.ts'
 import { isDnd, jobMoney, lineAmount } from '../shared/selectors.ts'
 import { SETTLED_OUTSIDE_APP, settledOutsideApp } from '../shared/settledHistory.ts'
 import { cashHeldBy } from '../shared/cashPay.ts'
-import { techShortName } from '../shared/names.ts'
 import { seesOwnTechJobs } from '../shared/signIn.ts'
 import type { Job } from '../shared/types.ts'
 import { api } from './api.ts'
 import { useData, useSave } from './data.tsx'
 import { useSession } from './session.tsx'
 import { SignaturePad } from './signPad.tsx'
-import { ActionError, PayChip, StatusChip, usePage } from './ui.tsx'
+import { ActionError, usePage } from './ui.tsx'
 import { jobIsSigned, ShowUpCard } from './showUp.tsx'
 import { techHome } from '../shared/homePrivacy.ts'
 import { RouteMap, scrollToStop } from './routeMap.tsx'
@@ -22,7 +22,7 @@ import { GrowTextarea } from './growText.tsx'
 import { customerMessageSkip, navigateLinks, notSentLine, onMyWayNotSentLabel, phoneLink, textSentLabel, visitNotes } from '../shared/showUp.ts'
 import { JobWeek } from './jobWeek.tsx'
 import { SignedNotice } from './signedNotice.tsx'
-import { CustomerStatusChip, CustomerStatusControl } from './customerStatus.tsx'
+import { CustomerStatusControl } from './customerStatus.tsx'
 
 function useCrewJobs(mode: 'week' | 'today' | 'upcoming' | 'past') {
   const { data } = useData()
@@ -134,29 +134,12 @@ function weekGroups(data: { jobs: Job[]; today: string }, session: { role: strin
 }
 
 export function JobCard({ job }: { job: Job }) {
-  const { data } = useData()
-  const { session } = useSession()
-  const customer = data.customers.find((item) => item.id === job.customerId)
-  const summary = jobMoney(data, job)
-  const tech = data.techs.find((item) => item.id === job.techId)
+  const to = "/jobs/" + job.id
   return (
-    <Link to={`/jobs/${job.id}`} className="job-card job-open-card" data-testid={`job-${job.id}`}>
-      <div className="between">
-        <span className="job-time">{formatTime(job.start)}</span>
-        <strong className="money">{money(summary.price)}</strong>
-      </div>
-      <div className="job-card-title"><strong>{customer?.name ?? 'Customer'}</strong><JobDetailsCue /></div>
-      <p className="muted">{customer?.neighborhood} · {job.lines.map((line) => line.name).join(', ')}</p>
-      <div className="chips">
-        <StatusChip status={job.status} />
-        <CustomerStatusChip job={job} />
-        <PayChip state={summary.state} label={session?.role === 'dispatcher' ? job.payLabel : cashHeldBy(data, job)} />
-        {settledOutsideApp(job, data) && <span className="chip" data-testid={`settled-${job.id}`}>{SETTLED_OUTSIDE_APP}</span>}
-        {session?.role !== 'technician' && job.source === 'mister_brush' && <span className="chip badge">Mister Brush - do not text</span>}
-        {session?.role !== 'technician' && tech && <span className="chip">{techShortName(tech.name)}</span>}
-        {session?.role !== 'technician' && !job.techId && <span className="chip" data-testid={`unassigned-${job.id}`}>Unassigned</span>}
-      </div>
-    </Link>
+    <OpenJobArticle to={to} className="job-card job-open-card compact-job-card" data-testid={"job-" + job.id}>
+      <CompactJobSummary job={job} to={to} />
+      <CompactJobMaps job={job} />
+    </OpenJobArticle>
   )
 }
 
@@ -207,7 +190,7 @@ export function JobDetail() {
   const signed = jobIsSigned(data, job)
   const pendingOrder = pendingChangeOrder(data, job.id)
   const started = job.status === 'started' || job.status === 'completed'
-  const notes = visitNotes(job.customerNotes, customer?.notes, job.officeNotes)
+  const notes = visitNotes(job.customerNotes, customer?.notes, job.officeNotes, job.customerUpdate?.note)
   const call = customer?.phone ? phoneLink(customer.phone, 'tel') : ''
   const text = customer?.phone ? phoneLink(customer.phone, 'sms') : ''
   const showDirections = job.status === 'scheduled' || job.status === 'on_my_way'
@@ -265,17 +248,32 @@ export function JobDetail() {
   return (
     <div className="pad stack" data-testid="job-screen">
       <SignedNotice job={job} />
-      <section className="card stack">
+      <section className="card stack compact-job-card job-customer-card">
         <h2>{customer?.name}</h2>
         <p>{address}</p>
         <p className="muted">{formatWindow(job.start, job.end)}</p>
-        {notes && <p className="show-notes" data-testid="job-notes">{notes}</p>}
+        {notes && (
+          <div className="show-notes job-notes-box" data-testid="job-notes">
+            <strong className="job-notes-heading">Notes</strong>
+            <div>{notes}</div>
+          </div>
+        )}
         {dnd && session?.role === 'office' && <p className="small">{officeMb ? 'Mister Brush - do not text' : 'Do not text'}</p>}
         {settledOutsideApp(job, data) && <p className="chip" data-testid="settled-outside-app">{SETTLED_OUTSIDE_APP}</p>}
         <div className="show-contact">
           {call ? <a href={call} data-testid="job-call">Call</a> : <span className="disabled" aria-disabled="true">Call</span>}
           {text ? <a href={text} data-testid="job-text">Text</a> : <span className="disabled" aria-disabled="true">Text</span>}
         </div>
+        {showDirections && (
+          <div className="card-directions">
+            <CardDirectionsLabel />
+            <div className="dir-grid" data-testid="directions-apps">
+              <a href={maps.google} target="_blank" rel="noreferrer" data-testid="directions-google">Google</a>
+              <a href={maps.apple} target="_blank" rel="noreferrer" data-testid="directions-apple">Apple</a>
+              <a href={maps.waze} target="_blank" rel="noreferrer" data-testid="directions-waze">Waze</a>
+            </div>
+          </div>
+        )}
       </section>
 
       {job.status === 'scheduled' && (
@@ -288,15 +286,7 @@ export function JobDetail() {
           Start job
         </button>
       )}
-      {showDirections && (
-        <>
-          <div className="dir-grid" data-testid="directions-apps">
-            <a href={maps.google} target="_blank" rel="noreferrer" data-testid="directions-google">Google</a>
-            <a href={maps.apple} target="_blank" rel="noreferrer" data-testid="directions-apple">Apple</a>
-            <a href={maps.waze} target="_blank" rel="noreferrer" data-testid="directions-waze">Waze</a>
-          </div>
-        </>
-      )}
+
       {job.onMyWayPending && <p className="small muted" data-testid="on-my-way-sending">Sending the On my way text and email…</p>}
       {!job.onMyWayPending && job.onMyWaySentAt && job.onMyWayTexted && (
         <p data-testid="text-sent">{textSentLabel(job.onMyWaySentAt)}</p>

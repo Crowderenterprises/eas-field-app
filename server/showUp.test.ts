@@ -230,9 +230,7 @@ describe('showing up', () => {
     assert.match(job, /onMyWaySentAt\) && job\.status !== 'completed'/)
     assert.match(job, /Send text/)
     assert.match(job, /onMyWayTextSkip/)
-    assert.match(show, /Send text/)
-    assert.match(show, /onMyWayTextSkip/)
-    assert.match(show, /status !== 'completed'/)
+    assert.match(show, /OpenJobArticle to=\{to\}/)
   })
 
   test('Mister Brush On my way advances status without texting, stays advanced across stale CRM notes, and hides partner wording from techs', async () => {
@@ -311,7 +309,7 @@ describe('showing up', () => {
     assert.equal(multipleMatches.length, 2)
   })
 
-  test('JobDetail and ShowUpCard keep before/after photo controls visible on every active job regardless of photo count or estimate state', () => {
+  test('JobDetail keeps before/after photo controls visible on every active job regardless of photo count or estimate state', () => {
     const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src')
     const job = readFileSync(path.join(root, 'job.tsx'), 'utf8')
     const showUp = readFileSync(path.join(root, 'showUp.tsx'), 'utf8')
@@ -319,8 +317,9 @@ describe('showing up', () => {
     // JobDetail always renders the Photos section when job.status !== 'cancelled'
     assert.match(job, /const activeJob = job\.status !== 'cancelled'/)
     assert.match(job, /\{activeJob && \([\s\S]*?data-testid="job-photos"[\s\S]*?data-testid="add-before-photos"[\s\S]*?data-testid="add-after-photos"/)
-    // ShowUpCard always renders Add photos when job.status !== 'cancelled'
-    assert.match(showUp, /job\.status !== 'cancelled'[\s\S]*?data-testid=\{`add-photos-\$\{job\.id\}`\}/)
+    // The list opens JobDetail, where before and after photo controls remain available.
+    assert.match(showUp, /OpenJobArticle to=\{to\}/)
+    assert.match(showUp, /const to = "\/jobs\/" \+ job\.id/)
   })
 
   test('Active job accepts multiple before and after photos after estimate edits, unsigned, signed, and with pending change orders (only before/after allowed)', async () => {

@@ -262,7 +262,7 @@ describe('estimate PDF and remote signing', { concurrency: false }, () => {
       const notice = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'signedNotice.tsx'), 'utf8')
       assert.match(notice, /signed the estimate – you can start \/ take payment/)
       assert.match(notice, /signed-toast/)
-      assert.match(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'showUp.tsx'), 'utf8'), /<SignedNotice job=\{job\} compact \/>/)
+      assert.doesNotMatch(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'showUp.tsx'), 'utf8'), /<SignedNotice/)
       assert.match(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'job.tsx'), 'utf8'), /<SignedNotice job=\{job\} \/>/)
     } finally {
       globalThis.fetch = original

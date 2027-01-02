@@ -1,3 +1,4 @@
+import { CompactJobMaps, CompactJobSummary } from './compactJob.tsx'
 import { OpenJobRow } from './jobCardOpen.tsx'
 import { useEffect, useState } from 'react'
 import { formatDay, formatTime } from '../shared/format.ts'
@@ -157,13 +158,24 @@ export function CustomerSearch({ compact = false }: { compact?: boolean }) {
           {session?.role === 'dispatcher' && <CustomerEditCard customerId={customer.id} />}
           {customer.jobs.length === 0 && <p className="muted">No jobs.</p>}
           {customer.jobs.map((job) => (
-            <OpenJobRow key={job.id} to={session?.role === "dispatcher" ? "/office/jobs/" + job.id : null} className="stack" data-testid={`customer-job-${job.id}`}>
-              <div className="between">
-                <span>{formatDay(job.date, false)} · {formatTime(job.start)}</span>
-                <span>{job.techName}</span>
-              </div>
-              <p className="small muted">{job.code} · {job.status.replaceAll('_', ' ')}{job.misterBrush ? ' · Mister Brush' : ''}</p>
-              {session?.role === 'dispatcher' && <Link className="small" to={`/office/jobs/${job.id}`} data-testid={`customer-open-job-${job.id}`}>Open job ›</Link>}
+            <OpenJobRow key={job.id} to={(session?.role === "dispatcher" ? "/office/jobs/" : "/jobs/") + job.id} className="stack" data-testid={`customer-job-${job.id}`}>
+              {data.jobs.some((item) => item.id === job.id) ? (
+                data.jobs.filter((item) => item.id === job.id).map((item) => (
+                  <div key={item.id} className="stack compact-job-content">
+                    <CompactJobSummary job={item} to={(session?.role === 'dispatcher' ? '/office/jobs/' : '/jobs/') + item.id} showDate />
+                    <CompactJobMaps job={item} />
+                  </div>
+                ))
+              ) : (
+                <>
+                <div className="between">
+                  <span>{formatDay(job.date, false)} · {formatTime(job.start)}</span>
+                  <span>{job.techName}</span>
+                </div>
+                <p className="small muted">{job.code} · {job.status.replaceAll('_', ' ')}{job.misterBrush ? ' · Mister Brush' : ''}</p>
+                {session?.role === 'dispatcher' && <Link className="small" to={`/office/jobs/${job.id}`} data-testid={`customer-open-job-${job.id}`}>Open job ›</Link>}
+                </>
+              )}
               {job.status !== 'completed' && job.status !== 'cancelled' && (
               <button
                 className="btn secondary"

@@ -1,7 +1,7 @@
-import { JobDetailsCue } from './jobCardOpen.tsx'
+import { CompactJobMaps, CompactJobSummary } from './compactJob.tsx'
+import { OpenJobArticle } from './jobCardOpen.tsx'
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
-import { formatDay, money } from '../shared/format.ts'
+import { money } from '../shared/format.ts'
 import { CUSTOMER_UPDATE_HINT, CUSTOMER_UPDATE_LABEL, CUSTOMER_UPDATE_STATUSES, followUpSortKey } from '../shared/customerStatus.ts'
 import type { CustomerUpdateStatus, Job } from '../shared/types.ts'
 import { useData, useSave } from './data.tsx'
@@ -202,7 +202,6 @@ export function FollowUpsPage() {
   usePage('Follow-ups')
   const { data } = useData()
   const { session } = useSession()
-  const dispatcher = session?.role === 'dispatcher'
   const rows = data.jobs
     .filter((job) => job.customerUpdate && (job.customerUpdate.status === 'follow_up' || job.customerUpdate.status === 'call_back') && job.customerUpdate.date)
     .sort((a, b) => followUpSortKey(a.customerUpdate!).localeCompare(followUpSortKey(b.customerUpdate!)))
@@ -213,23 +212,18 @@ export function FollowUpsPage() {
       <p className="muted small">Follow up and Call back with a date, soonest first.</p>
       {rows.length === 0 && <p className="muted" data-testid="follow-ups-empty">No follow-ups or call backs scheduled.</p>}
       {rows.map((job) => {
-        const customer = data.customers.find((item) => item.id === job.customerId)
         const update = job.customerUpdate!
         const overdue = update.date < data.today
         return (
-          <Link key={job.id} to={(office ? '/office/jobs/' : '/jobs/') + job.id} className="card stack job-open-card" data-testid={'follow-up-' + job.id}>
-            <div className="between">
-              <strong>{customer?.name ?? 'Customer'}</strong>
-              <span className="job-card-title"><CustomerStatusChip job={job} /><JobDetailsCue /></span>
-            </div>
-            <p className="small">
-              {formatDay(update.date)}{update.time ? ' · ' + clock(update.time) : ''}
-              {overdue && <span className="chip badge" data-testid={'follow-up-overdue-' + job.id}> Overdue</span>}
-            </p>
-            {!dispatcher && update.quotedAmount != null && <p className="small">Quoted {money(update.quotedAmount)}</p>}
-            {update.note && <p className="small muted">{update.note}</p>}
-            {customer?.phone && <p className="small muted">{customer.phone}</p>}
-          </Link>
+          <OpenJobArticle key={job.id} to={(office ? '/office/jobs/' : '/jobs/') + job.id} className="card stack compact-job-card" data-testid={'follow-up-' + job.id}>
+            <CompactJobSummary
+              job={job}
+              to={(office ? '/office/jobs/' : '/jobs/') + job.id}
+              status={<CustomerStatusChip job={job} />}
+            />
+            {overdue && <span className="chip badge" data-testid={'follow-up-overdue-' + job.id}>Overdue</span>}
+            <CompactJobMaps job={job} />
+          </OpenJobArticle>
         )
       })}
     </div>
