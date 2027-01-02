@@ -26,7 +26,7 @@ export function shiftStore(data: StoreData, todayISO: string): boolean {
     estimate.createdAt = moveTs(estimate.createdAt, delta) as string
     estimate.signedAt = moveTs(estimate.signedAt, delta)
   }
-  for (const entry of data.timeEntries) {
+  for (const entry of data.timeEntries ?? []) {
     entry.inAt = moveTs(entry.inAt, delta) as string
     entry.outAt = moveTs(entry.outAt, delta)
   }

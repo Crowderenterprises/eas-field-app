@@ -2,7 +2,10 @@ import { useEffect, useState } from 'react'
 import { TAP_TEST_OPTIONS, type TapTestOption } from '../shared/tapTest.ts'
 import { api, post } from './api.ts'
 import { useSession } from './session.tsx'
+import { rememberTapTestReturn, takeTapTestReturn } from './tapTestReturn.ts'
 import { usePage } from './ui.tsx'
+
+export { rememberTapTestReturn, takeTapTestReturn }
 
 type TapRecord = {
   optionId: string
@@ -10,29 +13,6 @@ type TapRecord = {
   href: string
   at: string
   actor: string
-}
-
-const RETURN_KEY = 'eas-after-sign-in'
-
-export function rememberTapTestReturn() {
-  try {
-    sessionStorage.setItem(RETURN_KEY, '/tap-test')
-  } catch {
-    /* private mode */
-  }
-}
-
-export function takeTapTestReturn(): string | null {
-  try {
-    const next = sessionStorage.getItem(RETURN_KEY)
-    if (next === '/tap-test') {
-      sessionStorage.removeItem(RETURN_KEY)
-      return next
-    }
-  } catch {
-    /* private mode */
-  }
-  return null
 }
 
 export function TapTestPage() {

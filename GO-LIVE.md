@@ -9,61 +9,105 @@ Mr. Crowder has to approve each remaining connection before it can leave test mo
 | Item | Status on this branch | Env vars | Rough time once approved |
 | --- | --- | --- | --- |
 | Sample demo | Default. The welcome list is still a sample switch. | None | Already on |
-| Usernames, roles, audit log, CSV export | Built. Off until sign-in is turned on. | `AUTH_MODE=local`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD` | About 20 minutes to set the three server values and add each login |
+| Usernames, roles, audit log, CSV export | Audit log and CSV export are built. Live sign-in is Google, not an app password. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `OWNER_GOOGLE_EMAILS` | About 30 minutes after the Google client exists |
 | Shared Postgres storage | Code is ready. No database is created here. | `DATABASE_URL` | About 30 minutes after he approves a database. This branch does not buy one. |
 | Nightly database backup | Command is ready. Not scheduled on the free host. | `DATABASE_URL` already set on that server | About 10 minutes to add a nightly cron on a machine that can reach the database |
 | Google Calendar | Dry-run only. Booked jobs are logged. Google is not called. | Later, only if he approves: `GOOGLE_CALENDAR_ID`, `GOOGLE_CALENDAR_CLIENT_EMAIL`, `GOOGLE_CALENDAR_PRIVATE_KEY`, `GOOGLE_CALENDAR_SEND=1` | About 30 minutes after he creates the calendar login. Do not set these yet. |
-| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, optionally `GOOGLE_ALLOWED_EMAILS`, and later `APP_BASE_URL` for a custom domain | About 30 minutes after he creates the Google login. Do not set these yet. |
-| Local usernames | Still available as the fallback sign-in. | `AUTH_MODE=local`, `LOCAL_ADMIN_USERNAME`, `LOCAL_ADMIN_PASSWORD` | About 20 minutes if he prefers usernames instead of Google. |
+| Google sign-in | Built. Off until he turns it on. The sample switch stays the default. | `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, `OWNER_GOOGLE_EMAILS`, optionally `GOOGLE_ALLOWED_EMAILS` and `ALLOWED_USERS`, and later `APP_BASE_URL` for a custom domain | About 30 minutes after he creates the Google login. Do not set these yet. |
+| Local usernames | Not the live sign-in. Google is the sign-in. | Leave `AUTH_MODE` unset, or set `AUTH_MODE=google` | Do not turn on app passwords for the live app. |
 | Office admin and price book | Built. Sample prices are labeled sample. | None | Ready in the sample demo. A real price list can be imported later. |
-| Google review button | Built. The button opens the review page. Nothing is sent. | None | Ready. Mister Brush jobs do not show the button. |
+| Google review request | One button, Send review request. It texts a valid phone, emails an email, and does both when both are on the CRM contact. | `HIGHLEVEL_TOKEN` and `HIGHLEVEL_SEND=1`, with sample data off | Mister Brush and DND contacts are skipped. |
 | HighLevel CRM | Two-way sync is built and stays dry-run. Nothing is sent. | Later: `HIGHLEVEL_TOKEN`, `HIGHLEVEL_LOCATION_ID`, `HIGHLEVEL_WEBHOOK_SECRET`, and `HIGHLEVEL_SEND=1` only after the sample day is gone | About 30 minutes after he creates the token. Do not turn send on yet. |
 | Stripe test Checkout | Prepared. Not connected. Live keys are refused. | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` | About 30 minutes after a Stripe test account exists. This branch does not create one. |
-| Live card charges | Off | A live Stripe decision, plus live keys | Waits for his decision |
+| Live card charges | Off until `LIVE_PAYMENTS=1` | `LIVE_PAYMENTS=1`, `STRIPE_SECRET_KEY` (`sk_live_` or `rk_live_`), `STRIPE_PUBLISHABLE_KEY` (`pk_live_`), and the live `STRIPE_WEBHOOK_SECRET` | Waits for his decision. Leave `LIVE_PAYMENTS` unset until then. |
 | Always-on hosting | Free plan still sleeps | A paid plan decision | Waits for his decision |
 | Real customer messages | Off. Mister Brush stays do-not-disturb. | A later messaging decision | Waits for his decision |
+
+## Live pilot
+
+Everything stays in test mode until he approves going live. The sample demo stays the default.
+
+1. `SAMPLE_DATA` — leave unset or `on` for the sample day. `off` starts with no sample technicians, customers, jobs, or payments. The only account is Mr. Crowder, who can open the office and work jobs as the technician.
+2. Google sign-in — `SAMPLE_DATA` on keeps the sample identity switch even if Google keys are present. Set `AUTH_MODE=google` to test real Google sign-in while sample data stays on. If `SAMPLE_DATA=off` and Google sign-in is not ready, the app refuses app pages and shows “Sign-in not configured.”
+3. `LIVE_PAYMENTS=1` — allows `sk_live_` and `rk_live_` keys, plus the matching `pk_live_` key. Without it, live keys are refused. The webhook uses `STRIPE_WEBHOOK_SECRET`, including a live secret. For a live Terminal tap, set `STRIPE_LIVE_SECRET_KEY` to the live restricted key, `STRIPE_LIVE_WEBHOOK_SECRET` to the live webhook signing secret, and `LIVE_PAYMENTS=1`. The matcher then accepts live `payment_intent.succeeded` and `charge.succeeded` events for card-present payments. The webhook itself is signed with the webhook secret, not the restricted key. If the key is used to rebuild paid jobs after a restart, the minimum permission is PaymentIntents read (`payment_intent_read`) for `GET /v1/payment_intents` and `GET /v1/payment_intents/search`. Charge read (`charge_read`) is needed only if a later check reads `GET /v1/charges`. No write permission is required for matching.
+4. `TAP_APP` — `stripe_terminal` (default), `stripe_dashboard`, or `payment_for_stripe`. Stripe Terminal and the Dashboard app do not take an amount from this app. The tap screen shows the amount in large numbers, copies a description such as `EAS-helen | Helen Cho | Air duct cleaning, Dryer vent | 12/26`, shows Copy description, and the button says Open Stripe Terminal. Terminal’s amount screen is a keypad and does not accept a paste, so the tech types the amount shown above. The hint is: In Terminal: type the amount shown above, paste into Description, then Charge. Android opens `intent://#Intent;package=com.stripe.standalonepos.android;S.browser_fallback_url=<Play Store>;end`. iPhone uses `STRIPE_TERMINAL_IOS_URL` when that value is set. Leave it unset until the phone test names the link that opens the app. The default is the App Store page `https://apps.apple.com/us/app/stripe-terminal/id6785687390`, which shows Open when the app is installed. Stripe does not document a URL scheme for the Terminal phone app.
+5. `HIGHLEVEL_TOKEN` and `HIGHLEVEL_LOCATION_ID` — with `SAMPLE_DATA=off`, the pull reads last week through the next 8 weeks (Monday to Sunday, America/New_York) from the approved calendars only. `HIGHLEVEL_CALENDAR_IDS` can narrow that list. The default is `3sxeoDNEVED11Veg7SZC`, `CNxLh9BFTMyTKqOI1mZh`, `wndZ45o0L2YaCMdSUlnZ`, `04TUmQ40zQ6XLv8jKJkw`, `r3rZ6Zr0bDJHxKNk2vcH`, and `wEAEErenKMTa4CU0Z6ae`. The pull runs every `HL_PULL_INTERVAL_SECONDS` (default 120). An office open or Refresh also pulls, at most once per 60 seconds. Office can also press Sync CRM now on the Customers page. `HL_NEW_JOBS_UNASSIGNED` defaults to on, so a newly pulled booking stays unassigned until the office assigns it. Set it to `off` to map the HighLevel user on create. Later pulls do not replace an assignment the office already saved. Office can run Import CRM history on the Customers page to pull every appointment from January 1, 2026 through today. That import is safe to run again and does not duplicate jobs already linked by appointment id. Each technician opens Today and sees today's jobs above the week view, and only their own jobs in that window. A scheduled job shows On my way and Directions. On my way uses the same text guard as the pay link. Start job records the start time and sets In progress. Items and Add item appear only after that. The personal calendar `mKxDCIQtDOqqIXfodnEn` is never read or written. The cache is memory only. Import can run again without duplicating jobs. Writes back stay behind `HIGHLEVEL_SEND=1`, which stays off.
+6. `OFFICE_CONFIG` — optional JSON that survives a Render restart. It holds technicians, commission, ZIP areas, HighLevel user ids, and an optional price book. If it is unset, the price book already in the app is the default, and the only technician is Mr. Crowder.
+7. `DATABASE_URL` — optional. The pilot does not need a database.
+8. `GHL_FILE_FIELD_ID` — optional file-upload custom field id. The estimates app uses the same idea with `GHL_SIGNED_PDF_FIELD_ID`, and that name is accepted too.
+9. `EAS_ESTIMATES_URL` defaults to `https://estimates.expressairsolutions.com`. `EAS_ESTIMATES_API_KEY` is the bearer token the estimates app expects as `ESTIMATE_API_TOKEN`. Send estimate creates the estimate there and texts the returned signing link. The job screen checks `GET /api/v1/estimates/:token` until the estimate is approved. `EAS_ESTIMATES_WEBHOOK_TOKEN` is optional. When it is set, the estimates app can post `estimate.signed` to `/api/estimates/signed` with that bearer token. If the key is missing, send estimate is blocked and nothing is sent. The estimates app itself is not changed by this branch.
+10. Payment stays locked until the customer signs. The server refuses a PaymentIntent, the public pay page charge, Tap to Pay, the texted pay link, Zelle instructions, and a manual mark-paid with “The customer needs to sign the estimate first.” There is no office override.
+11. `SURCHARGE_ENABLED` stays off by default. `SURCHARGE_START_DATE` defaults to `2027-01-26`, so a surcharge stays off before that date even if the flag is on. `SURCHARGE_WALLETS` defaults on: Apple Pay, Google Pay, and Amazon Pay use the funding type of the card underneath. Set it to `off` to leave those wallets unsurcharged. `DISCLOSURE_APPROVED` stays off by default. The draft surcharge wording in `shared/surchargeCopy.ts` renders only when `SURCHARGE_ENABLED` is on, the start date has passed, and `DISCLOSURE_APPROVED` is on.
+
+## Where a filed document goes
+
+HighLevel’s public API cannot place a file in the contact Documents tab under Internal/Private. HighLevel closed that request in 2026. The app files each PDF and photo in these places instead, and only when `HIGHLEVEL_SEND=1`:
+
+1. Media Storage folder `Clients/<First Last> - <contactId>`. The parent folder is `Clients`. Endpoints: `GET /medias/files`, `POST /medias/folder`, `POST /medias/upload-file` with `parentId`. Scope: `medias.write` to upload, `medias.readonly` to find the folder.
+2. If `GHL_FILE_FIELD_ID` is set, the same file is uploaded to that contact file field with `POST /forms/upload-custom-files?contactId=&locationId=`. The form field name is `<fieldId>_<uuid>`. Scope: `forms.write`. HighLevel lists form uploads on the contact Documents tab under Received, in the forms folder. That is not the Internal/Private folder the team used by hand.
+3. A contact note with the file name and the media link. Endpoint: `POST /contacts/:contactId/notes`. Scope: `contacts.write`.
+
+File names: `Estimate_<First>_<Last>_<EstimateNo>.pdf`, `Estimate_<First>_<Last>_<EstimateNo>_SIGNED.pdf`, `Estimate_<First>_<Last>_<EstimateNo>_CO1.pdf`, `Invoice_<First>_<Last>_<InvoiceNo>.pdf`, `Invoice_<First>_<Last>_<InvoiceNo>_PAID.pdf`, and `Receipt_<First>_<Last>_<InvoiceNo>.pdf`. Invoice PDFs have the job photos as pages after the invoice, labeled like `Flue BEFORE` and `Flue AFTER`. A change order PDF is filed with a contact note when `HIGHLEVEL_SEND=1`.
+
+Before the estimate is signed, the Estimate screen changes the items, including price and quantity. A technician, the owner, and the office can edit items at any time. After signing, the same screen creates a change order. The customer signs it on the tech phone or from a texted link. Payment stays locked until that change order is signed. After payment or close, adding items reopens the job with a new balance due. The final invoice shows the original items, the change orders, and the payments received. Each job has a short number, and the customer-facing reference is `EAS-1001` and up.
+
+Job status, line items, totals, tips, payment method, and the Stripe PaymentIntent id are written as a contact note, contact tags (`job-on-my-way`, `job-started`, `job-completed`, `paid-card`, `paid-zelle`, `paid-tap`, `zelle-pending`), and the appointment status (`PUT /calendars/events/appointments/:eventId` with `toNotify: false`). Custom fields are updated only when the location already has `eas_job_status`, `eas_line_items`, `eas_total`, `eas_tip`, `eas_payment_method`, `eas_payment_status`, or `eas_stripe_payment_intent`. Reads used on restart: `GET /calendars/events`, `GET /contacts/:contactId`, `GET /contacts/:contactId/notes`, `GET /locations/:locationId/customFields`. Payment status is also rebuilt from Stripe PaymentIntent search on metadata `job_id`, `jobId`, or `appointment_id`.
+
+The tech sends an invoice or estimate only by pressing Send. The PDF is filed first, then `POST /conversations/messages` sends SMS from `+14704704078` and, if the contact has an email, email from `support@expressairsolutions.com`. Scope: `conversations/message.write`. The message id and status are saved on the job. A Mister Brush or DND contact is blocked until the tech types `SEND`. A second send needs an explicit resend confirm. Nothing is sent automatically.
+
+Manual write check, not run by `npm test`:
+
+```bash
+HIGHLEVEL_SEND=1 npm run highlevel:write-test
+HIGHLEVEL_SEND=1 npm run highlevel:write-test -- --allow-send
+```
+
+The script writes only to one contact whose name starts with `TEST`. `--allow-send` is required before it sends SMS or email, and only to that TEST contact.
 
 Do not put passwords, tokens, or connection strings in the repo, a screenshot, or a chat.
 
 ## Sign-in
 
-The welcome list is a sample switch. It is not a lock. No passwords are saved in this repo or in the sample data.
-
-Workers, the office, and the owner can have usernames inside this app. A paid login service is not required. Leave this off until he is ready. The sample switch keeps working until then.
-
-When he wants usernames:
-
-1. Set `AUTH_MODE=local` on the server.
-2. Set `LOCAL_ADMIN_USERNAME` to the owner username.
-3. Set `LOCAL_ADMIN_PASSWORD` on the server only.
-4. Open the app, sign in as that owner, and add each person from Settings → Logins.
+The welcome list is a sample switch. It is not a lock. Live sign-in is Google. This app does not keep a password for a Google account.
 
 Roles:
 
 - A technician sees only their jobs. They cannot confirm Zelle, change prices, or see another technician’s pay rate.
-- Office sees every job. Office can add and disable technician and office logins.
-- The owner can do the office work, confirm a Zelle deposit, open the audit log, and export jobs, invoices, and payments.
+- A dispatcher sees the board, routes, and customer search. A dispatcher cannot open money.
+- Office sees every job. Office cannot add or remove Google users.
+- The owner can do the office work, confirm a Zelle deposit, add or remove allowed users, open the audit log, and export jobs, invoices, and payments.
 
-Passwords are stored with bcrypt. An older hash is accepted once and replaced on the next successful sign-in. A session lasts 12 hours. Five bad sign-in tries from the same address and username pause that login for 15 minutes.
+A session lasts 12 hours. The next request after a user is removed is refused.
 
 The audit log records payments, price changes, Zelle confirmations, and login changes. Only the owner can open it.
 
-An outside login service is optional. If he already has one and prefers it, set `AUTH_MODE=accounts` plus `AUTH_ISSUER`, `AUTH_AUDIENCE`, and `AUTH_JWKS_URL`. The token needs `role` (`owner`, `office`, or `technician`) and, for a technician, `techId`.
-
 ## Google sign-in
 
-Google sign-in is built and stays off. The sample welcome list is still what the demo uses. Do not set these values until he asks to turn Google sign-in on.
+Sign-in is Google. This app does not keep a password for anyone. The sample welcome list stays the default while `SAMPLE_DATA` is on and `AUTH_MODE` is not `google`. Do not set the Google values on the live demo until he asks.
 
-When he wants Google sign-in, these server names are used. Do not put the values in the repo, a screenshot, or a chat:
+These Render environment variables turn Google sign-in on. Do not put the secret values in the repo, a screenshot, or a chat:
 
-1. `AUTH_MODE=google`
+1. `AUTH_MODE=google` — the switch. Leave it unset to keep the sample identity picker, even if the Google client id and secret are already saved.
 2. `GOOGLE_CLIENT_ID` — the client id from the Google screen below.
 3. `GOOGLE_CLIENT_SECRET` — the client secret from that same screen.
-4. `GOOGLE_ALLOWED_EMAILS` — optional. A comma-separated list of Google emails. If this is set, the email must be on this list and on the office list.
+4. `SESSION_SECRET` — a private random string, at least 16 characters. The app uses it to sign the session. The signed session survives a restart when `SESSION_SECRET` is unchanged. Each request is checked against the current allow list.
+5. `OWNER_GOOGLE_EMAILS` — the owner’s Google email, or several separated by commas. These emails always sign in as owner. The owner cannot remove them in Settings, so he cannot lock himself out.
+6. `GOOGLE_ALLOWED_EMAILS` — optional bootstrap. A comma-separated list of Google emails. An email on this list still needs a role from Settings, `ALLOWED_USERS`, or the HighLevel user list before it can sign in. Owner emails do not need to be repeated here.
+7. `ALLOWED_USERS` — optional JSON fallback for the allowed-user list. Used when HighLevel has not saved the list yet. Example: `[{"email":"tech@example.com","role":"technician","name":"Pat Lee","commissionRate":0.3,"active":true}]`.
+8. `DISPATCHER_GOOGLE_EMAIL` — optional. Naomi’s Google email, once it is known. Leave it blank until then. The owner can also add that email in Settings as Dispatcher. Do not invent an email.
+9. `APP_BASE_URL` — leave unset on the current Render host. The callback is then `https://eas-field-app.onrender.com/api/auth/google/callback`.
 
-The office list is the one that matters day to day. Only a Google account the office has added on Admin can sign in. The office picks the role: owner, office, or technician. A technician types their full name the first time they sign in. After that, each job, payment, photo, invoice, and audit entry keeps that name and the user id.
+The callback path this app uses is `/api/auth/google/callback`, not `/auth/google/callback`. On the current demo host the full callback is `https://eas-field-app.onrender.com/api/auth/google/callback`.
 
-Local usernames stay available. To use them instead, set `AUTH_MODE=local` and leave Google sign-in off.
+To test real Google sign-in on the demo service while sample data stays on, set `SAMPLE_DATA` on (or leave it unset), and set `AUTH_MODE=google` plus the Google client id, client secret, session secret, and owner email. The sample jobs stay. The identity picker turns off, and each person signs in with Google.
+
+The durable user list is one HighLevel location custom value named `EAS allowed users`. That is the simplest store that survives a free Render restart: there is no database, and the free disk is wiped. When sample data is off and `HIGHLEVEL_TOKEN` plus `HIGHLEVEL_LOCATION_ID` are set, Settings writes that custom value after each add or remove. This write stores the user list only. It does not text or email a customer, and it does not need `HIGHLEVEL_SEND=1`. The HighLevel token needs permission to read and write location custom values. If HighLevel is not connected, or the write fails, Settings shows the `ALLOWED_USERS` JSON. Paste that JSON into the Render environment variable `ALLOWED_USERS` before the next restart. On startup the app reads the HighLevel custom value when it exists, and otherwise reads `ALLOWED_USERS`.
+
+The owner adds and removes users in Settings: email and role. A technician also gets a name, a commission (30% unless the owner changes it), and an optional home address. Roles are Technician, Dispatcher, and Owner. A Google account that is not on the list sees “Your account isn't set up yet — ask the office”. Removing a user ends that session. The next request is checked against the current list, so the removed person has to sign in again and is refused.
+
+The owner sets each technician’s home address on Team, Admin, or when adding the technician in Settings. The app looks that address up once and stores the map point. The home is visible to the owner, the dispatcher, and that technician. Office staff, other technicians, customers, invoices, texts, and the pay page do not get the home address.
+
+A technician types their full name the first time they sign in. After that, each job, payment, photo, invoice, and audit entry keeps that name and the user id. The dispatcher is Naomi. Her Google email stays unset until the owner adds it.
 
 ### Google setup, written for someone who does not write code
 
@@ -78,8 +122,8 @@ Do these steps in a browser. Have the website address of the app ready. For the 
 7. Under **Authorized JavaScript origins**, add `https://eas-field-app.onrender.com`.
 8. Under **Authorized redirect URIs**, add `https://eas-field-app.onrender.com/api/auth/google/callback`. That is the callback this app uses on the current demo host. Do not set `APP_BASE_URL` yet. Later, if he uses a custom domain, set `APP_BASE_URL` to that address with `https://` and no path, and add the same callback path on that domain in Google.
 9. Click **Create**. Google shows a client id and a client secret. Copy them somewhere private. Do not paste them into email, chat, or this repo.
-10. On the app server, set `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, and `GOOGLE_CLIENT_SECRET`. Restart the app. The sample demo should stay unchanged until those values are set.
-11. Sign in as the owner or office, open **Admin**, and add each person’s Google email with the right role. A person who is not on that list cannot sign in.
+10. On the app server, set `AUTH_MODE=google`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, and `OWNER_GOOGLE_EMAILS`. Restart the app. Leave `AUTH_MODE` unset if the sample identity picker should stay on.
+11. Sign in as the owner, open **Settings**, and add each person’s Google email with the right role. A person who is not on that list sees “Your account isn't set up yet — ask the office”.
 12. Ask one technician to sign in and type their full name. Confirm a job they touch shows that name.
 
 If Google says the app is in testing, add each person’s Google email under the audience’s test users before they try to sign in.
@@ -94,9 +138,19 @@ Each technician has their own pay method. The office picks one of three:
 - a percent of the job total after parts and materials
 - a flat amount per job type
 
+The default commission rate is 30% for every technician, including a new technician. The office can still change the rate for one technician. Sample technicians Marcus, Alicia, and Devin are set to 30%.
+
+Commission base is the job subtotal of services after discounts. Tips, card surcharge, sales tax, and refunds are excluded, and a refunded service amount reduces the base. The office sets the rate for each technician. Commission is rounded to the cent once per job. Tips go 100% to the technician.
+
+Cash collected is held by the technician. The pay week runs Monday through Sunday. That week’s tech payout net = commission + tips on card, Tap to Pay, and Zelle − cash still held for that week. The payout day is `payoutWeekday` in Settings, and the default is Monday. A week that ends on Sunday is paid out the following Monday. Cash tips stay with the technician, so they are shown and neither added nor subtracted. A positive net means the business owes the technician. A negative net means the technician owes the business. The owner can record cash handed in, in full or in part, against that pay week and its payout date, and that reduces cash held for the week.
+
+Mister Brush’s partner split stays settled on Sunday. That Sunday settlement is for the office only and is never shown to technicians.
+
+Mister Brush jobs keep the existing office split, separate from tech commission. The partner share is that payment’s collected amount times the Mister Brush split, rounded to the cent. Commission is then the rate times the payment amount after the materials share and that partner share. That Mister Brush commission math is unchanged.
+
 Parts and materials come from a price-book category named `Add-ons/Materials`, or from a checkbox the office sets on that job line. Tips go 100% to the technician. The older house and split choices stay in the saved data so a later change can use them, and they are not shown on Admin. Service areas are ZIP codes only. The office can paste a list of ZIPs onto a technician, and can move a ZIP from one technician to another. That move is kept in the ZIP history. A new job suggests the technician whose ZIPs include the customer ZIP. The office can pick someone else. Each pay change is logged with the effective date. A job that was already completed keeps the pay rule from the day it was done.
 
-A technician can open Money and see only their own pay summary, including how each commission amount was calculated.
+A technician can open Money and see only their own pay summary, including how each commission amount was calculated. Technicians are paid on commission and tips only. The app has no clock in, clock out, timesheet, or hours report. Old time entries in a saved file are ignored.
 
 The price book has a category, item, unit, price, active flag, and sort order. Owner and office edit it. A new job starts from the current book. A technician can add a custom line, or change a price or quantity, on that job only. The standard book does not change. The office sees a “changed from standard” flag on those lines.
 
@@ -104,7 +158,7 @@ The sample items are labeled sample. When the real list is ready, import a CSV w
 
 ## Google review button
 
-The invoice and the job-complete screen show **Leave us a review**. The button opens `https://g.page/r/CT6yCU38fsPUEAI/review`. The app does not text or email the customer. Mister Brush jobs do not show the button.
+The worker app shows one **Send review request** button. There is no channel picker and no editable message. The text is `Hi {First}, thank you for choosing Express Air Solutions! If you were happy with our work, would you leave us a quick Google review? https://g.page/r/CT6yCU38fsPUEAI/review It really helps our small business.` Email uses the subject `How did we do?` and the same message. A valid phone gets the text from +14704704078. An email gets the message from `support@expressairsolutions.com`. Both are sent when both exist. Sending uses the guarded HighLevel path: sample data off and `HIGHLEVEL_SEND=1`. After a send, the button shows `Review request sent ✓` and the channels used, and a second tap does not send again. Mister Brush jobs, contacts tagged `mister brush`, and contacts with DND on are skipped on the server. The technician screen hides the button and does not name that arrangement. The office still sees `Not sent (Mister Brush/DND)`. The customer receipt can still open the Google review page.
 
 ## Durable storage and a smooth day
 
@@ -142,18 +196,18 @@ A nightly schedule, on that same machine:
 
 ## Payments
 
-Live charges are off. No Stripe account is connected.
+Live charges stay off until `LIVE_PAYMENTS=1`. Without that flag, live keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused exactly as before, and a live webhook event does not mark a job paid. With `LIVE_PAYMENTS=1`, those live keys are accepted, and the webhook accepts the live signing secret in `STRIPE_WEBHOOK_SECRET`. Test keys keep working when the flag is off. Do not set live keys until he approves live charges.
 
 | Connection | Now | Still needs his approval |
 | --- | --- | --- |
 | Card | Test result on the customer pay link. 4242 succeeds, 4000 declines. A full card number is rejected. The customer signs first, then chooses credit, debit, or prepaid. The credit-card fee is shown before they confirm. | `STRIPE_SECRET_KEY` (`sk_test_` or `rk_test_`) and `STRIPE_PUBLISHABLE_KEY` (`pk_test_`). Live keys (`sk_live_`, `rk_live_`, `pk_live_`) are refused. |
-| Apple Pay | Test button on the customer pay link. It does not talk to Apple. The fee applies only if that wallet card is credit. | The same two test keys, with Apple Pay turned on in that Stripe test account. |
-| Google Pay | Test button on the customer pay link. It does not talk to Google. The fee applies only if that wallet card is credit. | The same two test keys, with Google Pay turned on in that Stripe test account. |
-| Payment link | The worker copies or opens a link. The customer signs, then pays. The page says “Pay over time with Affirm or Klarna.” Test buttons are ordered Card, Apple Pay, Google Pay, Zelle, Affirm, Klarna, Amazon Pay, Link. Nothing is texted or emailed. | With both test keys, the pay page uses the Stripe Payment Element, a deferred intent, and automatic payment methods. `paymentMethodOrder` is card, Apple Pay, Google Pay, Affirm, Klarna, Amazon Pay, Link. ACH, crypto, and Cash App Pay are excluded. Zelle stays on the page after the Stripe methods, because Zelle is not a Stripe method. |
-| Zelle | Ready. QR, payee CROWDER AIR SOLUTIONS LLC, tag `expressairsolutions`. No fee. Pending until the owner confirms the deposit. | No processor. Only the owner confirms the bank deposit. The invoice is created after that confirmation. |
-| Tap to Pay | The job pay screen has a Tap to Pay button. The tech picks a tip, then credit, debit, prepaid, or skip. Credit uses the job total plus the processing-cost surcharge when `SURCHARGE_ENABLED` is on. The button opens Payment for Stripe. The return page marks the job paid only after this app checks the charge with Stripe. The webhook stays as a backup. Office Settings can switch the provider to the Stripe Dashboard app. The practice tap is still available. | Payment for Stripe, signed in to the same Stripe test account. Set `APP_BASE_URL` to the https site address so the callback is `https://<host>/tap/return`. The Dashboard app remains under Other ways. |
+| Apple Pay | The pay page shows Pay with Apple Pay / Google Pay first. With Stripe keys, that is the Express Checkout Element. A credit card underneath is surcharged while `SURCHARGE_WALLETS` is on. Debit and prepaid wallets are not. | The same two test keys, with Apple Pay turned on in that Stripe test account. |
+| Google Pay | Same express button. Funding comes from the card underneath. | The same two test keys, with Google Pay turned on in that Stripe test account. |
+| Payment link | On the tech Take payment screen, Tap to Pay is the biggest button, then Send payment link. That button texts `https://<this site>/pay/<id>` after the estimate is signed, or emails the same link when the customer has no phone. The text is three lines: `Hi {FirstName}, thanks for choosing Express Air Solutions! Your total is $478.00. Pay by card, Apple Pay, Google Pay or Affirm/Klarna here: {url}` then `Prefer Zelle? Send to {Zelle tag} ({Zelle payee}) and put {EAS code} in the memo.` then `Questions? Call (470) 470-4078.` The tag and payee come from the Zelle settings. A missing first name uses `Hi there,`. The customer needs no account. The amount and the express button are at the top. Card and the other methods are below. After a card, Apple Pay, or Google Pay payment, the webhook marks the job paid and the job screen shows Send invoice with photos. | With both test keys, the pay page uses the Stripe Express Checkout Element and the Payment Element. Every payment is one-time. The card is not saved, Stripe Link is off, and ACH, crypto, and Cash App Pay are excluded. |
+| Zelle | The pay page keeps Zelle on this site. A collapsed Pay with Zelle instead section shows the QR, tag `expressairsolutions`, payee CROWDER AIR SOLUTIONS LLC, the exact amount, and the job code as the memo, with copy buttons. No outside Zelle link. No surcharge. The pay page shows numbered steps, then the QR, with copy buttons for the tag, amount, and memo. The tech Take payment screen shows the large QR, the tag, payee, amount, and memo for the customer to read, and Send Zelle. The tech view has no copy buttons. Send Zelle texts those steps from (470) 470-4078 and attaches `/zelle-qr.png`, or emails them with the QR inline when there is no phone. The tech then sees “Zelle sent, waiting for the office to confirm.” Only the owner or office can confirm the deposit. After that confirmation, the customer is texted that the Zelle was received, or emailed when there is no phone, and the job shows Send invoice and photos. The job is not treated as paid, and that prompt does not appear, until the office confirms. | No processor. |
+| Tap to Pay | Tap to Pay charges the plain job price with no surcharge. The tap screen copies the description, shows Copy description, the amount in large numbers, and Open Stripe Terminal. The tech types that amount on Terminal’s keypad. When the tech comes back, the screen shows Paid ✓ or Waiting for payment…. The office can use It’s paid. Text pay link instead stays available. The sign-before-pay gate still applies. | Stripe Terminal by default. Set `STRIPE_TERMINAL_IOS_URL` after the iPhone test. |
 
-The credit card surcharge is off until `SURCHARGE_ENABLED` is `true`. Leave it off until 30 days after written notice to Stripe. When it is on, each credit card payment is charged the real processing cost, rounded to the cent, and never more than 3% of the job total. Online cards default to 2.9% + $0.30 (`ONLINE_CARD_FEE_PERCENT`, `ONLINE_CARD_FEE_FIXED`). In-person Tap to Pay defaults to 2.7% + $0.15 (`TAP_CARD_FEE_PERCENT`, `TAP_CARD_FEE_FIXED`): Stripe’s 5 cents plus the 10-cent tap fee. `TAP_APP_FEE_PERCENT` defaults to 0. Set it to 1.2 only after Stripe confirms in writing that the Payment for Stripe app fee counts as our cost. The surcharge applies only when the card funding is credit, and only to the job balance. Debit cards, prepaid cards, debit run as credit, Apple Pay or Google Pay backed by debit, Affirm, Klarna, Amazon Pay, Link backed by a bank, Zelle, and cash have no surcharge. If funding is unknown, no surcharge is added. Tips are not surcharged. The price book does not include this fee, and there is no cash discount on top of it. The estimate, pay page, and booking text say a surcharge of up to 3% is added to credit card payments, that this is not greater than our cost of accepting credit cards, and that no surcharge applies to debit cards, cash, Zelle, or financing. Before the customer confirms, the page shows the exact dollar amount. The receipt and invoice show the surcharge as its own line. US bank account (ACH), crypto, and Cash App Pay are not offered.
+The credit card surcharge is off until `SURCHARGE_ENABLED` is `true`, and it stays off before `SURCHARGE_START_DATE` (default `2027-01-26`). When both allow it, each credit-card payment is `floor-to-cent of min(3% of the amount, 2.9% of the amount + $0.30)`. The same rate applies to every card network. Tap to Pay always charges the plain job price. Debit, prepaid, Affirm, Klarna, and Zelle never get a surcharge. `SURCHARGE_WALLETS` defaults on, so Apple Pay, Google Pay, and Amazon Pay use the funding type of the card underneath. The draft wording in `shared/surchargeCopy.ts` stays marked DRAFT. It shows on the pay page, the receipt, and the invoice only when `SURCHARGE_ENABLED` is on, the start date has passed, and `DISCLOSURE_APPROVED` is on. Before card entry, the pay page shows the draft notice. After a US credit card is entered, the customer sees the exact surcharge, the total with surcharge, and the buttons Pay and Choose another payment method. Debit, prepaid, and non-US cards show that no surcharge applies. A refund returns the surcharge in proportion to the amount refunded. The CRM note still records the surcharge amount.
 
 With Stripe test keys, the pay page collects the payment method first, checks `card.funding` on the server, and adds the fee only when funding is `credit`. The charged surcharge is the lowest of our processing cost, 3% of the job, and Stripe’s `maximum_amount` for that card. If Stripe’s maximum is lower, the PaymentIntent and the quote are lowered to that maximum. If the maximum is 0 or the card cannot be surcharged, no fee is added and the payment still goes through. The customer sees that fee before confirming. Estimates and pay links at or over the pay-over-time amount show “Pay over time available.” The default is $500, and office Settings can change it. A payment that is still processing does not create an invoice until it succeeds.
 
@@ -163,10 +217,12 @@ Stripe test mode on Render needs these environment variables. Do not put the val
 2. `STRIPE_PUBLISHABLE_KEY` — the matching test publishable key (`pk_test_`).
 3. `STRIPE_WEBHOOK_SECRET` — the signing secret for the webhook.
 4. `APP_BASE_URL` — the https site address, with no path. Payment for Stripe returns to `/tap/return` on that address.
-5. `SURCHARGE_ENABLED` — leave unset or `false` until 30 days after written notice to Stripe. `true` turns the credit card surcharge on.
-6. `ONLINE_CARD_FEE_PERCENT` and `ONLINE_CARD_FEE_FIXED` — optional. Defaults are `2.9` and `0.30`.
-7. `TAP_CARD_FEE_PERCENT` and `TAP_CARD_FEE_FIXED` — optional. Defaults are `2.7` and `0.15`.
-8. `TAP_APP_FEE_PERCENT` — optional. Default `0`. Use `1.2` only after Stripe confirms in writing that the Payment for Stripe app fee counts as our cost.
+5. `SURCHARGE_ENABLED` — leave unset or `false` until 30 days after written notice to Stripe. `true` turns the credit card surcharge on only on or after `SURCHARGE_START_DATE`.
+6. `SURCHARGE_START_DATE` — optional. Default `2027-01-26`.
+7. `SURCHARGE_WALLETS` — optional. Default on. Set `off` to skip the surcharge on Apple Pay, Google Pay, and Amazon Pay.
+8. `DISCLOSURE_APPROVED` — optional. Default off. Draft surcharge wording stays hidden until this is on, and only then if the surcharge itself is on and the start date has passed.
+9. `ONLINE_CARD_FEE_PERCENT` and `ONLINE_CARD_FEE_FIXED` — the charged formula uses 2.9% + $0.30, floored to the cent, and never more than 3%.
+10. Tap to Pay does not add a surcharge.
 
 The webhook URL path is `/api/stripe/webhook`. On Render that is `https://<your-host>/api/stripe/webhook`.
 
@@ -184,7 +240,7 @@ A bank payment can stay in processing. The invoice is final only when the paymen
 
 After a succeeded card or other Stripe test payment, or after the owner confirms Zelle, the app creates an invoice with the line items, fee, tip, payment method, signature, and job photos. In this demo the invoice is only a preview: “Would be texted and emailed to the customer.” Nothing is sent. Mister Brush invoices stay held and would not be sent. Customer contact on the invoice is (470) 470-4078 and support@expressairsolutions.com.
 
-Checks are not accepted. Mister Brush jobs stay do-not-disturb: no customer text, email, or review request.
+Cash is accepted. Checks are not accepted. The tech Take payment screen offers Cash after Tap to Pay, Send payment link, and Zelle, and only after the estimate is signed. Cash has no surcharge. The pay-link text and the customer pay page do not mention cash. After cash is confirmed, the job shows Paid — cash (held by the technician), the signed invoice uses method Cash, and the customer receipt is sent only when sample data is off and `HIGHLEVEL_SEND=1`. Mister Brush jobs and do-not-disturb contacts skip that receipt. Mister Brush jobs stay do-not-disturb: no customer text, email, or review request.
 
 ## CRM
 
@@ -225,7 +281,7 @@ Also document these, and do not set them yet:
 
 3. `HIGHLEVEL_LOCATION_ID` — `Dbs7UaJZQxQa9Id1tniu`.
 4. `HIGHLEVEL_WEBHOOK_SECRET` — a shared secret. HighLevel workflows send it in the `x-highlevel-secret` header. If this is unset, the webhook refuses the post.
-5. `HIGHLEVEL_PULL_MINUTES` — optional. How often the pull runs after send is turned on. The default is 15. The pull does not start while send is off.
+5. `HL_PULL_INTERVAL_SECONDS` — optional. How often the HighLevel pull runs while the server is awake. The default is 120. Pulls do not overlap, and a 429 backs off before the next try. When an office user opens the app or taps Refresh, the app pulls again if the last pull was at least 60 seconds ago. That covers a free Render instance that slept and did not run the timer.
 
 Until send is on, every completed job, recorded payment, owner Zelle confirmation, note, and signed estimate is stored in the office queue as “Not sent.” Customers are not texted or emailed. Mister Brush rows are marked do-not-disturb, the customer phone and email stay blank on the dry-run, and no customer message is included.
 

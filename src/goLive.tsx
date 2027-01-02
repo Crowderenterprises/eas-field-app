@@ -5,10 +5,11 @@ import { useDataState } from './data.tsx'
 import { useSession } from './session.tsx'
 import { ThemeSwitch } from './theme.tsx'
 import { usePage } from './ui.tsx'
+import { GoogleAllow } from './admin.tsx'
 
 type Readiness = {
   demo: boolean
-  liveCharges: false
+  liveCharges: boolean
   auth: { mode: string; accountsReady: boolean; storesPasswords: boolean; missing: string[]; note: string }
   storage: { active: string; durableReady: boolean; note: string }
   payments: { id: string; name: string; state: string; now: string; needs: string }[]
@@ -42,7 +43,11 @@ export function GoLivePage({ office = false }: { office?: boolean }) {
         <h1>Setup</h1>
         <ThemeSwitch />
       </div>
-      <p className="muted">The sample day stays as it is. Nothing here charges a card, texts a customer, or writes to HighLevel.</p>
+      <p className="muted">{data?.sampleData === false
+        ? (ready?.crm.sends || ready?.liveCharges
+          ? `Live pilot. ${ready?.liveCharges ? 'Real card charges are on.' : 'Card charges stay in test mode.'} ${ready?.crm.sends ? 'Customer texts and HighLevel writes are on.' : 'Customer texts stay off until HIGHLEVEL_SEND=1.'}`
+          : 'Live jobs. Nothing is texted until HIGHLEVEL_SEND=1, and live card charges stay off until LIVE_PAYMENTS=1.')
+        : 'The sample day stays as it is. Nothing here charges a card, texts a customer, or writes to HighLevel.'}</p>
       {error && <p className="error">{error}</p>}
       {ready && (
         <>
@@ -63,7 +68,7 @@ export function GoLivePage({ office = false }: { office?: boolean }) {
           </section>
           <section className="card stack">
             <h2>Payments</h2>
-            <p>Live charges are off.</p>
+            <p>{ready.liveCharges ? 'Live charges are on.' : 'Live charges are off.'}</p>
             {ready.payments.map((item) => (
               <p key={item.id}><strong>{item.name} · {item.state === 'ready' ? 'Ready in test mode' : 'Blocked'}.</strong> {item.now} {item.needs}</p>
             ))}
@@ -126,6 +131,7 @@ function AddLogin({ techs }: { techs: { id: string; name: string }[] }) {
       <input type="password" placeholder="Password" autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} />
       <select value={role} onChange={(event) => setRole(event.target.value)}>
         <option value="technician">Technician</option>
+        <option value="dispatcher">Dispatcher</option>
         <option value="office">Office</option>
         <option value="owner">Owner</option>
       </select>
@@ -214,7 +220,7 @@ export function CrmDryRunPage() {
           <strong>{row.summary}</strong>
           <p>Would send: no. Would message the customer: no.</p>
           <p>Contact: {row.customerContact === 'suppressed' ? 'held. Mister Brush, do not disturb.' : `${row.contact.name || 'No name'} · ${row.contact.phone || 'no phone'} · ${row.contact.email || 'no email'}`}</p>
-          <p>Note: {row.note}</p>
+          <p className="keep-lines">Note: {row.note}</p>
           <p>Tags: {row.tags.join(', ')}</p>
           {row.invoice && (
             <div>
@@ -280,10 +286,12 @@ export function UsersPage() {
   if (session?.role === 'technician') return <p className="pad">The office manages logins.</p>
   return (
     <div className="stack" style={{ marginTop: 16 }}>
-      <h1>Logins</h1>
-      <p className="muted">Usernames stay off until sign-in is turned on. The sample switch is still the default.</p>
+      <h1>{session?.role === 'owner' ? 'Users' : 'Logins'}</h1>
+      {session?.role === 'owner' && data && <GoogleAllow techs={data.techs} />}
+      {session?.role !== 'owner' && <p className="muted">Sign-in is Google. The owner adds and removes allowed users in Settings. The sample switch stays on while sample data is on and AUTH_MODE is not google.</p>}
       {error && <p className="error">{error}</p>}
-      {authMode !== 'local' && <p>Sign-in is off. The sample day does not use passwords.</p>}
+      {authMode !== 'local' && authMode !== 'google' && <p>Google sign-in is off. The sample day does not use passwords.</p>}
+      {authMode === 'google' && session?.role !== 'owner' && <p>Open Settings to add or remove a Google account.</p>}
       {rows?.map((row) => (
         <article key={row.id} className="card between">
           <span><strong>{row.name}</strong> · {row.username} · {row.role}{row.active ? '' : ' · disabled'}</span>
@@ -314,12 +322,12 @@ export function AuditPage() {
   return (
     <div className="stack" style={{ marginTop: 16 }}>
       <h1>Audit log</h1>
-      <p className="muted">Payments, price changes, Zelle confirmations, and login changes.</p>
+      <p className="muted">Payments, price changes, Zelle confirmations, login changes, and refused Google sign-ins.</p>
       {error && <p className="error">{error}</p>}
       {rows?.length === 0 && <p>Nothing recorded yet.</p>}
       {[...(rows ?? [])].reverse().map((row) => (
         <article key={row.id} className="card stack">
-          <strong>{row.action.replaceAll('_', ' ')}</strong>
+          <strong>{String(row.action ?? (row as { kind?: string }).kind ?? 'change').replaceAll('_', ' ')}</strong>
           <p>{row.detail}</p>
           <p className="muted">{row.actor} · {row.role} · {row.at}</p>
         </article>
@@ -337,10 +345,11 @@ export function ExportPage() {
     setError('')
     try {
       const raw = localStorage.getItem('eas-demo-session-v1')
-      const sessionSaved = raw ? JSON.parse(raw) as { token?: string; role?: string } : null
+      const sessionSaved = raw ? JSON.parse(raw) as { token?: string; role?: string; techId?: string } : null
       const headers = new Headers()
       if (sessionSaved?.token) headers.set('authorization', `Bearer ${sessionSaved.token}`)
       if (sessionSaved?.role) headers.set('x-demo-role', sessionSaved.role)
+      if (sessionSaved?.role === 'technician' && sessionSaved.techId) headers.set('x-demo-tech', sessionSaved.techId)
       const res = await fetch(`/api/export/${kind}`, { headers })
       if (!res.ok) throw new Error('Could not export that file.')
       const blob = await res.blob()

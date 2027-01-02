@@ -1,4 +1,4 @@
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 
 export function hashPassword(password: string) {
@@ -18,6 +18,8 @@ export function passwordNeedsRehash(passwordHash: string) {
 }
 
 export function hashToken(token: string) {
+  const secret = process.env.SESSION_SECRET?.trim()
+  if (secret) return createHmac('sha256', secret).update(token).digest('base64url')
   return createHash('sha256').update(token).digest('base64url')
 }
 

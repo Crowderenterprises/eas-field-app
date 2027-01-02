@@ -1,5 +1,12 @@
 import type { CatalogItem, Job, JobLine, PayMode, Tech } from './types.ts'
 
+/** Line amount = quantity x unit price. Missing quantity counts as 1. */
+function lineTotalAmount(line: { price: number; quantity?: number | null }): number {
+  const quantity = Number(line.quantity)
+  const count = Number.isFinite(quantity) && quantity > 0 ? quantity : 1
+  return Math.round((Number(line.price) || 0) * count * 100) / 100
+}
+
 export const MATERIALS_CATEGORY = 'Add-ons/Materials'
 
 export function isMaterialsCategory(category: string | undefined) {
@@ -13,7 +20,7 @@ export function lineIsMaterials(line: Pick<JobLine, 'catalogId' | 'partsMaterial
 }
 
 export function materialsTotal(job: Job, catalog: CatalogItem[]) {
-  return job.lines.reduce((sum, line) => sum + (lineIsMaterials(line, catalog) ? line.price : 0), 0)
+  return job.lines.reduce((sum, line) => sum + (lineIsMaterials(line, catalog) ? lineTotalAmount(line) : 0), 0)
 }
 
 export function payModeLabel(mode: PayMode | undefined) {

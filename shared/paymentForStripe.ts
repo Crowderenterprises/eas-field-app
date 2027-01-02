@@ -1,4 +1,4 @@
-import { creditSurchargeAmount, type SurchargePlan } from './billing.ts'
+import { type SurchargePlan } from './billing.ts'
 import { round2 } from './format.ts'
 import { tapReference } from './tapPay.ts'
 
@@ -7,8 +7,8 @@ export const PAYMENT_PLAY_STORE = 'https://play.google.com/store/apps/details?id
 
 export type TapCardChoice = 'credit' | 'debit' | 'prepaid' | 'unknown'
 
-export function tapLaunchTotals(balance: number, tip: number, cardChoice: TapCardChoice, plan: SurchargePlan) {
-  const fee = cardChoice === 'credit' ? creditSurchargeAmount(balance, 'tap', plan) : 0
+export function tapLaunchTotals(balance: number, tip: number, _cardChoice: TapCardChoice, _plan: SurchargePlan) {
+  const fee = 0
   const safeTip = round2(Math.max(0, tip))
   const total = round2(balance + fee + safeTip)
   return {
@@ -21,9 +21,9 @@ export function tapLaunchTotals(balance: number, tip: number, cardChoice: TapCar
   }
 }
 
-export function tapLaunchDescription(service: string, jobId: string): string {
+export function tapLaunchDescription(service: string, jobId: string, jobNumber?: number | null): string {
   const clean = service.replace(/\s+/g, ' ').trim() || 'Service'
-  return `Express Air Solutions - ${clean} - ${tapReference(jobId)}`
+  return `Express Air Solutions - ${clean} - ${tapReference(jobId, jobNumber)}`
 }
 
 export function buildPaymentForStripeLink(input: {

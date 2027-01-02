@@ -1,14 +1,32 @@
-export type Role = 'owner' | 'office' | 'technician'
+export type Role = 'owner' | 'office' | 'dispatcher' | 'technician'
 
-export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed'
+export type JobStatus = 'scheduled' | 'on_my_way' | 'started' | 'completed' | 'cancelled'
+
+/** Customer status set from the job's "Update status" menu. */
+export type CustomerUpdateStatus = 'follow_up' | 'call_back' | 'reschedule_needed' | 'lost' | 'cancelled'
+
+export type CustomerUpdate = {
+  status: CustomerUpdateStatus
+  /** Follow-up / call-back / requested new date, YYYY-MM-DD, or ''. */
+  date: string
+  /** HH:MM, or ''. */
+  time: string
+  /** Quoted amount for a follow-up. Hidden from the dispatcher. */
+  quotedAmount: number | null
+  note: string
+  reason: string
+  updatedAt: string
+  updatedBy: string
+  updatedRole: string
+}
 
 export type JobSource = 'direct' | 'mister_brush'
 
-export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
+export type PayMethod = 'tap_to_pay' | 'card' | 'apple_pay' | 'google_pay' | 'zelle' | 'cash' | 'ach' | 'klarna' | 'affirm' | 'cash_app' | 'amazon_pay' | 'crypto' | 'link'
 
 export type PayStatus = 'pending' | 'succeeded' | 'failed'
 
-export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid'
+export type JobPayState = 'unpaid' | 'link_sent' | 'pending' | 'partial' | 'paid' | 'unknown'
 
 export type TipSplit = 'tech' | 'house' | 'split'
 
@@ -43,6 +61,11 @@ export type Tech = {
   tipSplit: TipSplit
   tipTechShare: number
   areas: ServiceArea[]
+  homeAddress?: string
+  homeLat?: number | null
+  homeLng?: number | null
+  /** Present when home coords are stripped for office. True when a home start is saved. */
+  homeSet?: boolean
 }
 
 export type Customer = {
@@ -58,6 +81,10 @@ export type Customer = {
   lat: number
   lng: number
   notes: string
+  /** Address string that produced the stored lat/lng. */
+  geocodedAddress?: string
+  /** True when the pin is the city and state only, because the street address did not match. */
+  geocodeApproximate?: boolean
 }
 
 export type CatalogItem = {
@@ -79,6 +106,7 @@ export type JobLine = {
   id: string
   catalogId: string | null
   name: string
+  description: string
   price: number
   quantity: number
   unit: string
@@ -90,6 +118,7 @@ export type JobLine = {
 
 export type Job = {
   id: string
+  unpricedCustomLineIds?: string[]
   customerId: string
   techId: string | null
   date: string
@@ -97,6 +126,7 @@ export type Job = {
   end: string
   status: JobStatus
   source: JobSource
+  doNotMessage?: boolean
   lines: JobLine[]
   customerNotes: string
   officeNotes: string
@@ -104,10 +134,89 @@ export type Job = {
   paySignName: string
   paySignDataUrl: string
   paySignedAt: string | null
+  paySignIp: string
+  signedTotal: number | null
+  originalLines: { name: string; description: string; quantity: number; price: number }[]
   recordedByName: string
   recordedByUserId: string | null
   updatedAt: string
   payTerms: PayTerms | null
+  onMyWaySentAt: string | null
+  onMyWayTexted: boolean
+  onMyWayEmailed?: boolean
+  onMyWayTextSkip?: string
+  /** On my way text/email is being sent in the background. */
+  onMyWayPending?: boolean
+  onMyWayEmailSkip?: string
+  /** Set on bootstrap. True when this customer has a CRM contact link. */
+  customerLinked?: boolean
+  arrivedAt: string | null
+  completedAt?: string | null
+  jobNumber?: number | null
+  estimateSignToken: string
+  estimateSignCreatedAt?: string | null
+  estimateSignUrl: string
+  estimateRemoteId: string
+  estimateRemoteNumber: string
+  estimateRemoteStatus: string
+  /** Set when the customer signed the estimate remotely on the estimates site. Drives the in-app signed notice. */
+  remoteSignedAt?: string | null
+  routeOrder?: number
+  payLabel?: 'Paid' | 'Awaiting payment' | 'Payment unknown'
+  /** Imported from the CRM with no paid tag, note, or invoice. */
+  paymentUnknown?: boolean
+  /** Latest customer status from the "Update status" menu, or null when cleared. */
+  customerUpdate?: CustomerUpdate | null
+  /** Pay-only record for an estimate signed on the estimates site that has no worker-app job. Hidden from jobs/routes; never synced to Mister Brush. */
+  payOnly?: boolean
+  keepOffMisterBrush?: boolean
+  /** The pay-only customer's CRM contact is a Mister Brush contact (paid invoice uses the DND-safe sender). */
+  payOnlyMisterBrush?: boolean
+}
+
+export type ChangeOrderLine = {
+  id: string
+  catalogId: string | null
+  name: string
+  description: string
+  quantity: number
+  price: number
+}
+
+export type ChangeOrderDiff = {
+  kind: 'added' | 'removed' | 'changed'
+  name: string
+  detail: string
+  price: number
+}
+
+export type ChangeOrderHistory = {
+  at: string
+  actor: string
+  role: string
+  detail: string
+}
+
+export type ChangeOrder = {
+  id: string
+  jobId: string
+  number: number
+  status: 'pending' | 'signed'
+  previousLines: ChangeOrderLine[]
+  lines: ChangeOrderLine[]
+  added: ChangeOrderDiff[]
+  removed: ChangeOrderDiff[]
+  changed: ChangeOrderDiff[]
+  previousTotal: number
+  newTotal: number
+  token: string
+  signatureName: string
+  signatureDataUrl: string
+  signedAt: string | null
+  createdAt: string
+  createdByName: string
+  createdByUserId: string | null
+  history: ChangeOrderHistory[]
 }
 
 export type Payment = {
@@ -128,6 +237,29 @@ export type Payment = {
   recordedByUserId: string | null
   surchargeRefunded?: number
   refundedAmount?: number
+  /** Set when a card receipt was queued for this payment, so it is never sent twice. */
+  receiptQueuedAt?: string
+  /** Mister Brush paid invoice after a Stripe payment: claimed before sending so it is never sent twice. */
+  mbInvoiceClaimedAt?: string
+  mbInvoiceSentAt?: string
+  /** Zelle confirmed automatically from a Chase alert email. */
+  autoConfirmed?: boolean
+  /** Chase Zelle transaction number. */
+  zelleTransactionNumber?: string
+  zelleSenderName?: string
+}
+
+export type CashHandoff = {
+  id: string
+  techId: string
+  amount: number
+  note: string
+  createdAt: string
+  recordedByName: string
+  recordedByUserId: string | null
+  weekStart?: string
+  weekEnd?: string
+  payoutDate?: string
 }
 
 export type SurchargeRefund = {
@@ -160,7 +292,7 @@ export type Message = {
   createdAt: string
 }
 
-export type EstimateLine = { id: string; name: string; price: number }
+export type EstimateLine = { id: string; name: string; price: number; quantity?: number; description?: string; catalogId?: string | null }
 
 export type Estimate = {
   id: string
@@ -186,9 +318,11 @@ export type TimeEntry = {
 export type ReviewRequest = {
   id: string
   jobId: string
-  channel: 'sms' | 'email'
+  channel: 'sms' | 'email' | 'both'
   preview: string
   createdAt: string
+  sent?: boolean
+  channels?: Array<'sms' | 'email'>
 }
 
 export type Payout = {
@@ -232,9 +366,23 @@ export type Settings = {
   zelleMemo: string
   reviewUrl: string
   misterBrushSplit: number
+  payoutWeekday: 'sunday' | 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'friday' | 'saturday'
   cardSurchargePercent: number
   payOverTimeMinimum: number
-  tapToPayProvider: 'payment_for_stripe' | 'stripe_dashboard'
+  tapToPayProvider: 'payment_for_stripe' | 'stripe_dashboard' | 'stripe_terminal'
+  documentMessage: string
+}
+
+export type DocumentSend = {
+  id: string
+  jobId: string
+  estimateId: string | null
+  kind: 'invoice' | 'estimate'
+  channel: 'sms' | 'email'
+  messageId: string
+  status: string
+  createdAt: string
+  recordedByName: string
 }
 
 export type TapAttempt = {
@@ -285,6 +433,10 @@ export type CrmEvent = {
   status: 'held' | 'sent'
   reason: 'not_configured' | 'not_sent' | 'sent'
   createdAt: string
+  /** Queued during a save; delivered to HighLevel in the background after the response. */
+  pendingDelivery?: boolean
+  customerId?: string | null
+  deliveryAttempts?: number
 }
 
 export type AppUser = {
@@ -312,7 +464,7 @@ export type AuditEntry = {
   at: string
   actor: string
   role: string
-  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'tap_test'
+  action: 'payment' | 'price_change' | 'zelle_confirm' | 'user_change' | 'pay_rule' | 'crm_sync' | 'change_order' | 'tap_test' | 'assign' | 'tech_home' | 'tech_name' | 'sign_in_refused'
   detail: string
   userId: string | null
 }
@@ -336,6 +488,9 @@ export type GoogleAllowEntry = {
   techId: string | null
   name: string
   active: boolean
+  commissionRate?: number
+  homeAddress?: string
+  phone?: string
 }
 
 export type UnmatchedPayment = {
@@ -350,6 +505,33 @@ export type UnmatchedPayment = {
   brand: string
   createdAt: string
   reason: string
+}
+
+/** A Chase Zelle alert the app could not match to exactly one job. The office applies or dismisses it. */
+export type UnmatchedZelle = {
+  id: string
+  senderName: string
+  amount: number
+  sentDate: string
+  transactionNumber: string
+  memo: string
+  gmailMessageId: string
+  reason: string
+  createdAt: string
+}
+
+/** Every Chase Zelle transaction the app has seen, so the same one is never applied twice. */
+export type ZelleAlertRecord = {
+  transactionNumber: string
+  gmailMessageId: string
+  senderName: string
+  amount: number
+  sentDate: string
+  memo: string
+  outcome: 'confirmed' | 'unmatched' | 'ignored' | 'applied' | 'dismissed'
+  jobId: string | null
+  unmatchedId: string | null
+  receivedAt: string
 }
 
 export type PayRuleChange = {
@@ -377,6 +559,22 @@ export type CrmLink = {
   localId: string
   remoteId: string
   updatedAt: string
+  /** Last HighLevel assigned user seen on this appointment. Used so a pull does not wipe an office assignment. */
+  assignedUserId?: string
+}
+
+export type PayoutWeekStatus = 'pending' | 'approved' | 'paid'
+
+export type PayoutWeek = {
+  id: string
+  techId: string
+  weekStart: string
+  weekEnd: string
+  status: PayoutWeekStatus
+  amount: number
+  updatedAt: string
+  paidAt: string | null
+  note: string
 }
 
 export type SyncPlanRow = {
@@ -396,6 +594,35 @@ export type TapTestRecord = {
   actor: string
 }
 
+export type ClientErrorNote = {
+  at: string
+  message: string
+  page: string
+}
+
+export type ProblemReport = {
+  id: string
+  at: string
+  message: string
+  userName: string
+  role: string
+  userId: string | null
+  page: string
+  appVersion: string
+  clientErrors: ClientErrorNote[]
+}
+
+export type ErrorLogEntry = {
+  id: string
+  at: string
+  source: 'client' | 'server'
+  message: string
+  stack: string
+  page: string
+  userName: string
+  role: string
+}
+
 export type StoreData = {
   anchorDate: string
   settings: Settings
@@ -410,6 +637,8 @@ export type StoreData = {
   timeEntries: TimeEntry[]
   reviews: ReviewRequest[]
   payouts: Payout[]
+  payoutWeeks?: PayoutWeek[]
+  cashHandoffs: CashHandoff[]
   settlements: Settlement[]
   activity: Activity[]
   photos: Photo[]
@@ -426,10 +655,24 @@ export type StoreData = {
   processedWebhooks: string[]
   processedStripeIds: string[]
   unmatchedPayments: UnmatchedPayment[]
+  unmatchedZelle?: UnmatchedZelle[]
+  zelleAlerts?: ZelleAlertRecord[]
   tapAttempts: TapAttempt[]
   surchargeRefunds: SurchargeRefund[]
   syncPlan: SyncPlanRow[]
+  documentSends: DocumentSend[]
+  changeOrders: ChangeOrder[]
+  /** Hashed identifiers of signing links cleared after an unsigned estimate was edited. */
+  supersededEstimateLinks?: string[]
+  /** Automatic pay link after signing: start time (only later signatures send) and one record per estimate. */
+  autoPayLink?: {
+    since?: string
+    records?: Record<string, { key: string; jobId: string; estimateNumber: string; status: 'claimed' | 'sent' | 'skipped' | 'failed' | 'baseline'; detail: string; claimedAt: string; finishedAt?: string; texted?: boolean; emailed?: boolean; dndRestored?: boolean; attempts?: number }>
+    seenRemote?: Record<string, string>
+  }
   tapTestLog?: TapTestRecord[]
+  problemReports?: ProblemReport[]
+  errorLog?: ErrorLogEntry[]
 }
 
 export type JobMoney = {

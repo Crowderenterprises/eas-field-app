@@ -1,0 +1,11 @@
+{
+  "comment": "Chase Zelle alerts from senders whose name contains any of these are recorded only and never flagged as Unmatched Zelle. Edit this list, commit, and redeploy.",
+  "ignoreSenders": [
+    "YE ALLPOINT SERVICES",
+    "TAD CLEANING",
+    "BEN ZOHAR CROWDER",
+    "BEN CROWDER",
+    "QUENTAVAISE CROWDER",
+    "CROWDER AIR SOLUTIONS"
+  ]
+}

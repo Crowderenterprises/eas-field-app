@@ -1,33 +1,56 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api, post } from './api.ts'
 import { useSession } from './session.tsx'
-import { takeTapTestReturn } from './tapTest.tsx'
+import { takeTapTestReturn } from './tapTestReturn.ts'
 import { Logo, usePage } from './ui.tsx'
 
 export function GoogleSignInPage() {
   usePage('Google sign-in')
-  const [mode, setMode] = useState('demo')
+  const [mode, setMode] = useState('')
   const [missing, setMissing] = useState<string[]>([])
+  const [loaded, setLoaded] = useState(false)
   useEffect(() => {
     api<{ mode: string; missing: string[] }>('/api/auth').then((body) => {
       setMode(body.mode)
       setMissing(body.missing ?? [])
-    }).catch(() => setMode('demo'))
+      setLoaded(true)
+    }).catch(() => {
+      setMode('demo')
+      setLoaded(true)
+    })
   }, [])
-  const ready = mode === 'google' && missing.length === 0
+  const ready = loaded && mode === 'google' && missing.length === 0
   return (
     <div className="welcome">
       <div className="welcome-inner">
         <Logo />
         <h1>Google sign-in</h1>
-        <p className="muted">The sample demo is still the default. This screen does not contact Google until sign-in is turned on.</p>
+        <p className="muted">Sign in with the Google account the office set up for you.</p>
         <button className="btn" type="button" disabled={!ready} onClick={() => { window.location.href = '/api/auth/google/start' }}>
           Continue with Google
         </button>
-        {!ready && <p>Google sign-in is off. The office still uses the sample switch.</p>}
-        {ready && <p>Only a Google account the office has added can sign in. The office assigns owner, office, or technician.</p>}
-        <a className="btn secondary" href="/welcome">Back to the sample demo</a>
+        {!loaded && <p className="muted">Checking Google sign-in…</p>}
+        {loaded && !ready && mode !== 'google' && <p>Google sign-in is off. The sample demo still uses the identity switch.</p>}
+        {loaded && mode === 'google' && missing.length > 0 && <p>Google sign-in still needs {missing.join(', ')}.</p>}
+        {loaded && mode !== 'google' && <a className="btn secondary" href="/welcome">Back to the sample demo</a>}
+      </div>
+    </div>
+  )
+}
+
+export function AccountNotSetupPage() {
+  usePage('Account not set up')
+  const [params] = useSearchParams()
+  const email = (params.get('email') ?? '').trim()
+  return (
+    <div className="welcome">
+      <div className="welcome-inner stack">
+        <Logo />
+        <h1>Your account isn't set up yet — ask the office</h1>
+        {email ? <p data-testid="refused-email"><strong>{email}</strong></p> : null}
+        <p className="muted">{email ? `${email} isn't on the allowed list.` : "That Google account isn't on the allowed list."} Ask the office to add it, then sign in again.</p>
+        <a className="btn" href="/api/auth/google/start" data-testid="use-different-google">Use a different Google account</a>
       </div>
     </div>
   )
@@ -44,7 +67,7 @@ export function GoogleNamePage() {
     try {
       const saved = await post<{ name: string }>('/api/auth/name', { name })
       if (session) setSession({ ...session, name: saved.name })
-      navigate(takeTapTestReturn() ?? '/today')
+      navigate(takeTapTestReturn() ?? '/week')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save that name.')
     }

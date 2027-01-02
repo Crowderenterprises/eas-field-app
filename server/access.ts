@@ -1,10 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createPublicKey, createVerify } from 'node:crypto'
 import type { Request } from 'express'
+import { nyDateISO, techCalendarBounds } from '../shared/format.ts'
 import type { StoreData } from '../shared/types.ts'
+import { stripHome } from '../shared/homePrivacy.ts'
+import { scopeDispatcher } from './dispatchScope.ts'
+import { stripMbSync } from './mbSync.ts'
+import { sampleDataOn } from './sampleData.ts'
 
 export type Viewer = {
-  role: 'owner' | 'office' | 'technician'
+  role: 'owner' | 'office' | 'dispatcher' | 'technician'
   techId: string | null
   name: string
   userId?: string
@@ -14,11 +19,27 @@ export function isOfficeRole(role: string | null | undefined) {
   return role === 'owner' || role === 'office'
 }
 
+export function isDispatchRole(role: string | null | undefined) {
+  return role === 'owner' || role === 'office' || role === 'dispatcher'
+}
+
+export function dispatchOnly() {
+  const viewer = currentViewer()
+  if (viewer && !isDispatchRole(viewer.role)) throw new AccessError(403, 'The office handles that.')
+}
+
+export function financeOnly() {
+  const viewer = currentViewer()
+  if (viewer?.role === 'dispatcher') throw new AccessError(403, 'The dispatcher cannot open money.')
+}
+
 export class AccessError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  email?: string
+  constructor(status: number, message: string, email?: string) {
     super(message)
     this.status = status
+    this.email = email
   }
 }
 
@@ -33,7 +54,7 @@ export function currentViewer(): Viewer | null {
 }
 
 export type AuthPlan = {
-  mode: 'demo' | 'local' | 'accounts' | 'google'
+  mode: 'demo' | 'local' | 'accounts' | 'google' | 'unconfigured'
   ready: boolean
   missing: string[]
   issuer: string
@@ -43,7 +64,17 @@ export type AuthPlan = {
 }
 
 export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
-  const mode = env.AUTH_MODE === 'local' ? 'local' : env.AUTH_MODE === 'accounts' ? 'accounts' : env.AUTH_MODE === 'google' ? 'google' : 'demo'
+  const googleReady = Boolean(env.GOOGLE_CLIENT_ID?.trim() && env.GOOGLE_CLIENT_SECRET?.trim())
+  const sampleOn = (env.SAMPLE_DATA ?? 'on').trim().toLowerCase() !== 'off'
+  const authMode = (env.AUTH_MODE ?? '').trim().toLowerCase()
+  const googleSwitch = authMode === 'google'
+  const mode = sampleOn && !googleSwitch
+    ? (authMode === 'local' ? 'local' : authMode === 'accounts' ? 'accounts' : 'demo')
+    : !sampleOn && !googleReady
+      ? 'unconfigured'
+      : googleSwitch || googleReady
+        ? 'google'
+        : 'demo'
   const issuer = env.AUTH_ISSUER?.trim() ?? ''
   const audience = env.AUTH_AUDIENCE?.trim() ?? ''
   const jwksUrl = env.AUTH_JWKS_URL?.trim() ?? ''
@@ -60,10 +91,12 @@ export function authPlan(env: NodeJS.ProcessEnv = process.env): AuthPlan {
   if (mode === 'google') {
     if (!env.GOOGLE_CLIENT_ID?.trim()) missing.push('GOOGLE_CLIENT_ID')
     if (!env.GOOGLE_CLIENT_SECRET?.trim()) missing.push('GOOGLE_CLIENT_SECRET')
+    if ((env.SESSION_SECRET?.trim() ?? '').length < 16) missing.push('SESSION_SECRET')
+    if (!(env.OWNER_GOOGLE_EMAILS ?? '').split(',').some((email) => email.trim().includes('@'))) missing.push('OWNER_GOOGLE_EMAILS')
   }
   return {
     mode,
-    ready: mode !== 'demo' && missing.length === 0,
+    ready: mode !== 'demo' && mode !== 'unconfigured' && missing.length === 0,
     missing,
     issuer,
     audience,
@@ -125,11 +158,11 @@ export async function verifyAccessToken(
   if (!audiences.includes(plan.audience)) throw new AccessError(401, 'Sign-in token is for a different app.')
   const expires = Number(claims.exp)
   if (!Number.isFinite(expires) || expires * 1000 <= Date.now()) throw new AccessError(401, 'Sign-in token has expired.')
-  const role = claims.role === 'owner' ? 'owner' : claims.role === 'office' ? 'office' : claims.role === 'technician' ? 'technician' : null
-  if (!role) throw new AccessError(401, 'Sign-in token needs a role of owner, office, or technician.')
+  const role = claims.role === 'owner' ? 'owner' : claims.role === 'office' ? 'office' : claims.role === 'dispatcher' ? 'dispatcher' : claims.role === 'technician' ? 'technician' : null
+  if (!role) throw new AccessError(401, 'Sign-in token needs a role of owner, office, dispatcher, or technician.')
   const techId = typeof claims.techId === 'string' && claims.techId ? claims.techId : null
   if (role === 'technician' && !techId) throw new AccessError(401, 'A technician sign-in needs a techId.')
-  const name = typeof claims.name === 'string' && claims.name ? claims.name : role === 'technician' ? 'Technician' : 'Office'
+  const name = typeof claims.name === 'string' && claims.name ? claims.name : role === 'technician' ? 'Technician' : role === 'dispatcher' ? 'Naomi' : 'Office'
   return { role, techId, name }
 }
 
@@ -153,9 +186,17 @@ export function ownerOnly() {
   if (viewer && viewer.role !== 'owner') throw new AccessError(403, 'Only the owner can open that.')
 }
 
+export function optimizeOnly() {
+  const viewer = currentViewer()
+  if (viewer && viewer.role !== 'owner' && viewer.role !== 'dispatcher') {
+    throw new AccessError(403, 'Only the owner or dispatcher can optimize a route.')
+  }
+}
+
 export function ownJob(data: StoreData, jobId: string) {
   const viewer = currentViewer()
   if (!viewer || isOfficeRole(viewer.role)) return
+  if (!viewer.techId) throw new AccessError(403, 'That job is assigned to someone else.')
   const job = data.jobs.find((entry) => entry.id === jobId)
   if (job && job.techId !== viewer.techId) throw new AccessError(403, 'That job is assigned to someone else.')
 }
@@ -173,9 +214,11 @@ export function ownEstimate(techId: string | null) {
 }
 
 export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
+  if (viewer.role === 'dispatcher') return stripMbSync(scopeDispatcher(data))
   if (isOfficeRole(viewer.role)) {
-    return {
+    const office = {
       ...data,
+      techs: viewer.role === 'owner' ? data.techs : data.techs.map(stripHome),
       users: [],
       sessions: [],
       auditLog: viewer.role === 'owner' ? (data.auditLog ?? []) : [],
@@ -183,40 +226,48 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
       tapAttempts: [],
       surchargeRefunds: data.surchargeRefunds ?? [],
     }
+    return stripMbSync(office)
   }
-  const jobs = data.jobs.filter((job) => job.techId === viewer.techId)
+  const window = sampleDataOn() ? null : techCalendarBounds(nyDateISO())
+  const techId = viewer.techId
+  const jobs = techId ? data.jobs.filter((job) => job.techId === techId && job.status !== 'cancelled' && (!window || (job.date >= window.start && job.date <= window.end))) : []
   const jobIds = new Set(jobs.map((job) => job.id))
-  const estimates = data.estimates.filter((estimate) => estimate.techId === viewer.techId)
+  const estimates = techId ? data.estimates.filter((estimate) => estimate.techId === techId) : []
   const customerIds = new Set<string>([
     ...jobs.map((job) => job.customerId),
     ...estimates.map((estimate) => estimate.customerId),
   ])
-  return {
+  const scoped: StoreData = {
     ...data,
-    techs: data.techs.map((tech) => (
-      tech.id === viewer.techId ? tech : { ...tech, phone: '', commissionRate: 0 }
-    )),
+    techs: techId ? data.techs.filter((tech) => tech.id === techId) : [],
     customers: data.customers.filter((customer) => customerIds.has(customer.id)),
     jobs,
     payments: data.payments.filter((payment) => jobIds.has(payment.jobId)),
     links: data.links.filter((link) => jobIds.has(link.jobId)),
     messages: data.messages.filter((message) => jobIds.has(message.jobId)),
     estimates,
-    timeEntries: data.timeEntries.filter((entry) => entry.techId === viewer.techId),
+    timeEntries: [],
     reviews: data.reviews.filter((review) => jobIds.has(review.jobId)),
-    payouts: data.payouts.filter((payout) => payout.techId === viewer.techId),
+    payouts: techId ? data.payouts.filter((payout) => payout.techId === techId) : [],
+    payoutWeeks: techId ? (data.payoutWeeks ?? []).filter((row) => row.techId === techId) : [],
+    cashHandoffs: techId ? (data.cashHandoffs ?? []).filter((row) => row.techId === techId) : [],
+    settlements: [],
     photos: data.photos.filter((photo) => jobIds.has(photo.jobId)),
     invoices: (data.invoices ?? []).filter((invoice) => jobIds.has(invoice.jobId)),
+    changeOrders: (data.changeOrders ?? []).filter((order) => jobIds.has(order.jobId)),
+    documentSends: (data.documentSends ?? []).filter((row) => jobIds.has(row.jobId)),
     activity: data.activity.filter((entry) => entry.jobId != null && jobIds.has(entry.jobId)),
     crmOutbox: (data.crmOutbox ?? []).filter((event) => event.jobId != null && jobIds.has(event.jobId)),
     unmatchedPayments: [],
+    unmatchedZelle: [],
+    zelleAlerts: [],
     surchargeRefunds: [],
     auditLog: [],
     calendarOutbox: (data.calendarOutbox ?? []).filter((entry) => jobIds.has(entry.jobId)),
     users: [],
     sessions: [],
     googleAllowlist: [],
-    payRuleLog: (data.payRuleLog ?? []).filter((entry) => entry.techId === viewer.techId),
+    payRuleLog: techId ? (data.payRuleLog ?? []).filter((entry) => entry.techId === techId) : [],
     zipMoves: [],
     crmLinks: [],
     processedWebhooks: [],
@@ -224,4 +275,5 @@ export function scopeStore(data: StoreData, viewer: Viewer): StoreData {
     tapAttempts: [],
     syncPlan: [],
   }
+  return stripMbSync(scoped)
 }

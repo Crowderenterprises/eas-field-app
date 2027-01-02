@@ -1,3 +1,4 @@
+import { needsGeocode } from './routeMap.ts'
 import type { Customer, JobPayState, JobStatus, PayMethod } from './types.ts'
 
 export const TZ = 'America/New_York'
@@ -65,7 +66,26 @@ export function timestampNY(isoDate: string, hour: number, minute: number): stri
     const ny = nyDateTime(dt)
     if (ny.date === isoDate && ny.hour === hour && ny.minute === minute) return dt.toISOString()
   }
+  // DST spring-forward gap (e.g. 02:xx on spring-forward Sunday): advance to the next valid hour.
+  if (hour >= 0 && hour < 23) {
+    for (let utcHour = -12; utcHour <= 36; utcHour++) {
+      const dt = new Date(Date.UTC(y, m - 1, d, utcHour, minute, 0))
+      const ny = nyDateTime(dt)
+      if (ny.date === isoDate && ny.hour === hour + 1 && ny.minute === minute) return dt.toISOString()
+    }
+  }
   throw new Error(`Could not place ${isoDate} ${hour}:${minute} in New York time`)
+}
+
+export function pilotWeekBounds(today: string): { start: string; end: string } {
+  const thisWeek = weekRange(today)
+  return { start: addDays(thisWeek.start, -7), end: thisWeek.end }
+}
+
+/** Technicians can open last week, this week, and next week. */
+export function techCalendarBounds(today: string): { start: string; end: string } {
+  const thisWeek = weekRange(today)
+  return { start: addDays(thisWeek.start, -7), end: addDays(thisWeek.end, 7) }
 }
 
 export function weekRange(isoDate: string): { start: string; end: string } {
@@ -129,27 +149,24 @@ export function formatAddress(c: Pick<Customer, 'line1' | 'city' | 'state' | 'zi
   return `${c.line1}, ${c.city}, ${c.state} ${c.zip}`
 }
 
-export function directionLinks(address: string): { google: string; apple: string; waze: string } {
+export function directionLinks(address: string, point?: { lat?: number | null; lng?: number | null }): { google: string; apple: string; waze: string } {
   const q = encodeURIComponent(address)
+  const lat = point?.lat
+  const lng = point?.lng
+  const known = typeof lat === 'number' && typeof lng === 'number' && !needsGeocode(lat, lng)
   return {
     google: `https://www.google.com/maps/dir/?api=1&destination=${q}`,
     apple: `https://maps.apple.com/?daddr=${q}`,
-    waze: `https://waze.com/ul?q=${q}&navigate=yes`,
+    waze: known ? `https://waze.com/ul?ll=${lat},${lng}&navigate=yes` : `https://waze.com/ul?q=${q}&navigate=yes`,
   }
-}
-
-export function elapsedLabel(inAt: string, outAt: string | null, now = Date.now()): string {
-  const end = outAt ? new Date(outAt).getTime() : now
-  const mins = Math.max(0, Math.floor((end - new Date(inAt).getTime()) / 60_000))
-  const h = Math.floor(mins / 60)
-  return `${h}h ${String(mins % 60).padStart(2, '0')}m`
 }
 
 export const STATUS_LABEL: Record<JobStatus, string> = {
   scheduled: 'Scheduled',
   on_my_way: 'On my way',
-  started: 'Started',
+  started: 'In progress',
   completed: 'Completed',
+  cancelled: 'Cancelled',
 }
 
 export const NEXT_STATUS: Record<JobStatus, JobStatus | null> = {
@@ -157,6 +174,7 @@ export const NEXT_STATUS: Record<JobStatus, JobStatus | null> = {
   on_my_way: 'started',
   started: 'completed',
   completed: null,
+  cancelled: null,
 }
 
 export const PREV_STATUS: Record<JobStatus, JobStatus | null> = {
@@ -164,6 +182,7 @@ export const PREV_STATUS: Record<JobStatus, JobStatus | null> = {
   on_my_way: 'scheduled',
   started: 'on_my_way',
   completed: 'started',
+  cancelled: null,
 }
 
 export const PAY_LABEL: Record<JobPayState, string> = {
@@ -172,6 +191,7 @@ export const PAY_LABEL: Record<JobPayState, string> = {
   pending: 'Zelle pending',
   partial: 'Partial',
   paid: 'Paid',
+  unknown: 'payment unknown (imported)',
 }
 
 export const METHOD_LABEL: Record<PayMethod, string> = {
@@ -180,6 +200,7 @@ export const METHOD_LABEL: Record<PayMethod, string> = {
   apple_pay: 'Apple Pay (TEST)',
   google_pay: 'Google Pay (TEST)',
   zelle: 'Zelle',
+  cash: 'Cash',
   ach: 'US bank account (TEST)',
   klarna: 'Klarna (TEST)',
   affirm: 'Affirm (TEST)',

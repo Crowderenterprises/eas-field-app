@@ -12,10 +12,13 @@ export type GoogleProfile = {
 }
 
 export function googleAllowedEmails(env: NodeJS.ProcessEnv = process.env): string[] {
-  return (env.GOOGLE_ALLOWED_EMAILS ?? '')
-    .split(',')
+  return [...(env.GOOGLE_ALLOWED_EMAILS ?? '').split(','), env.DISPATCHER_GOOGLE_EMAIL ?? '']
     .map((email) => email.trim().toLowerCase())
     .filter(Boolean)
+}
+
+export function dispatcherGoogleEmail(env: NodeJS.ProcessEnv = process.env) {
+  return (env.DISPATCHER_GOOGLE_EMAIL ?? '').trim().toLowerCase()
 }
 
 export function googleStartUrl(input: { clientId: string; redirectUri: string; state: string }) {

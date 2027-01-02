@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { surchargeConfirmText } from '../shared/billing.ts'
-import { money, round2 } from '../shared/format.ts'
-import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, STRIPE_PAYMENT_METHOD_ORDER } from '../shared/payMethods.ts'
+import { round2 } from '../shared/format.ts'
+import { EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES, EXPRESS_CHECKOUT_WALLETS, PAYMENT_ELEMENT_OPTIONS } from '../shared/payMethods.ts'
 import { post } from './api.ts'
+import { CreditSurchargeConfirm } from './surchargeNotice.tsx'
 
 type PayView = {
   balance: number
   surchargePercent?: number
+  disclosureVisible?: boolean
 }
 
 type Quote = {
@@ -14,6 +15,8 @@ type Quote = {
   clientSecret: string
   funding: string
   method: string
+  country?: string
+  disclosureVisible?: boolean
   surcharge: number
   surchargePercent: number
   tip: number
@@ -21,9 +24,15 @@ type Quote = {
   total: number
 }
 
+type StripeElement = {
+  mount: (node: HTMLElement) => void
+  unmount: () => void
+  on?: (event: string, handler: (payload?: { paymentFailed?: (input?: { reason?: string }) => void; availablePaymentMethods?: Record<string, boolean> | null }) => void) => void
+}
+
 type StripeElements = {
   submit: () => Promise<{ error?: { message?: string } }>
-  create: (kind: 'payment', options?: { paymentMethodOrder?: string[]; excludedPaymentMethodTypes?: string[] }) => { mount: (node: HTMLElement) => void; unmount: () => void }
+  create: (kind: 'payment' | 'expressCheckout', options?: Record<string, unknown>) => StripeElement
 }
 
 type StripeLike = {
@@ -73,13 +82,16 @@ export function StripePay({
   onProcessing: () => void
 }) {
   const mountRef = useRef<HTMLDivElement | null>(null)
+  const expressRef = useRef<HTMLDivElement | null>(null)
   const stripeRef = useRef<StripeLike | null>(null)
   const elementsRef = useRef<StripeElements | null>(null)
+  const expressWait = useRef<{ resolve: () => void; fail: (reason?: string) => void } | null>(null)
   const [ready, setReady] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [quote, setQuote] = useState<Quote | null>(null)
   const [tokenId, setTokenId] = useState('')
+  const [wallets, setWallets] = useState<'checking' | 'available' | 'unavailable'>('checking')
 
   useEffect(() => {
     let cancel = false
@@ -93,19 +105,70 @@ export function StripePay({
         currency: 'usd',
         excludedPaymentMethodTypes: [...EXCLUDED_STRIPE_PAYMENT_METHOD_TYPES],
       })
-      const payment = elements.create('payment', {
-        paymentMethodOrder: [...STRIPE_PAYMENT_METHOD_ORDER],
-      })
+      const payment = elements.create('payment', { ...PAYMENT_ELEMENT_OPTIONS })
       payment.mount(mountRef.current)
+      let express: StripeElement | null = null
+      try {
+        express = elements.create('expressCheckout', {
+          buttonHeight: 52,
+          paymentMethods: { ...EXPRESS_CHECKOUT_WALLETS },
+        })
+        if (expressRef.current) express.mount(expressRef.current)
+        express.on?.('ready', (event) => {
+          const methods = event?.availablePaymentMethods
+          const available = Boolean(methods && (methods.applePay || methods.googlePay))
+          if (!cancel) setWallets(available ? 'available' : 'unavailable')
+        })
+        express.on?.('confirm', (event) => {
+          void (async () => {
+            try {
+              const submitted = await elements.submit()
+              if (submitted.error) throw new Error(submitted.error.message || 'Check the payment details.')
+              const created = await stripe.createConfirmationToken({ elements })
+              if (created.error || !created.confirmationToken?.id) throw new Error(created.error?.message || 'Stripe did not return the payment method.')
+              const next = await post<Quote>(`/api/pay/${token}/intent/quote`, { confirmationTokenId: created.confirmationToken.id, tip })
+              setTokenId(created.confirmationToken.id)
+              setQuote(next)
+              if (next.surcharge > 0) {
+                await new Promise<void>((resolve, reject) => {
+                  expressWait.current = { resolve, fail: (reason) => reject(new Error(reason || 'Payment canceled.')) }
+                })
+              }
+              const result = await post<{ paid?: boolean; requiresAction?: boolean; clientSecret?: string }>(`/api/pay/${token}/intent/confirm`, {
+                paymentIntentId: next.paymentIntentId,
+                confirmationTokenId: created.confirmationToken.id,
+              })
+              if (result.requiresAction && result.clientSecret) {
+                const action = await stripe.handleNextAction({ clientSecret: result.clientSecret })
+                if (action.error) throw new Error(action.error.message || 'That payment needs another step.')
+                const finished = await post<{ paid?: boolean }>(`/api/pay/${token}/intent/finish`, { paymentIntentId: next.paymentIntentId })
+                if (finished.paid) onPaid()
+                else onProcessing()
+              } else if (result.paid) onPaid()
+              else onProcessing()
+              expressWait.current = null
+            } catch (err) {
+              event?.paymentFailed?.({ reason: 'fail' })
+              setError(err instanceof Error ? err.message : 'Could not finish that wallet payment.')
+            }
+          })()
+        })
+      } catch {
+        express = null
+        if (!cancel) setWallets('unavailable')
+      }
       stripeRef.current = stripe
       elementsRef.current = elements
       setReady(true)
-      return () => payment.unmount()
+      return () => {
+        express?.unmount()
+        payment.unmount()
+      }
     }).catch((err: Error) => {
       if (!cancel) setError(err.message)
     })
     return () => { cancel = true }
-  }, [publishableKey, tip, view.balance])
+  }, [publishableKey, tip, view.balance, token, onPaid, onProcessing])
 
   async function review() {
     const stripe = stripeRef.current
@@ -147,7 +210,10 @@ export function StripePay({
       }
       if (result.paid) onPaid()
       else onProcessing()
+      expressWait.current?.resolve()
+      expressWait.current = null
     } catch (err) {
+      expressWait.current?.fail(err instanceof Error ? err.message : 'Could not confirm that payment.')
       setError(err instanceof Error ? err.message : 'Could not confirm that payment.')
     } finally {
       setPending(false)
@@ -155,31 +221,28 @@ export function StripePay({
   }
 
   return (
-    <section className="card stack" data-testid="stripe-element">
-      <strong>Stripe test checkout</strong>
-      <p className="small muted">Pay over time with Affirm or Klarna. The credit-card fee is shown after the card type is known, and before you confirm.</p>
-      <div ref={mountRef} />
+    <section className="stack" data-testid="stripe-element">
+      {wallets === 'available' && <p className="pay-express-label">Pay with Apple Pay / Google Pay</p>}
+      <div ref={expressRef} data-testid="express-checkout" hidden={wallets === 'unavailable'} />
+      <p className="small muted" data-testid="pay-card-fallback">{wallets === 'available' ? 'Or pay with a card. Pay over time with Affirm or Klarna.' : 'Pay with a card. Pay over time with Affirm or Klarna.'}</p>
+      <div ref={mountRef} data-testid="payment-element" />
       {!quote && (
         <button className="btn" type="button" data-testid="stripe-review" disabled={!ready || pending} onClick={() => void review()}>
           Review total
         </button>
       )}
       {quote && (
-        <>
-          <div className="between"><span>Job amount</span><span className="money">{money(quote.balance)}</span></div>
-          {quote.surcharge > 0 && (
-            <div className="between" data-testid="card-surcharge"><span>{surchargeConfirmText(quote.surcharge, quote.surchargePercent)}</span><span className="money">{money(quote.surcharge)}</span></div>
-          )}
-          <div className="between"><span>Tip</span><span className="money">{money(quote.tip)}</span></div>
-          <div className="between"><strong>Total to pay</strong><strong className="money">{money(quote.total)}</strong></div>
-          <p className="small muted">
-            {quote.funding === 'credit'
-              ? 'This fee applies to the credit card only. You can go back and choose another way to pay.'
-              : 'No card fee on this payment method.'}
-          </p>
-          <button className="btn" type="button" data-testid="stripe-confirm" disabled={pending} onClick={() => void confirm()}>Confirm payment</button>
-          <button className="btn secondary" type="button" disabled={pending} onClick={() => setQuote(null)}>Choose another way to pay</button>
-        </>
+        <CreditSurchargeConfirm
+          visible={view.disclosureVisible || quote.disclosureVisible}
+          surcharge={quote.surcharge}
+          amount={quote.balance + quote.tip}
+          total={quote.total}
+          funding={quote.funding}
+          country={quote.country}
+          pending={pending}
+          onPay={() => void confirm()}
+          onOther={() => { expressWait.current?.fail('Payment canceled.'); expressWait.current = null; setQuote(null) }}
+        />
       )}
       {error && <p className="error">{error}</p>}
     </section>

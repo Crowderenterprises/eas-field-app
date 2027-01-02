@@ -1,15 +1,21 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
-import { surchargeReceiptLabel } from '../shared/billing.ts'
 import { money } from '../shared/format.ts'
+import { lineAmount } from '../shared/selectors.ts'
 import { api } from './api.ts'
+import { InvoiceNote, InvoicePaidLines, ReceiptSurchargeLines } from './surchargeNotice.tsx'
 import { Logo, usePage } from './ui.tsx'
+import { InvoiceSignatures } from './invoiceSignatures.tsx'
 
 export type InvoiceView = {
   id: string
   number: string
+  jobCode?: string
   customerName: string
-  lines: { name: string; price: number }[]
+  lines: { name: string; price: number; description?: string }[]
+  originalLines?: { name: string; price: number; description?: string }[]
+  changeOrders?: { number: number; status: string; added: { name: string; price: number; detail?: string }[]; removed: { name: string; price: number; detail?: string }[]; changed: { name: string; detail: string }[]; newTotal: number }[]
+  paymentsReceived?: { amount: number; method: string; createdAt: string; reference: string }[]
   balance: number
   surcharge: number
   surchargePercent: number
@@ -20,6 +26,8 @@ export type InvoiceView = {
   signatureName: string
   signatureDataUrl: string
   signedAt: string | null
+  estimateNumber?: string
+  changeOrderSignatures?: { number: number; name: string; signedAt: string | null; signatureDataUrl: string }[]
   delivery: 'would_send' | 'suppressed'
   preview: string
   createdAt: string
@@ -30,38 +38,69 @@ export type InvoiceView = {
   legalName: string
   reviewUrl?: string
   showReview?: boolean
+  disclosureVisible?: boolean
+  paid?: boolean
 }
 
-export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
+export function InvoiceDocument({ invoice, asReceipt = false }: { invoice: InvoiceView; asReceipt?: boolean }) {
   return (
     <article className="receipt invoice-sheet" data-testid="invoice-sheet">
       <p className="tiny">Invoice {invoice.number}</p>
+      {invoice.jobCode ? <p className="tiny" data-testid="invoice-job-code">Job {invoice.jobCode}</p> : null}
       <Logo small />
       <strong>{invoice.business}</strong>
       <p className="muted">{invoice.legalName}</p>
       <p>{invoice.customerName}</p>
-      {invoice.lines.map((line) => (
-        <div className="between" key={line.name}>
-          <span>{line.name}</span>
-          <span className="money">{money(line.price)}</span>
+      <p className="tiny">Original items</p>
+      {(invoice.originalLines?.length ? invoice.originalLines : invoice.lines).map((line) => (
+        <div key={`orig-${line.name}`}>
+          <div className="between">
+            <span>{line.name}</span>
+            <span className="money">{money(lineAmount(line))}</span>
+          </div>
+          {line.description ? <p className="small muted keep-lines">{line.description}</p> : null}
         </div>
       ))}
-      <div className="between"><span>Job amount</span><span className="money">{money(invoice.balance)}</span></div>
-      {invoice.surcharge > 0 && (
-        <div className="between"><span>{surchargeReceiptLabel(invoice.surchargePercent, invoice.surcharge)}</span></div>
+      {(invoice.changeOrders ?? []).map((order) => (
+        <div className="stack" key={order.number}>
+          <p className="tiny">Change order CO{order.number} · {order.status}</p>
+          {order.added.map((row) => (
+            <div key={`add-${order.number}-${row.name}`}>
+              <div className="between"><span>Added {row.name}</span><span className="money">{money(row.price)}</span></div>
+              {row.detail ? <p className="small muted keep-lines">{row.detail}</p> : null}
+            </div>
+          ))}
+          {order.removed.map((row) => (
+            <div key={`rem-${order.number}-${row.name}`}>
+              <div className="between"><span>Removed {row.name}</span><span className="money">{money(row.price)}</span></div>
+              {row.detail ? <p className="small muted keep-lines">{row.detail}</p> : null}
+            </div>
+          ))}
+          {order.changed.map((row) => <p className="small keep-lines" key={`chg-${order.number}-${row.name}`}>Changed {row.name}: {row.detail}</p>)}
+          <div className="between"><span>New total</span><span className="money">{money(order.newTotal)}</span></div>
+        </div>
+      ))}
+      {(invoice.paymentsReceived ?? []).map((payment) => (
+        <div className="between" key={payment.reference}>
+          <span>Payment received · {payment.method}</span>
+          <span className="money">{money(payment.amount)}</span>
+        </div>
+      ))}
+      {!invoice.paid && <InvoiceNote visible={invoice.disclosureVisible} />}
+      {invoice.disclosureVisible && invoice.paid && invoice.surcharge > 0 ? (
+        asReceipt
+          ? <ReceiptSurchargeLines visible amount={invoice.balance} surcharge={invoice.surcharge} total={invoice.total} />
+          : <InvoicePaidLines visible amount={invoice.balance} surcharge={invoice.surcharge} total={invoice.total} />
+      ) : (
+        <>
+          <div className="between"><span>Job amount</span><span className="money">{money(invoice.balance)}</span></div>
+          <div className="between"><span>Tip</span><span className="money">{money(invoice.tip)}</span></div>
+          <div className="between"><strong>Total</strong><strong className="money">{money(invoice.total)}</strong></div>
+        </>
       )}
-      <div className="between"><span>Tip</span><span className="money">{money(invoice.tip)}</span></div>
-      <div className="between"><strong>Total</strong><strong className="money">{money(invoice.total)}</strong></div>
       <p>{invoice.methodLabel}{invoice.last4 ? ` · ending ${invoice.last4}` : ''}</p>
       <p className="muted">{new Date(invoice.createdAt).toLocaleString()}</p>
-      {invoice.signatureDataUrl ? (
-        <div className="stack">
-          <p>Signed by {invoice.signatureName}{invoice.signedAt ? ` · ${new Date(invoice.signedAt).toLocaleString()}` : ''}</p>
-          <img className="sign-image" src={invoice.signatureDataUrl} alt={`Signature of ${invoice.signatureName}`} />
-        </div>
-      ) : (
-        <p className="muted">No pay-page signature on file.</p>
-      )}
+      <InvoiceSignatures name={invoice.signatureName} image={invoice.signatureDataUrl} signedAt={invoice.signedAt} changeOrders={invoice.changeOrderSignatures} />
       {invoice.photos.length > 0 && (
         <div className="invoice-photos">
           {invoice.photos.map((photo) => (
@@ -74,7 +113,7 @@ export function InvoiceDocument({ invoice }: { invoice: InvoiceView }) {
       )}
       <p data-testid="invoice-preview">{invoice.preview}</p>
       <p className="small">{invoice.phone}<br />{invoice.email}</p>
-      {invoice.showReview && invoice.reviewUrl && (
+      {asReceipt && invoice.showReview && invoice.reviewUrl && (
         <a className="btn" href={invoice.reviewUrl} target="_blank" rel="noreferrer">Leave us a review</a>
       )}
       <button className="btn secondary" type="button" onClick={() => window.print()}>Print invoice</button>

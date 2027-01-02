@@ -12,6 +12,7 @@ import type { StoreData } from '../shared/types.ts'
 import { clearKeyCache, scopeStore, verifyAccessToken } from './access.ts'
 import { createApp } from './app.ts'
 import { highlevel, type CrmPayload } from './adapters.ts'
+import { withGoliveDbLock } from './goliveDbLock.ts'
 import { openDatabase, readAppDocument, sanitizeDbError, writeAppDocument, type Db } from './postgres.ts'
 import { createSeed } from './seed.ts'
 import { Store } from './store.ts'
@@ -95,7 +96,9 @@ describe('go-live preparation', { concurrency: false }, () => {
     assert.equal(marcus.jobs.some((job) => job.id === 'job_helen'), false)
     assert.equal(marcus.users.length, 0)
     assert.equal(marcus.sessions.length, 0)
-    assert.equal(marcus.techs.find((tech) => tech.id === 'tech_alicia')?.commissionRate, 0)
+    assert.deepEqual(marcus.techs.map((tech) => tech.id), ['tech_marcus'])
+    assert.equal(JSON.stringify(marcus).includes('Alicia'), false)
+    assert.equal(JSON.stringify(marcus).includes('Devin'), false)
     const owner = scopeStore(data, { role: 'owner', techId: null, name: 'Office' })
     assert.equal(owner.jobs.length, data.jobs.length)
     assert.equal(owner.users.length, 0)
@@ -411,32 +414,34 @@ describe('go-live preparation', { concurrency: false }, () => {
       t.skip('Set GOLIVE_TEST_DATABASE_URL to exercise a real database. The app stays on the JSON file until DATABASE_URL is set.')
       return
     }
-    const db = await openDatabase(url)
-    await db.query('DROP TABLE IF EXISTS app_document')
-    await db.query('DROP TABLE IF EXISTS schema_migrations')
-    await db.end()
-    const previous = process.env.DATABASE_URL
-    process.env.DATABASE_URL = url
-    const dir = mkdtempSync(path.join(tmpdir(), 'eas-pg-'))
-    const file = path.join(dir, 'store.json')
-    let first: Store | undefined
-    let second: Store | undefined
-    try {
-      first = await Store.open(file)
-      await first.setStatus('job_priya', 'completed')
-      assert.equal(existsSync(file), false)
-      second = await Store.open(file)
-      const again = await second.bootstrap()
-      const job = again.jobs.find((entry) => entry.id === 'job_priya')
-      assert.equal(job?.status, 'completed')
-      assert.equal(again.settings.zelleContact, ZELLE.tag)
-      assert.ok(again.crmOutbox.some((event) => event.kind === 'job_completed' && event.reason === 'not_configured'))
-    } finally {
-      await first?.close()
-      await second?.close()
-      if (previous == null) delete process.env.DATABASE_URL
-      else process.env.DATABASE_URL = previous
-    }
+    await withGoliveDbLock(async () => {
+      const db = await openDatabase(url)
+      await db.query('DROP TABLE IF EXISTS app_document')
+      await db.query('DROP TABLE IF EXISTS schema_migrations')
+      await db.end()
+      const previous = process.env.DATABASE_URL
+      process.env.DATABASE_URL = url
+      const dir = mkdtempSync(path.join(tmpdir(), 'eas-pg-'))
+      const file = path.join(dir, 'store.json')
+      let first: Store | undefined
+      let second: Store | undefined
+      try {
+        first = await Store.open(file)
+        await first.setStatus('job_priya', 'completed')
+        assert.equal(existsSync(file), false)
+        second = await Store.open(file)
+        const again = await second.bootstrap()
+        const job = again.jobs.find((entry) => entry.id === 'job_priya')
+        assert.equal(job?.status, 'completed')
+        assert.equal(again.settings.zelleContact, ZELLE.tag)
+        assert.ok(again.crmOutbox.some((event) => event.kind === 'job_completed' && event.reason === 'not_configured'))
+      } finally {
+        await first?.close()
+        await second?.close()
+        if (previous == null) delete process.env.DATABASE_URL
+        else process.env.DATABASE_URL = previous
+      }
+    })
   })
 
   test('logo rules keep the real proportions', () => {

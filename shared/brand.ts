@@ -45,4 +45,4 @@ export function normalizeZelleSettings<T extends { zelleName: string; zelleConta
   return changed
 }
 
-export const PHOTO_LABELS = ['Equipment', 'Vents', 'Coil', 'Chimney', 'Dryer vent', 'Finished'] as const
+export const PHOTO_LABELS = ['Equipment', 'Vents', 'Coil', 'Chimney', 'Flue', 'Dryer vent', 'Finished'] as const

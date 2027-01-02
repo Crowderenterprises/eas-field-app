@@ -3,7 +3,8 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
-  build: { sourcemap: false, outDir: 'dist' },
+  // MapLibre's worker uses ||= . Vite's default es2020 minify lowers that into an undeclared variable.
+  build: { sourcemap: false, outDir: 'dist', target: 'es2022' },
   server: {
     host: '0.0.0.0',
     port: 5173,

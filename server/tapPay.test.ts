@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
-import { creditSurchargeAmount, surchargePlanFromEnv } from '../shared/billing.ts'
+import { fileURLToPath } from 'node:url'
 import { jobMoney } from '../shared/selectors.ts'
-import { tapReference } from '../shared/tapPay.ts'
+import { androidTerminalIntent, STRIPE_TERMINAL_APP_STORE, terminalIosUrl } from '../shared/stripeApps.ts'
+import { tapDescription, tapReference } from '../shared/tapPay.ts'
 import type { Job, StoreData } from '../shared/types.ts'
 import { createApp } from './app.ts'
 
@@ -86,19 +87,64 @@ function balanceOf(boot: Record<string, unknown>, jobId: string) {
   return jobMoney(data, job).balance
 }
 
+describe('stripe terminal open links and description', () => {
+  test('builds a short description and keeps the iPhone link configurable', () => {
+    const description = tapDescription({
+      jobId: 'job_helen',
+      customerName: 'Helen Cho',
+      services: ['Air duct cleaning', 'Dryer vent'],
+      date: '2026-12-26',
+    })
+    assert.equal(description, 'EAS-helen | Helen Cho | Air duct cleaning, Dryer vent | 12/26')
+    assert.equal(description.includes('470'), false)
+    assert.ok(description.length <= 200)
+    const long = tapDescription({
+      jobId: 'job_helen',
+      customerName: 'Helen Cho',
+      services: ['Air duct cleaning', 'Dryer vent cleaning', 'UV light', 'AC coil cleaning', 'Chimney cap', 'Chimney sweep', 'Dryer vent brush', 'Return vent cleaning', 'Supply vent cleaning', 'Extra one', 'Extra two'],
+      date: '2026-12-26',
+    })
+    assert.ok(long.length <= 200)
+    assert.match(long, /\+\d+ more/)
+    assert.equal(androidTerminalIntent(), 'intent://#Intent;package=com.stripe.standalonepos.android;S.browser_fallback_url=https%3A%2F%2Fplay.google.com%2Fstore%2Fapps%2Fdetails%3Fid%3Dcom.stripe.standalonepos.android;end')
+    assert.equal(terminalIosUrl(''), STRIPE_TERMINAL_APP_STORE)
+    assert.equal(terminalIosUrl('stripe://'), 'stripe://')
+    assert.equal(terminalIosUrl('javascript:alert(1)'), STRIPE_TERMINAL_APP_STORE)
+  })
+
+  test('the tap screen keeps the big amount and drops Copy amount', () => {
+    const screen = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'flows.tsx'), 'utf8')
+    assert.match(screen, /data-testid="tap-stripe-amount"/)
+    assert.match(screen, /data-testid="tap-copy-description"/)
+    assert.match(screen, /data-testid="tap-open-stripe-app"/)
+    assert.match(screen, /In Terminal: type the amount shown above, paste into Description, then Charge\./)
+    assert.equal(screen.includes('tap-copy-amount'), false)
+    assert.equal(screen.includes('Copy amount'), false)
+    assert.equal(screen.includes('Copied the amount.'), false)
+  })
+})
+
 describe('stripe app tap to pay matching', { concurrency: false }, () => {
   test('an EAS reference matches the open job and finalizes the invoice', async () => {
     await withWebhook(async (base, send) => {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       assert.equal(tapReference('job_helen'), 'EAS-helen')
       const before = await j(`${base}/api/bootstrap`)
       const balance = balanceOf(before.body, 'job_helen')
       assert.equal(balance, 478)
-      const matched = await send(presentIntent({ id: 'pi_tap_ref_helen', amount: balance, description: 'On site EAS-helen', funding: 'debit' }))
+      const waiting = await j(`${base}/api/jobs/job_helen/tap/status`)
+      assert.equal(waiting.status, 200)
+      assert.equal(waiting.body.paid, false)
+      assert.equal(waiting.body.status, 'waiting')
+      const matched = await send(presentIntent({ id: 'pi_tap_ref_helen', amount: balance, description: 'EAS-helen | Helen Cho | Air duct cleaning, Dryer vent | 12/26', funding: 'debit' }))
       assert.equal(matched.status, 200)
       assert.equal(matched.body.matched, true)
       assert.equal(matched.body.jobId, 'job_helen')
       const after = await j(`${base}/api/bootstrap`)
       assert.equal(balanceOf(after.body, 'job_helen'), 0)
+      const paid = await j(`${base}/api/jobs/job_helen/tap/status`)
+      assert.equal(paid.body.paid, true)
+      assert.equal(paid.body.status, 'paid')
       const payment = (after.body.payments as { jobId: string; reference: string; method: string; surcharge: number }[]).find((row) => row.reference === 'pi_tap_ref_helen')
       assert.equal(payment?.jobId, 'job_helen')
       assert.equal(payment?.method, 'tap_to_pay')
@@ -111,24 +157,31 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
     })
   })
 
-  test('one exact amount on the same day matches the assigned open job, including the credit fee', async () => {
+  test('one exact amount within 30 minutes matches the assigned open job at the plain job price', async () => {
     const previous = process.env.SURCHARGE_ENABLED
     process.env.SURCHARGE_ENABLED = 'true'
     try {
     await withWebhook(async (base, send) => {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       const before = await j(`${base}/api/bootstrap`)
       const data = before.body as unknown as StoreData
       const today = String(before.body.today)
       const balance = balanceOf(before.body, 'job_helen')
-      const fee = creditSurchargeAmount(balance, 'tap', surchargePlanFromEnv())
-      const charged = Math.round((balance + fee) * 100) / 100
+      const charged = balance
       const sameDay = data.jobs.filter((job) => {
         if (!job.techId || job.date !== today) return false
         const open = jobMoney(data, job).balance
-        return open > 0 && (Math.abs(open - charged) < 0.001 || Math.abs(open + creditSurchargeAmount(open, 'tap', surchargePlanFromEnv()) - charged) < 0.001)
+        return open > 0 && Math.abs(open - charged) < 0.001
       })
       assert.equal(sameDay.length, 1)
       assert.equal(sameDay[0].id, 'job_helen')
+      const prepared = await j(`${base}/api/jobs/job_helen/tap/prepare`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ tip: 0, cardChoice: 'credit' }),
+      })
+      assert.equal(prepared.status, 200)
+      assert.equal(prepared.body.feeCents, 0)
       const matched = await send(presentIntent({ id: 'pi_tap_amount_helen', amount: charged, funding: 'credit' }))
       assert.equal(matched.status, 200)
       assert.equal(matched.body.matched, true)
@@ -136,7 +189,7 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
       const after = await j(`${base}/api/bootstrap`)
       const payment = (after.body.payments as { reference: string; amount: number; surcharge: number }[]).find((row) => row.reference === 'pi_tap_amount_helen')
       assert.equal(payment?.amount, balance)
-      assert.equal(payment?.surcharge, fee)
+      assert.equal(payment?.surcharge, 0)
       assert.equal(balanceOf(after.body, 'job_helen'), 0)
       assert.equal((after.body.invoices as { jobId: string }[]).some((row) => row.jobId === 'job_helen'), true)
     })
@@ -164,6 +217,9 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
       assert.equal(second.status, 200)
       const firstId = String(first.body.id)
       const secondId = String(second.body.id)
+      const signBody = JSON.stringify({ signatureName: 'Sample Customer', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' })
+      await j(`${base}/api/jobs/${firstId}/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: signBody })
+      await j(`${base}/api/jobs/${secondId}/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: signBody })
       const unmatchedBefore = ((before.body.unmatchedPayments as unknown[]) ?? []).length
       const sent = await send(presentIntent({ id: 'pi_tap_ambiguous', amount: 149, funding: 'debit' }))
       assert.equal(sent.status, 200)
@@ -202,6 +258,7 @@ describe('stripe app tap to pay matching', { concurrency: false }, () => {
 
   test('a duplicate payment id is ignored', async () => {
     await withWebhook(async (base, send) => {
+      await j(`${base}/api/jobs/job_helen/sign`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ signatureName: 'Helen Cho', signatureDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' }) })
       const event = presentIntent({ id: 'pi_tap_dup_helen', amount: 478, description: 'EAS-helen', funding: 'debit' })
       const first = await send(event)
       assert.equal(first.status, 200)
