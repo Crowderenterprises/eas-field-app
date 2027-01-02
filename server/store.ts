@@ -132,7 +132,6 @@ import { dispatcherGoogleEmail, finishGoogleLogin, googleStartUrl } from './goog
 import { readGoogleSession, signGoogleSession } from './googleSession.ts'
 import { ALLOWED_USERS_VALUE_NAME, NOT_SET_UP, allowedTechsMissing, allowedUsersJson, applyAllowedUsers, highLevelUsersReady, ownerGoogleEmails, parseAllowedUsers, readHighLevelAllowedUsers, syncAllowedTechs, writeHighLevelAllowedUsers } from './allowedUsers.ts'
 import { highlevelSendOn, outboundPlan, parseInbound, previewWrite, sendWrites, webhookSecretOk } from './highlevelSync.ts'
-import { loadHighLevelConfig } from './highlevelConfig.ts'
 import { parsePriceCsv } from './priceBook.ts'
 
 function freshStore() {
@@ -7298,8 +7297,8 @@ export class Store {
           const incoming = Date.parse(change.updatedAt)
           const local = Date.parse(job.updatedAt)
           if (!Number.isFinite(local) || incoming >= local) {
-            const stages = loadHighLevelConfig().stages
-            if (change.stage === 'Completed' || change.stage === stages.jobCompleted.id || change.stage === stages.paid.id) job.status = 'completed'
+            // Automatic CRM opportunity stage sync must never mark a job completed;
+            // only an in-app tech or owner action (or confirmed payment) may complete a job.
             job.updatedAt = change.updatedAt
             audit(data, 'crm_sync', `HighLevel opportunity ${change.remoteId} won last-write-wins for job ${job.id}.`)
           } else {

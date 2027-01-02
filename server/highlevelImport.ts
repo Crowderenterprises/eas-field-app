@@ -839,7 +839,7 @@ export function applyImportedAppointments(
       ? historyJobStatus(event, start, now)
       : event.deleted || appointmentCancelled(event.appointmentStatus)
         ? 'cancelled'
-        : (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed' ? 'completed' : 'scheduled')
+        : 'scheduled'
     const existing = data.jobs.find((job) => job.id === jobId)
     const catalogId = calendar.misterBrush ? inferMisterBrushCatalogId(event, contact, calendar.catalogId) : calendar.catalogId
     const eventText = [event.title, event.notes, event.description].map((part) => String(part ?? '')).join('\n')
@@ -898,9 +898,6 @@ export function applyImportedAppointments(
           existing.completedAt = now.toISOString()
           changed = true
         }
-      } else if (!history && (event.appointmentStatus === 'showed' || event.appointmentStatus === 'completed') && existing.status !== 'completed') {
-        existing.status = 'completed'
-        changed = true
       } else if (!history && nextStatus === 'scheduled' && existing.status === 'cancelled' && !existing.arrivedAt && !existing.completedAt) {
         existing.status = 'scheduled'
         changed = true
